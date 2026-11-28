@@ -848,7 +848,7 @@ return view.extend({
 		var evBox = document.getElementById('cb-nt-events');
 		if (evBox) {
 			while (evBox.firstChild) evBox.removeChild(evBox.firstChild);
-			var labels = { auto_block: _('Auto block'), new_device: _('New device'), expire: _('Block expired'), final_fallback: _('Final fallback') };
+			var labels = { auto_block: _('Auto block'), new_device: _('New device'), expire: _('Block expired'), final_fallback: _('Final fallback'), dep_down: _('Dependency down'), dep_up: _('Dependency recovered') };
 			(n.event_names || []).forEach(function (e) {
 				var on = n.events && n.events[e];
 				evBox.appendChild(E('div', { 'class': 'cb-dchip' + (on ? ' on' : ''), 'data-event': e,
