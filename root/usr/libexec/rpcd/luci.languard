@@ -1220,6 +1220,74 @@ local function honk_poll(now)
 	return added
 end
 
+-- ---- Final 兜底观察 -------------------------------------------------
+-- 落进 Final 组的流都是没命中任何规则的兜底流量。把第一次出现的域名
+-- (没域名时用目标 IP)记下来,整点攒成一条 final_fallback 通知发出去,
+-- 供人工审阅:该直连的去 honk 里给它加规则。报过的进 seen,不再重复。
+-- 状态独立成文件;调用方用 pcall 包着,坏了不影响账本归类。
+IDX.final_file = STATE_DIR .. "/final_seen.json"
+
+IDX.final_watch = function(now, flows)
+	local fw = load_json_map(IDX.final_file, function()
+		return { seen = {}, pending = {}, hour = 0 }
+	end)
+	fw.seen = fw.seen or {}
+	fw.pending = fw.pending or {}
+	local dirty = false
+
+	-- 整点结算:把上一小时攒下的新目标发出去,再转入 seen
+	local hr = math.floor(now / 3600)
+	if fw.hour == 0 then
+		fw.hour = hr
+		dirty = true
+	elseif hr > fw.hour then
+		local items = {}
+		for t, e in pairs(fw.pending) do
+			items[#items + 1] = { t = t, n = e.n or 1 }
+		end
+		if #items > 0 then
+			table.sort(items, function(a, b) return a.n > b.n end)
+			local lines = {}
+			for i = 1, math.min(#items, 25) do
+				lines[#lines + 1] = string.format("%s ×%d", items[i].t, items[i].n)
+			end
+			if #items > 25 then
+				lines[#lines + 1] = string.format("… and %d more", #items - 25)
+			end
+			notify_event("final_fallback",
+				"Final fallback: " .. #items .. " new target(s) in the last hour",
+				table.concat(lines, "\n"))
+			for _, it in ipairs(items) do fw.seen[it.t] = true end
+			fw.pending = {}
+		end
+		fw.hour = hr
+		dirty = true
+	end
+
+	-- 登记本轮新出现的兜底目标
+	for _, f in pairs(flows) do
+		if f.outbound == "Final" then
+			local delta = (f.up or 0) + (f.dn or 0)
+			local target = f.domain
+			if not target or target == "" then
+				target = f.dst and tostring(f.dst):match("^(%d+%.%d+%.%d+%.%d+)") or nil
+			end
+			if target and delta > 0 and not fw.seen[target] then
+				local e = fw.pending[target]
+				if not e then
+					e = { n = 0, b = 0 }
+					fw.pending[target] = e
+				end
+				e.n = e.n + 1
+				e.b = e.b + delta
+				dirty = true
+			end
+		end
+	end
+
+	if dirty then save_json_map(IDX.final_file, fw) end
+end
+
 -- 探测当前在跑的代理引擎:honk(native 9527) 或 OpenClash(clash 9090)。
 -- 端口互斥:先探 9527,不通再探 9090。结果缓存进 IDX。
 -- 全部挂 IDX.*,不新增顶层 local(已贴 200 上限)。
@@ -1329,6 +1397,10 @@ IDX.openclash_poll = function(now)
 end
 
 local function collect_app_stats(now)
+	-- Final 兜底观察先行:不依赖应用库,失败也不能拖垮下面的归类
+	local flows = load_json_map(HONK_PENDING, function() return {} end)
+	pcall(IDX.final_watch, now, flows)
+
 	local apps = load_apps()
 	if #apps.apps == 0 then return nil end
 
@@ -1356,7 +1428,6 @@ local function collect_app_stats(now)
 	-- 采集器每两秒把增量写进 honk_pending.json;这里只做归类和落盘,然后
 	-- 清空它。不再扫 conntrack - 被 TPROXY 接管的流根本不出现在那张表里。
 	local counted = 0
-	local flows = load_json_map(HONK_PENDING, function() return {} end)
 
 	for key, f in pairs(flows) do
 		local delta = f.up + f.dn
@@ -2537,7 +2608,7 @@ methods.importfile = sysm.importfile
 ntfm = require "languard.notify"
 ntfm.setup({
 	notify_file = NOTIFY_FILE, notify_tmp = NOTIFY_TMP, state_dir = STATE_DIR,
-	events = { "auto_block", "new_device", "expire" },
+	events = { "auto_block", "new_device", "expire", "final_fallback" },
 	shq = function(v) return shq(v) end,
 })
 notify_event = function(e, t, b) return ntfm.event(e, t, b) end
