@@ -537,6 +537,13 @@ html[data-darkmode=true] { --cb-shadow: 0 1px 2px rgba(0,0,0,.45), 0 14px 34px -
 	color: var(--text-muted); border-bottom: 1px solid var(--hairline); border-left: none; }
 .cb-log tr.cb-day td em { font-style: normal; color: var(--brand); }
 
+/* foldable groups (log entries by IP, policy IPs by source) */
+.cb-grp-hdr td { cursor: pointer; background: var(--hover-faint); font-weight: 600; }
+.cb-grp-hdr:hover td { background: var(--surface-sunken); }
+.cb-grp-arrow { display: inline-block; width: 1em; color: var(--brand); font-weight: 400; }
+.cb-grp-n { opacity: .6; font-weight: 400; font-size: .85em; }
+.cb-fold-toggle { display: inline-flex; align-items: center; gap: .3rem; font-size: .875rem; cursor: pointer; }
+
 /* ---- dashboard ---- */
 .cb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
 	gap: .7rem; margin-bottom: 1rem; }
