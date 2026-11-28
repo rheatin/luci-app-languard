@@ -38,7 +38,7 @@ local DOMAIN_FILE = STATE_DIR .. "/domains.json"
 local DOMAIN_HOSTS = STATE_DIR .. "/domainblock.hosts"
 local NOTIFY_TMP = "/tmp/languard-notify.json"
 local LOG_FILE = STATE_DIR .. "/login.log"
-local LOG_MAX = 500
+local LOG_MAX = 5000
 local AUTOCFG_FILE = STATE_DIR .. "/auto.json"
 -- SOCKS5 代理的配置。以前硬编码在 init 脚本里,
 -- 密码对任何能读文件的人都可见;改存这里(600)并在界面上管理。

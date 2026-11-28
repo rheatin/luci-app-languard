@@ -2282,7 +2282,7 @@ return view.extend({
 				         detail: (e.note || '') };
 			});
 		}).catch(function () { return []; });
-		return Promise.all([ callLogList('500'), audit ]).then(function (both) {
+		return Promise.all([ callLogList('5000'), audit ]).then(function (both) {
 			var res = both[0];
 			var merged = ((res && res.entries) || []).concat(both[1]);
 			merged.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
@@ -3709,7 +3709,7 @@ E('div', { 'class': 'cb-card' }, [
 			'id': 'cb-pane-logs'
 		}, [
 			E('p', { 'style': 'opacity:.75;margin:.25rem 0 1rem' },
-				_('Every successful and failed login through SSH or LuCI, newest first. Kept in memory-backed storage, capped at 500 entries.')),
+				_('Every successful and failed login through SSH or LuCI, newest first. Kept in memory-backed storage, capped at 5,000 entries.')),
 			E('div', { 'class': 'cb-log-filters' }, [
 				E('input', {
 					'type': 'text',
