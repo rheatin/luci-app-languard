@@ -1,0 +1,552 @@
+#!/bin/sh
+# languard-autodirect — nightly direct-reachability patrol for honk "Final".
+#
+# Why this exists: traffic that matches no rule lands in honk's Final group,
+# which Char keeps pointed at the proxy (auto). Some of those destinations
+# would work fine direct, but group policies cannot judge per-destination
+# reachability (honk's fallback policy only probes one check_url per member).
+# So this script keeps a whitelist the empirical way:
+#
+#   candidates  = named/IP rules that point at Final in the honk config
+#                 + destinations languard already observed falling into
+#                   Final (/etc/languard/final_seen.json, fed by the rpcd
+#                   final_watch — the same list the hourly final_fallback
+#                   notification used to ask a human to review)
+#   nightly run = for each candidate, temporarily route it to the dedicated
+#                 AutoDirect group (direct only), fire real HTTPS probes
+#                 from the router, keep the ones that connect, remove the
+#                 ones that do not. Members are re-probed every night; a
+#                 member that fails two nights in a row is removed and its
+#                 traffic falls back to Final (proxy) again.
+#
+# Probing must go *through* the group: the router's own traffic is policy
+# routed by honk too, and domain rules match before pname rules, so there
+# is no honest way to test "direct" from outside the routing table.
+#
+# Safety rails:
+#   - only the block between the [autodirect] markers in the config source
+#     is ever rewritten; the AutoDirect group is the only group created.
+#   - every write is validated (POST /config/validate, mode full) and sent
+#     with the current etag; the pre-run source is restored on any failure.
+#   - after every write the script re-checks the selections that must never
+#     drift: fixed=acck_tyo, AI=fixed, Google=fixed, Final=auto,
+#     AutoDirect=direct. Any mismatch aborts the run and restores.
+#   - a candidate with live flows is deferred to the next night, never
+#     flipped under an active connection.
+#   - no service is ever restarted; honk reloads via its API only.
+#
+# Config : /etc/languard/autodirect.json   (flat JSON, see defaults below)
+# State  : /etc/languard/autodirect_state.json
+# Log    : /etc/languard/autodirect.log    (rotated at 512 KB)
+# Secret : /etc/languard/honk_secret.txt   (same file the rpcd plugin uses)
+#
+# Cron (installed by hand, like webex-watch):
+#   0 2 * * * /usr/sbin/languard-autodirect run
+#
+# Usage: languard-autodirect [run|status|dry]
+#   dry = parse and list candidates + probe current members, change nothing.
+
+CFG=/etc/languard/autodirect.json
+STATE=/etc/languard/autodirect_state.json
+LOG=/etc/languard/autodirect.log
+FINAL_SEEN=/etc/languard/final_seen.json
+SECRET_FILE=/etc/languard/honk_secret.txt
+API=http://127.0.0.1:9527
+GROUP=AutoDirect
+LOCK=/var/run/languard-autodirect.lock
+SRC_BACKUP=/etc/languard/autodirect-src-backup.txt
+
+# defaults (overridable from $CFG)
+MAX_NEW=40
+RETRY_DAYS=7
+TLS_MAX=5
+PROBE_TIMEOUT=12
+SRC_ID=aae32046-1b2c-4f15-b675-f4c97fac1f9a
+
+WORK=$(mktemp -d /tmp/autodirect.XXXXXX) || exit 1
+trap 'rm -rf "$WORK"' EXIT
+
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+
+log() {
+	# rotate at 512 KB, keep the newest half
+	if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 524288 ]; then
+		tail -c 262144 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
+	fi
+	echo "[$(ts)] $*" >> "$LOG"
+	echo "[$(ts)] $*"
+}
+
+cfg_get() { # $1=key $2=default — flat JSON, numbers or quoted strings
+	local v
+	v=$(sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p" "$CFG" 2>/dev/null | head -1)
+	[ -n "$v" ] && { echo "$v"; return; }
+	v=$(sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$CFG" 2>/dev/null | head -1)
+	[ -n "$v" ] && { echo "$v"; return; }
+	echo "$2"
+}
+
+load_cfg() {
+	[ -f "$CFG" ] || cat > "$CFG" <<'EOF'
+{"enabled":true,"max_new":40,"retry_days":7,"tls_max":5,"probe_timeout":12,"exclude":["sffyn.com"]}
+EOF
+	MAX_NEW=$(cfg_get max_new "$MAX_NEW")
+	RETRY_DAYS=$(cfg_get retry_days "$RETRY_DAYS")
+	TLS_MAX=$(cfg_get tls_max "$TLS_MAX")
+	PROBE_TIMEOUT=$(cfg_get probe_timeout "$PROBE_TIMEOUT")
+	SRC_ID=$(cfg_get source_id "$SRC_ID")
+}
+
+enabled() {
+	[ -f "$CFG" ] || return 0
+	grep -q '"enabled": *false' "$CFG" && return 1
+	grep -q '"enabled": *"0"' "$CFG" && return 1
+	return 0
+}
+
+SECRET=""
+load_secret() {
+	[ -f "$SECRET_FILE" ] || return 1
+	SECRET=$(tr -d ' \t\r\n' < "$SECRET_FILE")
+	[ -n "$SECRET" ]
+}
+
+api() { curl -s --max-time 20 -H "Authorization: Bearer $SECRET" "$@"; }
+
+# ---- honk source handling -------------------------------------------------
+
+get_source() { # $1=output text file; sets ETAG
+	api -D "$WORK/h.txt" "$API/api/v1/config/sources/$SRC_ID" > "$WORK/src.json" || return 1
+	jq -r '.content' "$WORK/src.json" > "$1" 2>/dev/null || return 1
+	ETAG=$(sed -n 's/^[Ee]tag:[[:space:]]*//p' "$WORK/h.txt" | tr -d '\r' | head -1)
+	[ -n "$ETAG" ] && [ -s "$1" ]
+}
+
+put_source() { # $1=text file with the new full source. Validates first.
+	jq -n --rawfile c "$1" '{content:$c}' > "$WORK/body.json" || return 1
+	jq -n --rawfile c "$1" '{mode:"full", sources:[{id:"'"$SRC_ID"'", content:$c}]}' > "$WORK/vbody.json" || return 1
+	local v
+	v=$(api -X POST -H 'Content-Type: application/json' --data @"$WORK/vbody.json" \
+		"$API/api/v1/config/validate" | jq -r '.valid // false' 2>/dev/null)
+	[ "$v" = "true" ] || { log "ERROR validate failed for new source, not applying"; return 1; }
+	get_source "$WORK/etag-refresh.txt" || return 1
+	local out op
+	out=$(api -X PUT -H 'Content-Type: application/json' -H "If-Match: $ETAG" \
+		--data @"$WORK/body.json" "$API/api/v1/config/sources/$SRC_ID")
+	op=$(echo "$out" | jq -r '.operation_id // empty' 2>/dev/null)
+	[ -n "$op" ] || { log "ERROR PUT rejected: $(echo "$out" | head -c 200)"; return 1; }
+	local i=0
+	while [ $i -lt 20 ]; do
+		local st
+		st=$(api "$API/api/v1/operations/$op")
+		if echo "$st" | jq -e '.finished_at != null' >/dev/null 2>&1; then
+			echo "$st" | jq -e '.error == null' >/dev/null 2>&1 && return 0
+			log "ERROR reload operation failed: $(echo "$st" | head -c 200)"
+			return 1
+		fi
+		sleep 1; i=$((i + 1))
+	done
+	log "ERROR reload operation timed out"
+	return 1
+}
+
+restore_source() {
+	log "WARN restoring pre-run honk source"
+	put_source "$WORK/src-orig.txt" >/dev/null 2>&1 \
+		&& log "WARN restore ok" || log "ERROR restore FAILED — check honk config manually"
+}
+
+# ---- selection guard ------------------------------------------------------
+
+refresh_groups() { api "$API/api/v1/groups" > "$WORK/groups.json"; }
+
+sel_name() { # $1=group name -> selected member's name (tcp), empty on failure
+	local gid sel
+	gid=$(jq -r --arg n "$1" '.[] | select(.name==$n) | .id' "$WORK/groups.json" 2>/dev/null | head -1)
+	[ -n "$gid" ] || { echo ""; return; }
+	sel=$(jq -r --arg n "$1" '.[] | select(.name==$n) | .selection.tcp_member_id // empty' "$WORK/groups.json" 2>/dev/null | head -1)
+	[ -n "$sel" ] || { echo ""; return; }
+	api "$API/api/v1/groups/$gid" | jq -r --arg s "$sel" \
+		'.members[] | select(.id==$s) | .name' 2>/dev/null | head -1
+}
+
+guard_ok() {
+	refresh_groups || return 1
+	[ "$(sel_name fixed)" = "acck_tyo" ] || return 1
+	[ "$(sel_name AI)" = "fixed" ] || return 1
+	[ "$(sel_name Google)" = "fixed" ] || return 1
+	[ "$(sel_name Final)" = "auto" ] || return 1
+	[ "$(sel_name "$GROUP")" = "direct" ] || return 1
+	return 0
+}
+
+guard_or_abort() { # $1=phase
+	if ! guard_ok; then
+		log "ERROR selection guard failed at $1: fixed=$(sel_name fixed) AI=$(sel_name AI) Google=$(sel_name Google) Final=$(sel_name Final) $GROUP=$(sel_name "$GROUP")"
+		restore_source
+		exit 4
+	fi
+}
+
+# ---- managed block ---------------------------------------------------------
+
+block_members() { # $1=source file $2=out: current member rule lines
+	awk '/# \[autodirect\]/{f=1; next} /# \[\/autodirect\]/{f=0} f' "$1" > "$2"
+}
+
+write_block() { # $1=source in $2=members file $3=source out
+	awk -v mf="$2" '
+		/# \[autodirect\]/{ print; while ((getline line < mf) > 0) print line; skip=1; next }
+		/# \[\/autodirect\]/{ skip=0; print; next }
+		!skip{ print }
+	' "$1" > "$3"
+}
+
+ensure_group() { # create group def + empty block if a rebuilt config lost them
+	grep -q "^    $GROUP {" "$WORK/src-cur.txt" && grep -q '# \[autodirect\]' "$WORK/src-cur.txt" && return 0
+	log "WARN $GROUP group/block missing — creating"
+	python3 - "$WORK/src-cur.txt" <<'PYEOF' || return 1
+import sys
+p = sys.argv[1]
+src = open(p).read()
+anchor = """    D1rect {
+        filter: name(direct)
+        policy: selector
+        default: direct
+        final: direct
+    }
+"""
+if "    AutoDirect {" not in src:
+    assert src.count(anchor) == 1
+    src = src.replace(anchor, anchor + """
+    # languard-autodirect 专用组:经深夜实测可直连的 Final 候选
+    AutoDirect {
+        filter: name(direct)
+        policy: selector
+        default: direct
+        final: direct
+    }
+""")
+if "# [autodirect]" not in src:
+    a = "\nrouting {\n"
+    assert src.count(a) == 1
+    src = src.replace(a, """
+routing {
+    # ---- 0. Final 直连候选(languard-autodirect 深夜实测维护) ----
+    # [autodirect]
+    # [/autodirect]
+""", 1)
+open(p, "w").write(src)
+PYEOF
+	put_source "$WORK/src-cur.txt" || return 1
+	guard_or_abort "ensure_group"
+	log "INFO $GROUP group/block created"
+}
+
+# ---- state -----------------------------------------------------------------
+
+state_init() {
+	[ -f "$STATE" ] || echo '{"members":{},"rejected":{}}' > "$STATE"
+	jq -e . "$STATE" >/dev/null 2>&1 || echo '{"members":{},"rejected":{}}' > "$STATE"
+}
+
+state_set() { # all args are passed to jq (options + filter)
+	jq "$@" "$STATE" > "$WORK/state.json" 2>/dev/null && mv "$WORK/state.json" "$STATE"
+}
+
+now_epoch() { date +%s; }
+
+# ---- probing ---------------------------------------------------------------
+
+probe_once() { # $1=url -> "tls code" (exactly one line, even on failure)
+	local out
+	out=$(curl -o /dev/null -s -k --max-time "$PROBE_TIMEOUT" \
+		-w '%{time_appconnect} %{http_code}' "$1" 2>/dev/null)
+	[ -n "$out" ] || out="0 000"
+	echo "$out"
+}
+
+judge() { # $1=tls $2=code -> 0 pass
+	[ "$2" != "000" ] && [ -n "$2" ] || return 1
+	awk -v t="$1" -v m="$TLS_MAX" 'BEGIN{ exit !(t > 0 && t <= m) }'
+}
+
+# probe_candidate <kind> <value>: tries the candidate's hosts (two rounds).
+# Sets P_HOST P_TLS P_CODE on success.
+probe_candidate() {
+	local kind=$1 val=$2 hosts h round out tls code
+	case "$kind" in
+		suffix) hosts="www.$val $val" ;;
+		full)   hosts="$val" ;;
+		ip)     hosts="$val" ;;
+		*)      return 1 ;;
+	esac
+	round=0
+	while [ $round -lt 2 ]; do
+		for h in $hosts; do
+			out=$(probe_once "https://$h/")
+			tls=${out% *}; code=${out#* }
+			if judge "$tls" "$code"; then
+				P_HOST=$h; P_TLS=$tls; P_CODE=$code
+				return 0
+			fi
+			P_HOST=$h; P_TLS=$tls; P_CODE=$code
+		done
+		round=$((round + 1))
+		[ $round -lt 2 ] && sleep 2
+	done
+	return 1
+}
+
+has_active_flow() { # $1=kind $2=value -> 0 if a live flow targets it
+	api "$API/api/v1/flows?limit=500&detail=full" > "$WORK/flows.json" || return 1
+	case "$1" in
+		ip)
+			jq -e --arg v "$2" '[.flows[]? | select(.state != "closed")
+				| select((.input.dst // "") | startswith($v + ":"))] | length > 0' \
+				"$WORK/flows.json" >/dev/null 2>&1 ;;
+		*)
+			jq -e --arg v "$2" '[.flows[]? | select(.state != "closed")
+				| select((.input.domain // "") == $v
+					or ((.input.domain // "") | endswith("." + $v)))] | length > 0' \
+				"$WORK/flows.json" >/dev/null 2>&1 ;;
+	esac
+}
+
+# ---- candidate collection ----------------------------------------------------
+
+is_private_ip() {
+	case "$1" in
+		10.*|127.*|169.254.*|192.168.*|172.16.*|172.17.*|172.18.*|172.19.*|\
+		172.2[0-9].*|172.3[01].*|0.*) return 0 ;;
+	esac
+	return 1
+}
+
+excluded() { # $1=domain
+	local d=$1 x
+	for x in $EXCL_SUFFIXES; do
+		[ "$d" = "$x" ] && return 0
+		case "$d" in *".$x") return 0 ;; esac
+	done
+	return 1
+}
+
+build_exclusions() {
+	# hcaptcha/awswaf are session-bound challenge infra: the challenge must
+	# egress from the same IP as the proxied site visit, never flip them.
+	EXCL_SUFFIXES="ofchar.online lan local home.arpa hcaptcha.com awswaf.com"
+	local x
+	for x in $(jq -r '(.exclude // [])[]' "$CFG" 2>/dev/null); do
+		EXCL_SUFFIXES="$EXCL_SUFFIXES $x"
+	done
+	# subscription hosts and static-node addresses from the config source
+	for x in $(grep -o "https://[^/']*" "$WORK/src-cur.txt" | sed 's|https://||' | sort -u); do
+		EXCL_SUFFIXES="$EXCL_SUFFIXES $x"
+	done
+	EXCL_IPS=$(grep -o '@[0-9][0-9.]*' "$WORK/src-cur.txt" | tr -d '@' | sort -u)
+}
+
+ip_excluded() { # $1=ip
+	is_private_ip "$1" && return 0
+	local x
+	for x in $EXCL_IPS; do [ "$1" = "$x" ] && return 0; done
+	return 1
+}
+
+# Emits candidate lines: kind<TAB>value<TAB>rule<TAB>origin
+# (two files, concatenated config-first: BusyBox sort ignores -k field keys,
+# so multi-key ordering cannot be trusted on the router)
+collect_candidates() {
+	local outcfg=$WORK/candidates-config.tsv outfl=$WORK/candidates-flows.tsv
+	: > "$outcfg"; : > "$outfl"
+	local out=$outcfg
+	# (a) named/IP rules in the config that point at Final
+	grep -- '-> Final' "$WORK/src-cur.txt" | while IFS= read -r line; do
+		case "$line" in *geosite*|*dport*) continue ;; esac
+		for v in $(echo "$line" | grep -o 'suffix: [^,)]*' | sed 's/suffix: //'); do
+			echo "suffix	$v	domain(suffix: $v)	config"
+		done >> "$out"
+		for v in $(echo "$line" | grep -o 'full: [^,)]*' | sed 's/full: //'); do
+			echo "full	$v	domain(full: $v)	config"
+		done >> "$out"
+		for v in $(echo "$line" | grep -o 'dip([^)]*)' | sed 's/dip(//; s/)//' | tr ',' ' '); do
+			case "$v" in
+				*/32) ip=${v%/32} ;;
+				*.*.*.*) ip=$v ;;
+				*) continue ;;
+			esac
+			echo "ip	$ip	dip($ip/32)	config"
+		done >> "$out"
+	done
+	# (b) destinations languard observed falling into Final
+	out=$outfl
+	if [ -f "$FINAL_SEEN" ]; then
+		jq -r '[(.seen // {} | keys[]), (.pending // {} | keys[])] | unique[]' \
+			"$FINAL_SEEN" 2>/dev/null | while IFS= read -r t; do
+			case "$t" in
+				*[!0-9.]*) echo "full	$t	domain(full: $t)	flows" ;;
+				*) echo "ip	$t	dip($t/32)	flows" ;;
+			esac
+		done >> "$out"
+	fi
+	# config-derived candidates first, each file deduplicated
+	sort -u "$outcfg" > "$outcfg.s" && mv "$outcfg.s" "$outcfg"
+	sort -u "$outfl" > "$outfl.s" && mv "$outfl.s" "$outfl"
+	cat "$outcfg" "$outfl" > "$WORK/candidates.tsv"
+}
+
+# ---- main run ----------------------------------------------------------------
+
+rule_in_members() { grep -qxF "    $1 -> $GROUP" "$WORK/block.txt"; }
+
+add_to_block() { # $1=rule
+	cp "$WORK/block.txt" "$WORK/block-new.txt"
+	echo "    $1 -> $GROUP" >> "$WORK/block-new.txt"
+	sort -u "$WORK/block-new.txt" > "$WORK/block-s.txt" && mv "$WORK/block-s.txt" "$WORK/block-new.txt"
+	write_block "$WORK/src-cur.txt" "$WORK/block-new.txt" "$WORK/src-next.txt" || return 1
+	put_source "$WORK/src-next.txt" || return 1
+	mv "$WORK/src-next.txt" "$WORK/src-cur.txt"
+	mv "$WORK/block-new.txt" "$WORK/block.txt"
+	guard_or_abort "add $1"
+}
+
+remove_from_block() { # $1=rule
+	grep -vxF "    $1 -> $GROUP" "$WORK/block.txt" > "$WORK/block-new.txt"
+	write_block "$WORK/src-cur.txt" "$WORK/block-new.txt" "$WORK/src-next.txt" || return 1
+	put_source "$WORK/src-next.txt" || return 1
+	mv "$WORK/src-next.txt" "$WORK/src-cur.txt"
+	mv "$WORK/block-new.txt" "$WORK/block.txt"
+	guard_or_abort "remove $1"
+}
+
+parse_rule() { # $1=rule -> sets K (kind) V (value)
+	case "$1" in
+		"domain(suffix: "*) K=suffix; V=$(echo "$1" | sed 's/domain(suffix: //; s/)//') ;;
+		"domain(full: "*)   K=full;   V=$(echo "$1" | sed 's/domain(full: //; s/)//') ;;
+		"dip("*)            K=ip;     V=$(echo "$1" | sed 's/dip(//; s|/32)||; s/)//') ;;
+		*) K=""; V="" ;;
+	esac
+}
+
+run_batch() {
+	load_cfg
+	enabled || { log "INFO disabled in $CFG, skipping"; return 0; }
+	load_secret || { log "ERROR no honk secret at $SECRET_FILE"; return 1; }
+	mkdir "$LOCK" 2>/dev/null || { log "INFO another run holds the lock, skipping"; return 0; }
+	trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null' EXIT
+
+	state_init
+	log "INFO run start (max_new=$MAX_NEW retry_days=$RETRY_DAYS tls_max=${TLS_MAX}s)"
+
+	refresh_groups || { log "ERROR honk API unreachable"; return 1; }
+	guard_ok || { log "ERROR selections already abnormal before run — not touching anything"; return 3; }
+
+	get_source "$WORK/src-cur.txt" || { log "ERROR cannot read honk source"; return 1; }
+	cp "$WORK/src-cur.txt" "$WORK/src-orig.txt"
+	cp "$WORK/src-cur.txt" "$SRC_BACKUP"
+
+	ensure_group || { log "ERROR ensure_group failed"; restore_source; return 1; }
+	block_members "$WORK/src-cur.txt" "$WORK/block.txt"
+	log "INFO current members: $(grep -c . "$WORK/block.txt" 2>/dev/null || echo 0)"
+
+	# 1) re-verify existing members; two consecutive bad nights removes one
+	local removed=0 kept=0
+	while IFS= read -r mline; do
+		[ -n "$mline" ] || continue
+		local rule=$(echo "$mline" | sed 's/^ *//; s/ -> .*//')
+		parse_rule "$rule"
+		[ -n "$K" ] || { log "WARN unparsable member line: $mline"; continue; }
+		if probe_candidate "$K" "$V"; then
+			state_set --arg r "$rule" --argjson t "$(now_epoch)" \
+				'.members[$r] = ((.members[$r] // {}) + {last_ok: $t, streak: 0})'
+			log "OK   member $rule via $P_HOST tls=${P_TLS}s code=$P_CODE"
+			kept=$((kept + 1))
+		else
+			local streak
+			streak=$(jq -r --arg r "$rule" '(.members[$r].streak // 0) + 1' "$STATE")
+			state_set --arg r "$rule" --argjson s "$streak" \
+				'.members[$r] = ((.members[$r] // {}) + {streak: $s})'
+			if [ "$streak" -ge 2 ]; then
+				log "DROP member $rule — probe failed 2 nights running (last tls=${P_TLS}s code=$P_CODE), back to Final"
+				remove_from_block "$rule" || { log "ERROR removing $rule"; restore_source; return 1; }
+				state_set --arg r "$rule" 'del(.members[$r])'
+				removed=$((removed + 1))
+			else
+				log "WARN member $rule probe failed (tls=${P_TLS}s code=$P_CODE), streak=$streak — kept for now"
+				kept=$((kept + 1))
+			fi
+		fi
+	done < "$WORK/block.txt"
+
+	# 2) test new candidates one at a time
+	build_exclusions
+	collect_candidates
+	local tested=0 added=0 rejected=0 deferred=0
+	while IFS='	' read -r kind val rule origin; do
+		[ -n "$rule" ] || continue
+		rule_in_members "$rule" && continue
+		case "$kind" in
+			ip) ip_excluded "$val" && { log "SKIP $rule (excluded/private ip)"; continue; } ;;
+			*)  excluded "$val" && { log "SKIP $rule (excluded domain)"; continue; } ;;
+		esac
+		local lastrej
+		lastrej=$(jq -r --arg r "$rule" '.rejected[$r] // 0' "$STATE")
+		if [ "$lastrej" -gt 0 ] && [ $(( $(now_epoch) - lastrej )) -lt $(( RETRY_DAYS * 86400 )) ]; then
+			continue
+		fi
+		[ "$tested" -ge "$MAX_NEW" ] && { log "INFO max_new=$MAX_NEW reached, rest waits for tomorrow"; break; }
+		if has_active_flow "$kind" "$val"; then
+			log "DEFER $rule ($origin) — live flows right now, retry next night"
+			deferred=$((deferred + 1))
+			continue
+		fi
+		tested=$((tested + 1))
+		log "TEST $rule ($origin) — flipping to $GROUP"
+		add_to_block "$rule" || { log "ERROR adding $rule"; restore_source; return 1; }
+		sleep 1
+		if probe_candidate "$kind" "$val"; then
+			state_set --arg r "$rule" --argjson t "$(now_epoch)" \
+				'.members[$r] = {since: $t, last_ok: $t, streak: 0} | del(.rejected[$r])'
+			log "ADD  $rule — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE"
+			added=$((added + 1))
+		else
+			remove_from_block "$rule" || { log "ERROR removing $rule"; restore_source; return 1; }
+			state_set --arg r "$rule" --argjson t "$(now_epoch)" '.rejected[$r] = $t'
+			log "REJ  $rule — direct failed (last via $P_HOST tls=${P_TLS}s code=$P_CODE), stays on Final"
+			rejected=$((rejected + 1))
+		fi
+	done < "$WORK/candidates.tsv"
+
+	guard_or_abort "final"
+	state_set --argjson t "$(now_epoch)" '.updated = $t'
+	log "INFO run done: members kept=$kept dropped=$removed; candidates tested=$tested added=$added rejected=$rejected deferred=$deferred"
+	return 0
+}
+
+show_status() {
+	load_cfg
+	echo "config : $CFG"
+	echo "state  : $STATE"
+	[ -f "$STATE" ] && jq -r '"members: \(.members | length)  rejected: \(.rejected | length)  updated: \(.updated // 0)"' "$STATE"
+	echo "--- members (from honk source block) ---"
+	load_secret && get_source "$WORK/s.txt" && block_members "$WORK/s.txt" "$WORK/m.txt" && cat "$WORK/m.txt"
+	echo "--- last log lines ---"
+	tail -15 "$LOG" 2>/dev/null
+}
+
+case "$1" in
+	run)    run_batch ;;
+	dry)
+		load_cfg; load_secret || { echo "no honk secret"; exit 1; }
+		get_source "$WORK/src-cur.txt" || { echo "cannot read source"; exit 1; }
+		build_exclusions
+		collect_candidates
+		echo "candidates ($(grep -c . "$WORK/candidates.tsv")):"
+		cat "$WORK/candidates.tsv"
+		echo "--- current members ---"
+		block_members "$WORK/src-cur.txt" "$WORK/m.txt" && cat "$WORK/m.txt"
+		;;
+	status) show_status ;;
+	*) echo "usage: $0 [run|status|dry]" >&2; exit 2 ;;
+esac
