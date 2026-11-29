@@ -23,6 +23,15 @@
 #                 one night only makes it a suspect — three failed nights
 #                 in a row convict it into a 7-day backoff. On a lossy
 #                 evening, correlated failures are not independent proof.
+#   membership    = a verified host earns a suffix rule for its whole
+#                 registrable domain, not a full: rule for that one host:
+#                 CDN siblings (a1/a2.muscache.com, numbered image hosts,
+#                 rotating SDK endpoints) share the verdict. Public
+#                 suffixes and multi-tenant platform domains are guarded
+#                 (PS_LIST below), so a tenant host never promotes its
+#                 whole platform. Probing stays per-host — only the
+#                 membership generalizes. Members record the host that
+#                 verified them (state .via) and are re-probed through it.
 #
 # Probing must go *through* the group: the router's own traffic is policy
 # routed by honk too, and domain rules match before pname rules, so there
@@ -51,7 +60,8 @@
 # Cron (installed by hand, like webex-watch):
 #   0 2 * * * /usr/sbin/languard-autodirect run
 #
-# Usage: languard-autodirect [run|status|dry]
+# Usage: languard-autodirect [run|status|dry|migrate]
+#   migrate = one-shot: rewrite existing full: members in suffix form.
 #   dry = parse and list candidates + probe current members, change nothing.
 
 CFG=/etc/languard/autodirect.json
@@ -289,6 +299,19 @@ grade_of() { # grade the last successful probe: fast <=1s, else slow
 	awk -v t="$P_TLS" 'BEGIN{ print (t > 0 && t <= 1) ? "fast" : "slow" }'
 }
 
+probe_member() { # $1=kind $2=value $3=via host — re-probe a member through
+	# the host that originally verified it when one is recorded: that is
+	# the address the membership actually rests on. If the via host fails,
+	# fall back to the generic hosts (the domain may still answer direct).
+	if [ -n "$3" ]; then
+		local out
+		out=$(probe_once "https://$3/")
+		P_HOST=$3; P_TLS=${out% *}; P_CODE=${out#* }
+		judge "$P_TLS" "$P_CODE" && return 0
+	fi
+	probe_candidate "$1" "$2"
+}
+
 has_active_flow() { # $1=kind $2=value -> 0 if a live flow targets it
 	api "$API/api/v1/flows?limit=500&detail=full" > "$WORK/flows.json" || return 1
 	case "$1" in
@@ -351,6 +374,45 @@ ip_excluded() { # $1=ip
 	return 1
 }
 
+# ---- suffix membership -------------------------------------------------------
+#
+# A verified host promotes its registrable domain to a suffix member.
+# PS_LIST holds public suffixes that must never become a member domain
+# themselves: multi-part country suffixes and multi-tenant platforms
+# (a tenant on github.io must not promote all of github.io).
+PS_LIST="co.uk org.uk com.cn net.cn org.cn co.jp ne.jp or.jp com.tw com.hk
+co.kr com.au net.au com.br com.sg github.io gitlab.io workers.dev pages.dev
+vercel.app netlify.app herokuapp.com blogspot.com wordpress.com duckdns.org
+firebaseapp.com web.app azurewebsites.net cloudfront.net githubusercontent.com
+core.windows.net s3.amazonaws.com"
+
+regdom() { # $1=host -> registrable domain (public suffix + one label)
+	echo "$1" | awk -F. -v ps="$PS_LIST" '
+		{ n = NF
+		  if (n <= 2) { print $0; exit }
+		  split(ps, P, " ")
+		  psl = 1
+		  for (k = 3; k >= 2; k--) {
+			if (n <= k) continue
+			s = $(n - k + 1)
+			for (i = n - k + 2; i <= n; i++) s = s "." $i
+			hit = 0
+			for (j in P) if (P[j] == s) { hit = 1; break }
+			if (hit) { psl = k; break }
+		  }
+		  if (n <= psl + 1) { print $0; exit }
+		  out = $(n - psl)
+		  for (i = n - psl + 1; i <= n; i++) out = out "." $i
+		  print out }'
+}
+
+member_rule_for() { # $1=kind $2=value -> the member rule a pass earns
+	case "$1" in
+		ip) echo "dip($2/32)" ;;
+		*)  echo "domain(suffix: $(regdom "$2"))" ;;
+	esac
+}
+
 # Emits candidate lines: kind<TAB>value<TAB>rule<TAB>origin
 # (two files, concatenated config-first: BusyBox sort ignores -k field keys,
 # so multi-key ordering cannot be trusted on the router)
@@ -411,7 +473,25 @@ collect_candidates() {
 
 # ---- main run ----------------------------------------------------------------
 
-rule_in_members() { grep -qxF "    $1 -> $GROUP" "$WORK/block.txt"; }
+covered_by_member() { # $1=kind $2=value -> 0 if a current member covers it
+	# (a suffix member covers its domain and every sub-domain, so sibling
+	# hosts of a verified domain are never re-tested one by one)
+	local mline rule
+	while IFS= read -r mline; do
+		[ -n "$mline" ] || continue
+		rule=$(echo "$mline" | sed 's/^ *//; s/ -> .*//')
+		parse_rule "$rule"
+		[ -n "$K" ] || continue
+		case "$1:$K" in
+			ip:ip) [ "$2" = "$V" ] && return 0 ;;
+			*:suffix)
+				[ "$2" = "$V" ] && return 0
+				case "$2" in *".$V") return 0 ;; esac ;;
+			*:full) [ "$2" = "$V" ] && return 0 ;;
+		esac
+	done < "$WORK/block.txt"
+	return 1
+}
 
 # apply_block <file with the complete new member list> — the ONLY way the
 # block is ever written: validate, PUT with etag, reload, guard-check.
@@ -462,12 +542,16 @@ rej_info() { # $1=rule -> "n t" or "none" (-r matters: without it the
 		  else "\(.n // 3) \(.t // 0)" end' 2>/dev/null || echo none
 }
 
-note_added() { # $1=rule $2=log suffix — record a verified member
+note_added() { # $1=member rule $2=candidate rule $3=log suffix — the
+	# candidate host verified direct reachability; the member it earns is
+	# the suffix rule for its registrable domain, with the host recorded
+	# as .via so nightly re-probes measure the same address again.
 	local g
 	g=$(grade_of)
-	state_set --arg r "$1" --argjson t "$(now_epoch)" --arg g "$g" \
-		'.members[$r] = {since: $t, last_ok: $t, streak: 0, grade: $g} | del(.rejected[$r])'
-	log "ADD  $1 — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE ($g)$2"
+	state_set --arg r "$1" --arg cr "$2" --argjson t "$(now_epoch)" --arg g "$g" --arg via "$P_HOST" \
+		'.members[$r] = {since: $t, last_ok: $t, streak: 0, grade: $g, via: $via} | del(.rejected[$cr]) | del(.rejected[$r])'
+	echo "$1" >> "$WORK/pass-mrules.txt"
+	log "ADD  $1 — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE ($g)$3"
 }
 
 run_batch() {
@@ -503,7 +587,9 @@ run_batch() {
 		local rule=$(echo "$mline" | sed 's/^ *//; s/ -> .*//')
 		parse_rule "$rule"
 		[ -n "$K" ] || { log "WARN unparsable member line: $mline"; continue; }
-		if probe_candidate "$K" "$V"; then
+		local via
+		via=$(jq -rn --arg r "$rule" --slurpfile s "$SNEW" '$s[0].members[$r].via // ""' 2>/dev/null)
+		if probe_member "$K" "$V" "$via"; then
 			state_set --arg r "$rule" --argjson t "$(now_epoch)" \
 				'.members[$r] = ((.members[$r] // {}) + {last_ok: $t, streak: 0})'
 			log "OK   member $rule via $P_HOST tls=${P_TLS}s code=$P_CODE"
@@ -542,7 +628,7 @@ run_batch() {
 	: > "$WORK/batch.tsv"
 	while IFS='	' read -r kind val rule origin; do
 		[ -n "$rule" ] || continue
-		rule_in_members "$rule" && continue
+		covered_by_member "$kind" "$val" && continue
 		# Bare IPs seen in flows are almost always CDN pool addresses:
 		# pinning one /32 is fragile (the pool rotates) and buys nothing.
 		# Config-declared IPs are Char's own rules and are still tested.
@@ -575,12 +661,19 @@ run_batch() {
 		else
 			[ "$tested" -ge "$MAX_NEW" ] && break
 		fi
-		if has_active_flow "$kind" "$val"; then
+		# The batch flip routes the candidate's whole registrable domain
+		# through AutoDirect while probing, so the live-flow check runs
+		# against that domain too: never flip under a sibling's active
+		# connection either.
+		local mrule fkey
+		mrule=$(member_rule_for "$kind" "$val")
+		case "$kind" in ip) fkey=$val ;; *) fkey=$(regdom "$val") ;; esac
+		if has_active_flow "$kind" "$fkey"; then
 			log "DEFER $rule ($origin) — live flows right now, retry next night"
 			deferred=$((deferred + 1))
 			continue
 		fi
-		echo "$kind	$val	$rule	$origin	$cls	$n" >> "$WORK/batch.tsv"
+		echo "$kind	$val	$rule	$origin	$cls	$n	$mrule" >> "$WORK/batch.tsv"
 		if [ "$cls" = "suspect" ]; then suspects=$((suspects + 1)); else tested=$((tested + 1)); fi
 	done < "$WORK/candidates.tsv"
 
@@ -589,28 +682,28 @@ run_batch() {
 	local batchn=$((tested + suspects)) failed=0 convicted=0
 	if [ "$batchn" -gt 0 ]; then
 		log "INFO batch: adding $batchn candidates in one write, then probing"
-		cut -f3 "$WORK/batch.tsv" | sed 's/^/    /; s/$/ -> '"$GROUP"'/' > "$WORK/batch-lines.txt"
+		cut -f7 "$WORK/batch.tsv" | sed 's/^/    /; s/$/ -> '"$GROUP"'/' > "$WORK/batch-lines.txt"
 		cat "$WORK/block.txt" "$WORK/batch-lines.txt" > "$WORK/block-new.txt"
 		apply_block "$WORK/block-new.txt" || { log "ERROR batch add failed"; restore_source; return 1; }
 		sleep 1
 		# Pass 1: one cold round per candidate. Pass 2: only the failures,
 		# minutes later — a packet-loss spike during pass 1 must not be
 		# allowed to convict anyone on correlated evidence.
-		: > "$WORK/pass2.tsv"; : > "$WORK/batch-fail.txt"
-		while IFS='	' read -r kind val rule origin cls n; do
+		: > "$WORK/pass2.tsv"; : > "$WORK/batch-fail.txt"; : > "$WORK/pass-mrules.txt"
+		while IFS='	' read -r kind val rule origin cls n mrule; do
 			if probe_candidate "$kind" "$val" 1; then
-				note_added "$rule" ""
+				note_added "$mrule" "$rule" ""
 				added=$((added + 1))
 			else
-				echo "$kind	$val	$rule	$origin	$cls	$n" >> "$WORK/pass2.tsv"
+				echo "$kind	$val	$rule	$origin	$cls	$n	$mrule" >> "$WORK/pass2.tsv"
 			fi
 		done < "$WORK/batch.tsv"
-		while IFS='	' read -r kind val rule origin cls n; do
+		while IFS='	' read -r kind val rule origin cls n mrule; do
 			if probe_candidate "$kind" "$val" 1; then
-				note_added "$rule" " (second pass)"
+				note_added "$mrule" "$rule" " (second pass)"
 				added=$((added + 1))
 			else
-				echo "$rule" >> "$WORK/batch-fail.txt"
+				echo "$mrule" >> "$WORK/batch-fail.txt"
 				local nn=$((n + 1))
 				state_set --arg r "$rule" --argjson t "$(now_epoch)" --argjson n "$nn" \
 					'.rejected[$r] = {t: $t, n: $n}'
@@ -624,9 +717,17 @@ run_batch() {
 			fi
 		done < "$WORK/pass2.tsv"
 		if [ -s "$WORK/batch-fail.txt" ]; then
-			block_minus "$WORK/batch-fail.txt" "$WORK/block-new.txt"
-			apply_block "$WORK/block-new.txt" || { log "ERROR batch cleanup failed"; restore_source; return 1; }
-			log "INFO batch: removed $failed failure(s) in one write"
+			# Remove the failed candidates' member rules — except any a
+			# sibling host earned tonight: one passing host keeps the
+			# domain's membership, the failing host is only a bad sibling
+			# (its own verdict-book entry above still stands).
+			sort -u "$WORK/batch-fail.txt" > "$WORK/bf.txt"
+			grep -vxF -f "$WORK/pass-mrules.txt" "$WORK/bf.txt" > "$WORK/bf-keep.txt" || true
+			if [ -s "$WORK/bf-keep.txt" ]; then
+				block_minus "$WORK/bf-keep.txt" "$WORK/block-new.txt"
+				apply_block "$WORK/block-new.txt" || { log "ERROR batch cleanup failed"; restore_source; return 1; }
+				log "INFO batch: removed $failed failure(s) in one write"
+			fi
 		fi
 	fi
 
@@ -634,6 +735,71 @@ run_batch() {
 	state_set --argjson t "$(now_epoch)" '.updated = $t'
 	state_commit
 	log "INFO run done: members kept=$kept dropped=$removed; candidates new=$tested suspects=$suspects added=$added failed=$failed convicted=$convicted deferred=$deferred"
+	return 0
+}
+
+# One-shot migration: rewrite every existing member in suffix form (the
+# pre-suffix patrol admitted full: host rules). The block is reconciled
+# through apply_block like any other write, and the state book is re-keyed
+# entry by entry, merging collisions (a redundant full: host under an
+# existing suffix member simply folds into it).
+do_migrate() {
+	load_cfg
+	load_secret || { log "ERROR no honk secret at $SECRET_FILE"; return 1; }
+	mkdir "$LOCK" 2>/dev/null || { log "INFO another run holds the lock, skipping"; return 0; }
+	trap 'rm -rf "$WORK"; rmdir "$LOCK" 2>/dev/null' EXIT
+
+	state_init
+	refresh_groups || { log "ERROR honk API unreachable"; return 1; }
+	guard_ok || { log "ERROR selections already abnormal — not touching anything"; return 3; }
+	get_source "$WORK/src-cur.txt" || { log "ERROR cannot read honk source"; return 1; }
+	cp "$WORK/src-cur.txt" "$WORK/src-orig.txt"
+	cp "$WORK/src-cur.txt" "$SRC_BACKUP"
+	require_group || return 1
+	block_members "$WORK/src-cur.txt" "$WORK/block.txt"
+
+	: > "$WORK/map.tsv"; : > "$WORK/newblock.txt"
+	local mline rule nr via
+	while IFS= read -r mline; do
+		[ -n "$mline" ] || continue
+		rule=$(echo "$mline" | sed 's/^ *//; s/ -> .*//')
+		parse_rule "$rule"
+		[ -n "$K" ] || { log "WARN unparsable member line: $mline"; continue; }
+		via=""
+		case "$K" in
+			ip) nr=$rule ;;
+			*)  nr="domain(suffix: $(regdom "$V"))"
+			    [ "$K" = "full" ] && via=$V ;;
+		esac
+		printf '%s\t%s\t%s\n' "$rule" "$nr" "$via" >> "$WORK/map.tsv"
+		echo "    $nr -> $GROUP" >> "$WORK/newblock.txt"
+	done < "$WORK/block.txt"
+
+	while IFS='	' read -r old new v; do
+		[ -n "$old" ] || continue
+		if [ "$old" = "$new" ]; then
+			[ -n "$v" ] && state_set --arg r "$new" --arg v "$v" \
+				'.members[$r].via = (.members[$r].via // $v)'
+			continue
+		fi
+		state_set --arg o "$old" --arg n "$new" --arg v "$v" '
+			if .members[$o] then
+				(.members[$o]) as $e | del(.members[$o])
+				| .members[$n] = (((.members[$n] // {}) as $t | {
+					since: ([ $t.since, $e.since, $e.last_ok ] | map(select(. != null)) | min),
+					last_ok: ([ $t.last_ok, $e.last_ok ] | map(select(. != null)) | max),
+					streak: 0,
+					grade: ($t.grade // $e.grade),
+					via: (if ($t.via // "") != "" then $t.via
+					      elif $v != "" then $v else $e.via end)
+				}) | with_entries(select(.value != null)))
+			else . end'
+	done < "$WORK/map.tsv"
+
+	apply_block "$WORK/newblock.txt" || { log "ERROR migrate write failed"; restore_source; return 1; }
+	state_set --argjson t "$(now_epoch)" '.updated = $t'
+	state_commit
+	log "INFO migrate done: $(grep -c . "$WORK/block.txt" 2>/dev/null || echo 0) members now in suffix form"
 	return 0
 }
 
@@ -650,6 +816,7 @@ show_status() {
 
 case "$1" in
 	run)    run_batch ;;
+	migrate) do_migrate ;;
 	dry)
 		load_cfg; load_secret || { echo "no honk secret"; exit 1; }
 		get_source "$WORK/src-cur.txt" || { echo "cannot read source"; exit 1; }
@@ -661,5 +828,5 @@ case "$1" in
 		block_members "$WORK/src-cur.txt" "$WORK/m.txt" && cat "$WORK/m.txt"
 		;;
 	status) show_status ;;
-	*) echo "usage: $0 [run|status|dry]" >&2; exit 2 ;;
+	*) echo "usage: $0 [run|status|dry|migrate]" >&2; exit 2 ;;
 esac
