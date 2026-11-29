@@ -24,6 +24,9 @@
 # is no honest way to test "direct" from outside the routing table.
 #
 # Safety rails:
+#   - writes are batched: one write adds the whole night's candidates, one
+#     write removes the failures, plus at most one for member drops —
+#     never a config reload per candidate.
 #   - only the block between the [autodirect] markers in the config source
 #     is ever rewritten; the AutoDirect group is the only group created.
 #   - every write is validated (POST /config/validate, mode full) and sent
@@ -213,14 +216,22 @@ require_group() { # a missing group/block is a deliberate stop, not damage:
 
 # ---- state -----------------------------------------------------------------
 
+# State is edited on a scratch copy all run long and committed only at the
+# very end of a successful run — a crash mid-run leaves the on-disk state
+# exactly as the last completed run left it.
+SNEW=""
 state_init() {
 	[ -f "$STATE" ] || echo '{"members":{},"rejected":{}}' > "$STATE"
 	jq -e . "$STATE" >/dev/null 2>&1 || echo '{"members":{},"rejected":{}}' > "$STATE"
+	SNEW=$WORK/state-new.json
+	cp "$STATE" "$SNEW"
 }
 
 state_set() { # all args are passed to jq (options + filter)
-	jq "$@" "$STATE" > "$WORK/state.json" 2>/dev/null && mv "$WORK/state.json" "$STATE"
+	jq "$@" "$SNEW" > "$WORK/state.json" 2>/dev/null && mv "$WORK/state.json" "$SNEW"
 }
+
+state_commit() { mv "$SNEW" "$STATE"; }
 
 now_epoch() { date +%s; }
 
@@ -390,24 +401,20 @@ collect_candidates() {
 
 rule_in_members() { grep -qxF "    $1 -> $GROUP" "$WORK/block.txt"; }
 
-add_to_block() { # $1=rule
-	cp "$WORK/block.txt" "$WORK/block-new.txt"
-	echo "    $1 -> $GROUP" >> "$WORK/block-new.txt"
-	sort -u "$WORK/block-new.txt" > "$WORK/block-s.txt" && mv "$WORK/block-s.txt" "$WORK/block-new.txt"
-	write_block "$WORK/src-cur.txt" "$WORK/block-new.txt" "$WORK/src-next.txt" || return 1
+# apply_block <file with the complete new member list> — the ONLY way the
+# block is ever written: validate, PUT with etag, reload, guard-check.
+apply_block() {
+	sort -u "$1" > "$WORK/block-sorted.txt"
+	write_block "$WORK/src-cur.txt" "$WORK/block-sorted.txt" "$WORK/src-next.txt" || return 1
 	put_source "$WORK/src-next.txt" || return 1
 	mv "$WORK/src-next.txt" "$WORK/src-cur.txt"
-	mv "$WORK/block-new.txt" "$WORK/block.txt"
-	guard_or_abort "add $1"
+	cp "$WORK/block-sorted.txt" "$WORK/block.txt"
+	guard_or_abort "apply_block"
 }
 
-remove_from_block() { # $1=rule
-	grep -vxF "    $1 -> $GROUP" "$WORK/block.txt" > "$WORK/block-new.txt"
-	write_block "$WORK/src-cur.txt" "$WORK/block-new.txt" "$WORK/src-next.txt" || return 1
-	put_source "$WORK/src-next.txt" || return 1
-	mv "$WORK/src-next.txt" "$WORK/src-cur.txt"
-	mv "$WORK/block-new.txt" "$WORK/block.txt"
-	guard_or_abort "remove $1"
+block_minus() { # $1=file of bare rules to remove $2=out: block.txt minus them
+	sed 's/^/    /; s/$/ -> '"$GROUP"'/' "$1" > "$WORK/drop-lines.txt"
+	grep -vxF -f "$WORK/drop-lines.txt" "$WORK/block.txt" > "$2"
 }
 
 parse_rule() { # $1=rule -> sets K (kind) V (value)
@@ -440,8 +447,13 @@ run_batch() {
 	block_members "$WORK/src-cur.txt" "$WORK/block.txt"
 	log "INFO current members: $(grep -c . "$WORK/block.txt" 2>/dev/null || echo 0)"
 
-	# 1) re-verify existing members; two consecutive bad nights removes one
+	# 1) re-verify existing members; drops are collected and applied in
+	#    ONE write at the end of the phase. A member with no state entry
+	#    (e.g. a crashed run left it behind) counts as unverified and is
+	#    dropped on its FIRST failure; settled members need two bad
+	#    nights in a row.
 	local removed=0 kept=0
+	: > "$WORK/drops.txt"
 	while IFS= read -r mline; do
 		[ -n "$mline" ] || continue
 		local rule=$(echo "$mline" | sed 's/^ *//; s/ -> .*//')
@@ -453,26 +465,35 @@ run_batch() {
 			log "OK   member $rule via $P_HOST tls=${P_TLS}s code=$P_CODE"
 			kept=$((kept + 1))
 		else
-			local streak
-			streak=$(jq -r --arg r "$rule" '(.members[$r].streak // 0) + 1' "$STATE")
-			state_set --arg r "$rule" --argjson s "$streak" \
-				'.members[$r] = ((.members[$r] // {}) + {streak: $s})'
-			if [ "$streak" -ge 2 ]; then
-				log "DROP member $rule — probe failed 2 nights running (last tls=${P_TLS}s code=$P_CODE), back to Final"
-				remove_from_block "$rule" || { log "ERROR removing $rule"; restore_source; return 1; }
+			local streak unverified
+			streak=$(jq -n --arg r "$rule" --slurpfile s "$SNEW" '($s[0].members[$r].streak // 0) + 1' 2>/dev/null || echo 1)
+			unverified=$(jq -n --arg r "$rule" --slurpfile s "$SNEW" 'if $s[0].members[$r] == null then "yes" else "no" end' 2>/dev/null || echo yes)
+			if [ "$unverified" = "yes" ] || [ "$streak" -ge 2 ]; then
+				echo "$rule" >> "$WORK/drops.txt"
 				state_set --arg r "$rule" 'del(.members[$r])'
+				log "DROP member $rule — probe failed (tls=${P_TLS}s code=$P_CODE), back to Final"
 				removed=$((removed + 1))
 			else
+				state_set --arg r "$rule" --argjson s "$streak" \
+					'.members[$r] = ((.members[$r] // {}) + {streak: $s})'
 				log "WARN member $rule probe failed (tls=${P_TLS}s code=$P_CODE), streak=$streak — kept for now"
 				kept=$((kept + 1))
 			fi
 		fi
 	done < "$WORK/block.txt"
+	if [ -s "$WORK/drops.txt" ]; then
+		block_minus "$WORK/drops.txt" "$WORK/block-new.txt"
+		apply_block "$WORK/block-new.txt" || { log "ERROR applying member drops"; restore_source; return 1; }
+		log "INFO dropped $removed member(s) in one write"
+	fi
 
-	# 2) test new candidates one at a time
+	# 2) batch-test new candidates: select tonight's batch, add them ALL
+	#    in one write, probe each through the group, then remove the
+	#    failures in one more write. Two reloads for the whole batch.
 	build_exclusions
 	collect_candidates
 	local tested=0 added=0 rejected=0 deferred=0
+	: > "$WORK/batch.tsv"
 	while IFS='	' read -r kind val rule origin; do
 		[ -n "$rule" ] || continue
 		rule_in_members "$rule" && continue
@@ -488,35 +509,51 @@ run_batch() {
 			*)  excluded "$val" && { log "SKIP $rule (excluded domain)"; continue; } ;;
 		esac
 		local lastrej
-		lastrej=$(jq -r --arg r "$rule" '.rejected[$r] // 0' "$STATE")
+		lastrej=$(jq -r --arg r "$rule" '.rejected[$r] // 0' "$SNEW")
 		if [ "$lastrej" -gt 0 ] && [ $(( $(now_epoch) - lastrej )) -lt $(( RETRY_DAYS * 86400 )) ]; then
 			continue
 		fi
-		[ "$tested" -ge "$MAX_NEW" ] && { log "INFO max_new=$MAX_NEW reached, rest waits for tomorrow"; break; }
+		[ "$tested" -ge "$MAX_NEW" ] && break
 		if has_active_flow "$kind" "$val"; then
 			log "DEFER $rule ($origin) — live flows right now, retry next night"
 			deferred=$((deferred + 1))
 			continue
 		fi
+		echo "$kind	$val	$rule	$origin" >> "$WORK/batch.tsv"
 		tested=$((tested + 1))
-		log "TEST $rule ($origin) — flipping to $GROUP"
-		add_to_block "$rule" || { log "ERROR adding $rule"; restore_source; return 1; }
-		sleep 1
-		if probe_candidate "$kind" "$val"; then
-			state_set --arg r "$rule" --argjson t "$(now_epoch)" \
-				'.members[$r] = {since: $t, last_ok: $t, streak: 0} | del(.rejected[$r])'
-			log "ADD  $rule — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE"
-			added=$((added + 1))
-		else
-			remove_from_block "$rule" || { log "ERROR removing $rule"; restore_source; return 1; }
-			state_set --arg r "$rule" --argjson t "$(now_epoch)" '.rejected[$r] = $t'
-			log "REJ  $rule — direct failed (last via $P_HOST tls=${P_TLS}s code=$P_CODE), stays on Final"
-			rejected=$((rejected + 1))
-		fi
 	done < "$WORK/candidates.tsv"
+
+	[ "$tested" -ge "$MAX_NEW" ] && log "INFO max_new=$MAX_NEW selected, rest waits for tomorrow"
+	if [ "$tested" -gt 0 ]; then
+		log "INFO batch: adding $tested candidates in one write, then probing"
+		cut -f3 "$WORK/batch.tsv" | sed 's/^/    /; s/$/ -> '"$GROUP"'/' > "$WORK/batch-lines.txt"
+		cat "$WORK/block.txt" "$WORK/batch-lines.txt" > "$WORK/block-new.txt"
+		apply_block "$WORK/block-new.txt" || { log "ERROR batch add failed"; restore_source; return 1; }
+		sleep 1
+		: > "$WORK/batch-fail.txt"
+		while IFS='	' read -r kind val rule origin; do
+			if probe_candidate "$kind" "$val"; then
+				state_set --arg r "$rule" --argjson t "$(now_epoch)" \
+					'.members[$r] = {since: $t, last_ok: $t, streak: 0} | del(.rejected[$r])'
+				log "ADD  $rule — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE"
+				added=$((added + 1))
+			else
+				echo "$rule" >> "$WORK/batch-fail.txt"
+				state_set --arg r "$rule" --argjson t "$(now_epoch)" '.rejected[$r] = $t'
+				log "REJ  $rule — direct failed (last via $P_HOST tls=${P_TLS}s code=$P_CODE), stays on Final"
+				rejected=$((rejected + 1))
+			fi
+		done < "$WORK/batch.tsv"
+		if [ -s "$WORK/batch-fail.txt" ]; then
+			block_minus "$WORK/batch-fail.txt" "$WORK/block-new.txt"
+			apply_block "$WORK/block-new.txt" || { log "ERROR batch cleanup failed"; restore_source; return 1; }
+			log "INFO batch: removed $rejected failure(s) in one write"
+		fi
+	fi
 
 	guard_or_abort "final"
 	state_set --argjson t "$(now_epoch)" '.updated = $t'
+	state_commit
 	log "INFO run done: members kept=$kept dropped=$removed; candidates tested=$tested added=$added rejected=$rejected deferred=$deferred"
 	return 0
 }
