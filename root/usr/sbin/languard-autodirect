@@ -51,6 +51,7 @@ STATE=/etc/languard/autodirect_state.json
 LOG=/etc/languard/autodirect.log
 FINAL_SEEN=/etc/languard/final_seen.json
 SECRET_FILE=/etc/languard/honk_secret.txt
+PRI_FILE=/etc/languard/autodirect-priority.txt
 API=http://127.0.0.1:9527
 GROUP=AutoDirect
 LOCK=/var/run/languard-autodirect.lock
@@ -202,45 +203,12 @@ write_block() { # $1=source in $2=members file $3=source out
 	' "$1" > "$3"
 }
 
-ensure_group() { # create group def + empty block if a rebuilt config lost them
+require_group() { # a missing group/block is a deliberate stop, not damage:
+	# Char can kill this feature by deleting the AutoDirect group in honk,
+	# and the script must never resurrect it behind his back.
 	grep -q "^    $GROUP {" "$WORK/src-cur.txt" && grep -q '# \[autodirect\]' "$WORK/src-cur.txt" && return 0
-	log "WARN $GROUP group/block missing — creating"
-	python3 - "$WORK/src-cur.txt" <<'PYEOF' || return 1
-import sys
-p = sys.argv[1]
-src = open(p).read()
-anchor = """    D1rect {
-        filter: name(direct)
-        policy: selector
-        default: direct
-        final: direct
-    }
-"""
-if "    AutoDirect {" not in src:
-    assert src.count(anchor) == 1
-    src = src.replace(anchor, anchor + """
-    # languard-autodirect 专用组:经深夜实测可直连的 Final 候选
-    AutoDirect {
-        filter: name(direct)
-        policy: selector
-        default: direct
-        final: direct
-    }
-""")
-if "# [autodirect]" not in src:
-    a = "\nrouting {\n"
-    assert src.count(a) == 1
-    src = src.replace(a, """
-routing {
-    # ---- 0. Final 直连候选(languard-autodirect 深夜实测维护) ----
-    # [autodirect]
-    # [/autodirect]
-""", 1)
-open(p, "w").write(src)
-PYEOF
-	put_source "$WORK/src-cur.txt" || return 1
-	guard_or_abort "ensure_group"
-	log "INFO $GROUP group/block created"
+	log "ERROR $GROUP group/block missing — treating as manually disabled, run aborted (recreate the group to re-enable)"
+	return 1
 }
 
 # ---- state -----------------------------------------------------------------
@@ -335,7 +303,13 @@ excluded() { # $1=domain
 build_exclusions() {
 	# hcaptcha/awswaf are session-bound challenge infra: the challenge must
 	# egress from the same IP as the proxied site visit, never flip them.
-	EXCL_SUFFIXES="ofchar.online lan local home.arpa hcaptcha.com awswaf.com"
+	# The AI API relays stay on the proxy by policy (exit-IP discipline):
+	# reachable is not the same as should-be-direct, so they are never
+	# even tested.
+	EXCL_SUFFIXES="ofchar.online lan local home.arpa hcaptcha.com awswaf.com
+gateway996.com venice.ai kilo.ai idsequoia.ai panxo.ai panxo-sys.com
+panxostack.com qoder.sh zenmux.ai 209422.xyz shayuapi.com lziapi.com
+zuidapic.com lbapiby.com"
 	local x
 	for x in $(jq -r '(.exclude // [])[]' "$CFG" 2>/dev/null); do
 		EXCL_SUFFIXES="$EXCL_SUFFIXES $x"
@@ -390,10 +364,26 @@ collect_candidates() {
 			esac
 		done >> "$out"
 	fi
-	# config-derived candidates first, each file deduplicated
+	# config-derived candidates first, each file deduplicated; flow
+	# candidates matching the priority list (exact or sub-domain) go
+	# before the rest of the flow backlog
 	sort -u "$outcfg" > "$outcfg.s" && mv "$outcfg.s" "$outcfg"
 	sort -u "$outfl" > "$outfl.s" && mv "$outfl.s" "$outfl"
-	cat "$outcfg" "$outfl" > "$WORK/candidates.tsv"
+	if [ -f "$PRI_FILE" ]; then
+		: > "$WORK/flows-pri.tsv"; : > "$WORK/flows-rest.tsv"
+		awk -F '\t' -v pri="$PRI_FILE" \
+			-v po="$WORK/flows-pri.tsv" -v ro="$WORK/flows-rest.tsv" '
+			BEGIN { while ((getline p < pri) > 0) {
+				gsub(/[ \t\r]/, "", p)
+				if (p != "" && substr(p, 1, 1) != "#") P[++n] = p } }
+			{ v = $2; hit = 0
+			  for (i = 1; i <= n; i++)
+				if (v == P[i] || substr(v, length(v) - length(P[i])) == "." P[i]) { hit = 1; break }
+			  if (hit) print > po; else print > ro }' "$outfl"
+		cat "$outcfg" "$WORK/flows-pri.tsv" "$WORK/flows-rest.tsv" > "$WORK/candidates.tsv"
+	else
+		cat "$outcfg" "$outfl" > "$WORK/candidates.tsv"
+	fi
 }
 
 # ---- main run ----------------------------------------------------------------
@@ -446,7 +436,7 @@ run_batch() {
 	cp "$WORK/src-cur.txt" "$WORK/src-orig.txt"
 	cp "$WORK/src-cur.txt" "$SRC_BACKUP"
 
-	ensure_group || { log "ERROR ensure_group failed"; restore_source; return 1; }
+	require_group || return 1
 	block_members "$WORK/src-cur.txt" "$WORK/block.txt"
 	log "INFO current members: $(grep -c . "$WORK/block.txt" 2>/dev/null || echo 0)"
 
@@ -486,6 +476,13 @@ run_batch() {
 	while IFS='	' read -r kind val rule origin; do
 		[ -n "$rule" ] || continue
 		rule_in_members "$rule" && continue
+		# Bare IPs seen in flows are almost always CDN pool addresses:
+		# pinning one /32 is fragile (the pool rotates) and buys nothing.
+		# Config-declared IPs are Char's own rules and are still tested.
+		if [ "$kind" = "ip" ] && [ "$origin" = "flows" ]; then
+			log "SKIP $rule (bare IP from flows — CDN pools rotate)"
+			continue
+		fi
 		case "$kind" in
 			ip) ip_excluded "$val" && { log "SKIP $rule (excluded/private ip)"; continue; } ;;
 			*)  excluded "$val" && { log "SKIP $rule (excluded domain)"; continue; } ;;
