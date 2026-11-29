@@ -18,6 +18,11 @@
 #                 ones that do not. Members are re-probed every night; a
 #                 member that fails two nights in a row is removed and its
 #                 traffic falls back to Final (proxy) again.
+#   verdicts      = a candidate is never convicted on one night's evidence:
+#                 probes run in two cold passes minutes apart, and failing
+#                 one night only makes it a suspect — three failed nights
+#                 in a row convict it into a 7-day backoff. On a lossy
+#                 evening, correlated failures are not independent proof.
 #
 # Probing must go *through* the group: the router's own traffic is policy
 # routed by honk too, and domain rules match before pname rules, so there
@@ -62,6 +67,7 @@ SRC_BACKUP=/etc/languard/autodirect-src-backup.txt
 
 # defaults (overridable from $CFG)
 MAX_NEW=40
+RETEST_MAX=10
 RETRY_DAYS=7
 TLS_MAX=5
 PROBE_TIMEOUT=12
@@ -92,9 +98,10 @@ cfg_get() { # $1=key $2=default — flat JSON, numbers or quoted strings
 
 load_cfg() {
 	[ -f "$CFG" ] || cat > "$CFG" <<'EOF'
-{"enabled":true,"max_new":40,"retry_days":7,"tls_max":5,"probe_timeout":12,"exclude":["sffyn.com"]}
+{"enabled":true,"max_new":40,"retest_max":10,"retry_days":7,"tls_max":5,"probe_timeout":12,"exclude":["sffyn.com"]}
 EOF
 	MAX_NEW=$(cfg_get max_new "$MAX_NEW")
+	RETEST_MAX=$(cfg_get retest_max "$RETEST_MAX")
 	RETRY_DAYS=$(cfg_get retry_days "$RETRY_DAYS")
 	TLS_MAX=$(cfg_get tls_max "$TLS_MAX")
 	PROBE_TIMEOUT=$(cfg_get probe_timeout "$PROBE_TIMEOUT")
@@ -250,10 +257,11 @@ judge() { # $1=tls $2=code -> 0 pass
 	awk -v t="$1" -v m="$TLS_MAX" 'BEGIN{ exit !(t > 0 && t <= m) }'
 }
 
-# probe_candidate <kind> <value>: tries the candidate's hosts (two rounds).
-# Sets P_HOST P_TLS P_CODE on success.
+# probe_candidate <kind> <value> [rounds]: tries the candidate's hosts.
+# Every probe is a cold measurement: a fresh curl process, a fresh TCP
+# connection, no session reuse. Sets P_HOST P_TLS P_CODE on success.
 probe_candidate() {
-	local kind=$1 val=$2 hosts h round out tls code
+	local kind=$1 val=$2 rounds=${3:-2} hosts h round out tls code
 	case "$kind" in
 		suffix) hosts="www.$val $val" ;;
 		full)   hosts="$val" ;;
@@ -261,7 +269,7 @@ probe_candidate() {
 		*)      return 1 ;;
 	esac
 	round=0
-	while [ $round -lt 2 ]; do
+	while [ $round -lt $rounds ]; do
 		for h in $hosts; do
 			out=$(probe_once "https://$h/")
 			tls=${out% *}; code=${out#* }
@@ -272,9 +280,13 @@ probe_candidate() {
 			P_HOST=$h; P_TLS=$tls; P_CODE=$code
 		done
 		round=$((round + 1))
-		[ $round -lt 2 ] && sleep 2
+		[ $round -lt $rounds ] && sleep 2
 	done
 	return 1
+}
+
+grade_of() { # grade the last successful probe: fast <=1s, else slow
+	awk -v t="$P_TLS" 'BEGIN{ print (t > 0 && t <= 1) ? "fast" : "slow" }'
 }
 
 has_active_flow() { # $1=kind $2=value -> 0 if a live flow targets it
@@ -406,6 +418,16 @@ rule_in_members() { grep -qxF "    $1 -> $GROUP" "$WORK/block.txt"; }
 apply_block() {
 	sort -u "$1" > "$WORK/block-sorted.txt"
 	write_block "$WORK/src-cur.txt" "$WORK/block-sorted.txt" "$WORK/src-next.txt" || return 1
+	# Isolation invariant (Char's hard rule): outside the [autodirect]
+	# block the new source must be byte-identical to the current one.
+	# This script never edits other groups, their rules or their nodes —
+	# and it refuses to write at all if that ever stops being true.
+	sed '/# \[autodirect\]/,/# \[\/autodirect\]/d' "$WORK/src-cur.txt" > "$WORK/out-old.txt"
+	sed '/# \[autodirect\]/,/# \[\/autodirect\]/d' "$WORK/src-next.txt" > "$WORK/out-new.txt"
+	if ! cmp -s "$WORK/out-old.txt" "$WORK/out-new.txt"; then
+		log "ERROR refusing to write: change detected OUTSIDE the autodirect block"
+		return 1
+	fi
 	put_source "$WORK/src-next.txt" || return 1
 	mv "$WORK/src-next.txt" "$WORK/src-cur.txt"
 	cp "$WORK/block-sorted.txt" "$WORK/block.txt"
@@ -424,6 +446,28 @@ parse_rule() { # $1=rule -> sets K (kind) V (value)
 		"dip("*)            K=ip;     V=$(echo "$1" | sed 's/dip(//; s|/32)||; s/)//') ;;
 		*) K=""; V="" ;;
 	esac
+}
+
+# Verdict bookkeeping. A candidate is never convicted on one night:
+# failing makes it a suspect (rejected[$r] = {t, n} with n = failed
+# nights so far); only n>=3 — three separate nights — convicts it into
+# the RETRY_DAYS backoff. Legacy entries are bare epochs from the old
+# one-shot rule and read as n=3 (their backoff simply runs out).
+rej_info() { # $1=rule -> "n t" or "none" (-r matters: without it the
+	# string comes back JSON-quoted and nothing downstream parses right)
+	jq -rn --arg r "$1" --slurpfile s "$SNEW" '
+		$s[0].rejected[$r] // null
+		| if . == null then "none"
+		  elif type == "number" then "3 \(.)"
+		  else "\(.n // 3) \(.t // 0)" end' 2>/dev/null || echo none
+}
+
+note_added() { # $1=rule $2=log suffix — record a verified member
+	local g
+	g=$(grade_of)
+	state_set --arg r "$1" --argjson t "$(now_epoch)" --arg g "$g" \
+		'.members[$r] = {since: $t, last_ok: $t, streak: 0, grade: $g} | del(.rejected[$r])'
+	log "ADD  $1 — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE ($g)$2"
 }
 
 run_batch() {
@@ -487,12 +531,14 @@ run_batch() {
 		log "INFO dropped $removed member(s) in one write"
 	fi
 
-	# 2) batch-test new candidates: select tonight's batch, add them ALL
-	#    in one write, probe each through the group, then remove the
-	#    failures in one more write. Two reloads for the whole batch.
+	# 2) batch-test candidates: select tonight's batch (suspects from
+	#    earlier nights first-class, up to RETEST_MAX of them, plus up to
+	#    MAX_NEW fresh ones), add them ALL in one write, probe each
+	#    through the group in two cold passes, then remove the failures
+	#    in one more write.
 	build_exclusions
 	collect_candidates
-	local tested=0 added=0 rejected=0 deferred=0
+	local tested=0 suspects=0 added=0 deferred=0
 	: > "$WORK/batch.tsv"
 	while IFS='	' read -r kind val rule origin; do
 		[ -n "$rule" ] || continue
@@ -508,53 +554,86 @@ run_batch() {
 			ip) ip_excluded "$val" && { log "SKIP $rule (excluded/private ip)"; continue; } ;;
 			*)  excluded "$val" && { log "SKIP $rule (excluded domain)"; continue; } ;;
 		esac
-		local lastrej
-		lastrej=$(jq -r --arg r "$rule" '.rejected[$r] // 0' "$SNEW")
-		if [ "$lastrej" -gt 0 ] && [ $(( $(now_epoch) - lastrej )) -lt $(( RETRY_DAYS * 86400 )) ]; then
-			continue
+		# classify against the verdict book: convicted (n>=3) candidates
+		# sit out their backoff; suspects (n=1..2) are retested tonight
+		local info n rt cls
+		info=$(rej_info "$rule"); n=0; rt=0; cls=new
+		if [ "$info" != "none" ]; then
+			n=${info% *}; rt=${info#* }
+			# never let a malformed book entry reach arithmetic
+			case "$n" in ''|*[!0-9]*) n=0; cls=new ;; esac
+			case "$rt" in ''|*[!0-9]*) rt=0 ;; esac
+			if [ "$n" -ge 3 ]; then
+				[ $(( $(now_epoch) - rt )) -lt $(( RETRY_DAYS * 86400 )) ] && continue
+				n=0
+			else
+				cls=suspect
+			fi
 		fi
-		[ "$tested" -ge "$MAX_NEW" ] && break
+		if [ "$cls" = "suspect" ]; then
+			[ "$suspects" -ge "$RETEST_MAX" ] && continue
+		else
+			[ "$tested" -ge "$MAX_NEW" ] && break
+		fi
 		if has_active_flow "$kind" "$val"; then
 			log "DEFER $rule ($origin) — live flows right now, retry next night"
 			deferred=$((deferred + 1))
 			continue
 		fi
-		echo "$kind	$val	$rule	$origin" >> "$WORK/batch.tsv"
-		tested=$((tested + 1))
+		echo "$kind	$val	$rule	$origin	$cls	$n" >> "$WORK/batch.tsv"
+		if [ "$cls" = "suspect" ]; then suspects=$((suspects + 1)); else tested=$((tested + 1)); fi
 	done < "$WORK/candidates.tsv"
 
 	[ "$tested" -ge "$MAX_NEW" ] && log "INFO max_new=$MAX_NEW selected, rest waits for tomorrow"
-	if [ "$tested" -gt 0 ]; then
-		log "INFO batch: adding $tested candidates in one write, then probing"
+	[ "$suspects" -gt 0 ] && log "INFO retesting $suspects suspect(s) from earlier nights"
+	local batchn=$((tested + suspects)) failed=0 convicted=0
+	if [ "$batchn" -gt 0 ]; then
+		log "INFO batch: adding $batchn candidates in one write, then probing"
 		cut -f3 "$WORK/batch.tsv" | sed 's/^/    /; s/$/ -> '"$GROUP"'/' > "$WORK/batch-lines.txt"
 		cat "$WORK/block.txt" "$WORK/batch-lines.txt" > "$WORK/block-new.txt"
 		apply_block "$WORK/block-new.txt" || { log "ERROR batch add failed"; restore_source; return 1; }
 		sleep 1
-		: > "$WORK/batch-fail.txt"
-		while IFS='	' read -r kind val rule origin; do
-			if probe_candidate "$kind" "$val"; then
-				state_set --arg r "$rule" --argjson t "$(now_epoch)" \
-					'.members[$r] = {since: $t, last_ok: $t, streak: 0} | del(.rejected[$r])'
-				log "ADD  $rule — direct works via $P_HOST tls=${P_TLS}s code=$P_CODE"
+		# Pass 1: one cold round per candidate. Pass 2: only the failures,
+		# minutes later — a packet-loss spike during pass 1 must not be
+		# allowed to convict anyone on correlated evidence.
+		: > "$WORK/pass2.tsv"; : > "$WORK/batch-fail.txt"
+		while IFS='	' read -r kind val rule origin cls n; do
+			if probe_candidate "$kind" "$val" 1; then
+				note_added "$rule" ""
+				added=$((added + 1))
+			else
+				echo "$kind	$val	$rule	$origin	$cls	$n" >> "$WORK/pass2.tsv"
+			fi
+		done < "$WORK/batch.tsv"
+		while IFS='	' read -r kind val rule origin cls n; do
+			if probe_candidate "$kind" "$val" 1; then
+				note_added "$rule" " (second pass)"
 				added=$((added + 1))
 			else
 				echo "$rule" >> "$WORK/batch-fail.txt"
-				state_set --arg r "$rule" --argjson t "$(now_epoch)" '.rejected[$r] = $t'
-				log "REJ  $rule — direct failed (last via $P_HOST tls=${P_TLS}s code=$P_CODE), stays on Final"
-				rejected=$((rejected + 1))
+				local nn=$((n + 1))
+				state_set --arg r "$rule" --argjson t "$(now_epoch)" --argjson n "$nn" \
+					'.rejected[$r] = {t: $t, n: $n}'
+				if [ "$nn" -ge 3 ]; then
+					log "REJ  $rule — failed $nn separate nights (last via $P_HOST tls=${P_TLS}s code=$P_CODE), convicted: ${RETRY_DAYS}-day backoff"
+					convicted=$((convicted + 1))
+				else
+					log "SUSP $rule — failed tonight, night $nn/3 (last via $P_HOST tls=${P_TLS}s code=$P_CODE), retest tomorrow night"
+				fi
+				failed=$((failed + 1))
 			fi
-		done < "$WORK/batch.tsv"
+		done < "$WORK/pass2.tsv"
 		if [ -s "$WORK/batch-fail.txt" ]; then
 			block_minus "$WORK/batch-fail.txt" "$WORK/block-new.txt"
 			apply_block "$WORK/block-new.txt" || { log "ERROR batch cleanup failed"; restore_source; return 1; }
-			log "INFO batch: removed $rejected failure(s) in one write"
+			log "INFO batch: removed $failed failure(s) in one write"
 		fi
 	fi
 
 	guard_or_abort "final"
 	state_set --argjson t "$(now_epoch)" '.updated = $t'
 	state_commit
-	log "INFO run done: members kept=$kept dropped=$removed; candidates tested=$tested added=$added rejected=$rejected deferred=$deferred"
+	log "INFO run done: members kept=$kept dropped=$removed; candidates new=$tested suspects=$suspects added=$added failed=$failed convicted=$convicted deferred=$deferred"
 	return 0
 }
 
