@@ -180,6 +180,10 @@ var callScan = rpc.declare({
 	method: 'scan'
 });
 
+var callWgGet = rpc.declare({ object: 'luci.languard', method: 'wgget' });
+var callWgAdd = rpc.declare({ object: 'luci.languard', method: 'wgadd', params: ['name'] });
+var callWgDel = rpc.declare({ object: 'luci.languard', method: 'wgdel', params: ['pubkey'] });
+
 var callIpFlush = rpc.declare({
 	object: 'luci.languard',
 	method: 'ipflush',
@@ -869,6 +873,9 @@ return baseclass.extend({
 	callAutoGet: callAutoGet,
 	callAutoSet: callAutoSet,
 	callScan: callScan,
+	callWgGet: callWgGet,
+	callWgAdd: callWgAdd,
+	callWgDel: callWgDel,
 	callIpFlush: callIpFlush,
 	callRename: callRename,
 	fmtBytes: fmtBytes,
