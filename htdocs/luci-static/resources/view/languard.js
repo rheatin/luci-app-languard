@@ -86,12 +86,6 @@ var callGameQosSet = common.callGameQosSet;
 var callTagView = common.callTagView;
 var callFlows = common.callFlows;
 var callGroupFinals = common.callGroupFinals;
-var callSocksGet = common.callSocksGet;
-var callSocksSet = common.callSocksSet;
-var callSocksRestart = common.callSocksRestart;
-var callSocksCertRegen = common.callSocksCertRegen;
-var callSocksCertInfo = common.callSocksCertInfo;
-var callSocksGenPw = common.callSocksGenPw;
 var callNotifyGet = common.callNotifyGet;
 var callNotifyAdd = common.callNotifyAdd;
 var callNotifyDel = common.callNotifyDel;
@@ -219,7 +213,6 @@ return view.extend({
 		return callNotifyGet().then(function (res) {
 			self.notify = res || {};
 			self.renderNotify();
-			self.renderSocks();
 			self.renderFlows();
 		}).catch(function () { self.renderNotify(); });
 	},
@@ -278,7 +271,6 @@ return view.extend({
 		});
 	},
 
-	// ---- 入站 SOCKS5 反代 ------------------------------------------
 	// ---- 流量标记诊断 ------------------------------------------------
 	renderFlows: function () {
 		var self = this;
@@ -675,137 +667,6 @@ return view.extend({
 			var tot = document.getElementById('cb-tag-total');
 			if (tot) tot.textContent = String(d.total_flows || 0);
 		}
-	},
-
-	renderSocks: function () {
-		var self = this;
-		var p = callSocksGet().then(function (res) {
-			self.socks = res || {};
-			self.paintSocks();
-		}).catch(function () { self.paintSocks(); });
-		this.renderSocksCert();
-		return p;
-	},
-
-	paintSocks: function () {
-		var d = this.socks || {};
-		var st = document.getElementById('cb-socks-state');
-		if (!st) return;
-		var active = d.active === true;
-		var listening = d.listening === true;
-		st.innerHTML = '';
-		var badge = E('span', {
-			'class': 'cb-badge' + (active ? ' cb-badge-ok' : ' cb-badge-bad')
-		}, active ? _('running') : _('stopped'));
-		st.appendChild(badge);
-		st.appendChild(E('span', { 'style': 'margin-left:.6rem;opacity:.75' },
-			(listening ? _('listening on port ') + d.port : _('not listening'))));
-		if (d.fwd)
-			st.appendChild(E('span', { 'class': 'cb-badge', 'style': 'margin-left:.6rem' }, _('WAN forwarded')));
-
-		// 轮询会把服务端的值刷回来。正在编辑的输入框不能被打断,
-		// 所以只更新那些没有焦点的。
-		var focused = document.activeElement;
-		var setVal = function (id, v) {
-			var el = document.getElementById(id);
-			if (!el || el === focused) return;
-			if (el.value !== String(v)) el.value = v;
-		};
-		setVal('cb-socks-port', d.port || 8893);
-		setVal('cb-socks-user', d.user || 'languard');
-		setVal('cb-socks-tlsport', d.tlsport || 8894);
-		var enEl = document.getElementById('cb-socks-enabled');
-		if (enEl) enEl.checked = d.enabled !== false;
-		var fwdEl = document.getElementById('cb-socks-fwd');
-		if (fwdEl) fwdEl.checked = d.fwd === true;
-		var tlsEl = document.getElementById('cb-socks-tls');
-		if (tlsEl) tlsEl.checked = d.tls !== false;
-
-		var pw = document.getElementById('cb-socks-pw-state');
-		if (pw) {
-			pw.textContent = d.has_password
-				? _('a password is set')
-				: _('no password — anyone who can reach this port gets an open proxy');
-			pw.style.color = d.has_password ? '' : 'var(--error, #d33)';
-		}
-	},
-
-	handleSocksSave: function (ev) {
-		var self = this;
-		var port = document.getElementById('cb-socks-port').value;
-		var user = document.getElementById('cb-socks-user').value;
-		var pw = document.getElementById('cb-socks-pw').value;
-		var enabled = document.getElementById('cb-socks-enabled').checked;
-		var fwd = document.getElementById('cb-socks-fwd').checked;
-		var tls = document.getElementById('cb-socks-tls').checked;
-		var tlsport = document.getElementById('cb-socks-tlsport').value;
-		var btn = ev.currentTarget;
-		btn.disabled = true;
-		return callSocksSet(enabled ? '1' : '0', port, user, pw, '', fwd ? '1' : '0',
-			tls ? '1' : '0', tlsport)
-			.then(function (res) {
-				if (res && res.success === false)
-					throw new Error(res.error || _('Failed'));
-				ui.addNotification(null, E('p', {}, _('Inbound proxy updated')), 'info');
-				document.getElementById('cb-socks-pw').value = '';
-				return self.renderSocks();
-			}).catch(function (e) {
-				ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
-			}).finally(function () { btn.disabled = false; });
-	},
-
-	handleSocksRestart: function (ev) {
-		var self = this;
-		var btn = ev.currentTarget;
-		btn.disabled = true;
-		return callSocksRestart().then(function () {
-			return self.renderSocks();
-		}).catch(function (e) {
-			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
-		}).finally(function () { btn.disabled = false; });
-	},
-
-	handleSocksGenPw: function (ev) {
-		var self = this;
-		if (!confirm(_('Replace the password with a new random one? Devices using the old one will be cut off.')))
-			return;
-		var btn = ev.currentTarget;
-		btn.disabled = true;
-		return callSocksGenPw().then(function (res) {
-			if (res && res.success === false)
-				throw new Error(res.error || _('Failed'));
-			ui.addNotification(null,
-				E('p', {}, _('New password: ') + (res.password || '')), 'info');
-			return self.renderSocks();
-		}).catch(function (e) {
-			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
-		}).finally(function () { btn.disabled = false; });
-	},
-
-	handleSocksCertRegen: function (ev) {
-		var self = this;
-		var btn = ev.currentTarget;
-		btn.disabled = true;
-		return callSocksCertRegen().then(function (res) {
-			if (res && res.success === false)
-				throw new Error(res.error || _('Failed'));
-			ui.addNotification(null, E('p', {}, _('Certificate regenerated')), 'info');
-			return self.renderSocks();
-		}).catch(function (e) {
-			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
-		}).finally(function () { btn.disabled = false; });
-	},
-
-	renderSocksCert: function () {
-		return callSocksCertInfo().then(function (res) {
-			var el = document.getElementById('cb-socks-cert');
-			if (!el) return;
-			if (!res || !res.present) {
-				el.textContent = _('no certificate yet — it is generated when the HTTPS port starts');
-				return;
-			}
-			el.textContent = res.details || '';
-		}).catch(function () {});
 	},
 
 	renderNotify: function () {
@@ -2982,7 +2843,6 @@ return view.extend({
 		feeds: [ 'feeds' ],
 		logs: [ 'logs' ],
 		tags: [ 'tags' ],
-		socks: [ 'socks' ],
 		settings: [ 'auto', 'notify', 'health', 'backup' ]
 	},
 
@@ -2996,13 +2856,12 @@ return view.extend({
 			var el = document.getElementById('cb-pane-' + p);
 			if (el) el.classList.toggle('active', mine.indexOf(p) !== -1);
 		});
-		['overview', 'devices', 'apps', 'ips', 'feeds', 'logs', 'tags', 'socks', 'settings'].forEach(function (t) {
+		['overview', 'devices', 'apps', 'ips', 'feeds', 'logs', 'tags', 'settings'].forEach(function (t) {
 			var btn = document.getElementById('cb-tab-' + t);
 			if (btn) btn.classList.toggle('active', t === name);
 		});
 		if (name === 'overview') return this.refreshDash();
 		if (name === 'tags') return this.renderFlows();
-		if (name === 'socks') return this.renderSocks();
 		if (name === 'devices') {
 			var selfD = this;
 			return Promise.all([ this.refresh(), callList('0') ]).then(function (r) {
@@ -3894,81 +3753,6 @@ E('div', { 'class': 'cb-card' }, [
 			])
 		]);
 
-		var socksPane = E('div', {
-			'class': 'cb-pane',
-			'id': 'cb-pane-socks'
-		}, [
-			E('p', { 'style': 'opacity:.75;margin:.25rem 0 1rem' },
-				_('A standalone SOCKS5 proxy for reaching this network from outside. It is independent of honk: traffic it accepts leaves as ordinary router-originated traffic, so it follows whatever outbound routing is configured.')),
-			E('div', { 'style': 'display:flex;gap:.5rem;align-items:center;margin-bottom:1rem' }, [
-				E('span', { 'id': 'cb-socks-state' })
-			]),
-			E('div', { 'class': 'cb-card' }, [
-				E('div', { 'class': 'cb-card-head' }, [
-					E('span', { 'class': 'cb-dot' }),
-					E('span', {}, _('Listener'))
-				]),
-				E('div', { 'class': 'cb-card-body' }, [
-					E('div', { 'class': 'cb-sched-form', 'style': 'padding:0;border:none;background:none' }, [
-						E('label', {}, [ E('span', {}, _('Enabled')),
-							E('input', { 'type': 'checkbox', 'id': 'cb-socks-enabled' }) ]),
-						E('label', {}, [ E('span', {}, _('Port')),
-							E('input', { 'type': 'number', 'id': 'cb-socks-port', 'min': '1', 'max': '65535',
-								'placeholder': '8893',
-								'style': 'width:7rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
-						E('label', {}, [ E('span', {}, _('Username')),
-							E('input', { 'type': 'text', 'id': 'cb-socks-user', 'placeholder': 'languard',
-								'style': 'width:10rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
-						E('label', {}, [ E('span', {}, _('Password')),
-							E('input', { 'type': 'password', 'id': 'cb-socks-pw', 'placeholder': _('leave blank to keep'),
-								'autocomplete': 'new-password',
-								'style': 'width:14rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
-						E('label', {}, [ E('span', {}, _('HTTPS port')),
-							E('input', { 'type': 'number', 'id': 'cb-socks-tlsport', 'min': '1', 'max': '65535',
-								'placeholder': '8894',
-								'style': 'width:7rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
-						E('label', {}, [ E('span', {}, _('Enable HTTPS proxy')),
-							E('input', { 'type': 'checkbox', 'id': 'cb-socks-tls' }) ]),
-						E('label', {}, [ E('span', {}, _('Forward WAN port')),
-							E('input', { 'type': 'checkbox', 'id': 'cb-socks-fwd' }) ])
-					]),
-					E('div', { 'id': 'cb-socks-pw-state',
-						'style': 'margin:.6rem 0 .2rem;font-size:.82rem;color:var(--text-muted)' }, ''),
-					E('div', { 'style': 'display:flex;gap:.5rem;margin-top:.8rem;flex-wrap:wrap' }, [
-						E('button', { 'class': 'cb-btn cb-btn-primary',
-							'click': function (ev) { self.handleSocksSave(ev); } }, _('Save')),
-						E('button', { 'class': 'cb-btn',
-							'click': function (ev) { self.handleSocksRestart(ev); } }, _('Restart')),
-						E('button', { 'class': 'cb-btn',
-							'click': function (ev) { self.handleSocksGenPw(ev); } }, _('Generate password'))
-					])
-				])
-			]),
-			E('div', { 'class': 'cb-card', 'style': 'margin-top:1.2rem' }, [
-				E('div', { 'class': 'cb-card-head' }, [
-					E('span', { 'class': 'cb-dot' }),
-					E('span', {}, _('HTTPS certificate'))
-				]),
-				E('div', { 'class': 'cb-card-body' }, [
-					E('div', { 'class': 'cb-card-hint', 'style': 'margin-bottom:.6rem' },
-						_('The HTTPS port uses a self-signed certificate. Clients show one warning the first time; after trusting it they stop asking. The certificate must carry the public IP, so regenerate it whenever the WAN address changes.')),
-					E('pre', { 'id': 'cb-socks-cert', 'style': 'font-size:.75rem;white-space:pre-wrap;opacity:.8;margin:0 0 .6rem' }, ''),
-					E('button', { 'class': 'cb-btn',
-						'click': function (ev) { self.handleSocksCertRegen(ev); } }, _('Regenerate certificate'))
-				])
-			]),
-			E('div', { 'class': 'cb-card', 'style': 'margin-top:1.2rem' }, [
-				E('div', { 'class': 'cb-card-head' }, [
-					E('span', { 'class': 'cb-dot' }),
-					E('span', {}, _('How to connect'))
-				]),
-				E('div', { 'class': 'cb-card-body' }, [
-					E('div', { 'class': 'cb-card-hint' },
-						_('Port 1 takes SOCKS5 and plain HTTP CONNECT — use it for clients like Loon. Port 2 wraps the same proxy in TLS, which is an HTTPS proxy: phone system settings and browsers accept it after trusting the certificate once. Both share the username and password above. Leave the WAN forward off to restrict access to the LAN.'))
-				])
-			])
-		]);
-
 		var notifyPane = E('div', {
 			'class': 'cb-pane',
 			'id': 'cb-pane-notify'
@@ -4038,7 +3822,6 @@ E('div', { 'class': 'cb-card' }, [
 				tabBtn('feeds', _('Feeds')),
 				tabBtn('logs', _('Log')),
 				tabBtn('tags', _('Tags')),
-				tabBtn('socks', _('SOCKS5')),
 				tabBtn('settings', _('Settings'))
 			]),
 			dashPane,
@@ -4051,7 +3834,6 @@ E('div', { 'class': 'cb-card' }, [
 			logsPane,
 			schedPane,
 			tagsPane,
-			socksPane,
 			notifyPane,
 			healthPane
 		]);
@@ -4099,7 +3881,6 @@ E('div', { 'class': 'cb-card' }, [
 				self.tagsAt = n;
 				return self.renderFlows();
 			}
-			if (self.tab === 'socks') return self.renderSocks();
 			if (self.tab === 'settings') return self.refreshNotify();
 
 			return self.refresh();

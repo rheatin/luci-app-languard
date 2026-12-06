@@ -108,7 +108,6 @@ var callPortList = rpc.declare({ object: 'luci.languard', method: 'portlist' });
 var callPortAdd = rpc.declare({ object: 'luci.languard', method: 'portadd', params: ['mac', 'proto', 'port', 'note'] });
 var callPortDel = rpc.declare({ object: 'luci.languard', method: 'portdel', params: ['id'] });
 
-// 入站 SOCKS5 反代。honk 没有 socks 入站,这一层由 microsocks 承担。
 var callGameQosGet = rpc.declare({ object: 'luci.languard', method: 'gameqosget' });
 var callGameQosSet = rpc.declare({ object: 'luci.languard', method: 'gameqosset',
 	params: ['enabled', 'devices', 'extra_ports', 'interval'] });
@@ -117,13 +116,6 @@ var callFlows = rpc.declare({ object: 'luci.languard', method: 'flows' });
 var callGroupFinals = rpc.declare({ object: 'luci.languard', method: 'groupfinals' });
 var callProbeUrl = rpc.declare({ object: 'luci.languard', method: 'probeurl', params: ['host'] });
 
-var callSocksGet = rpc.declare({ object: 'luci.languard', method: 'socksget' });
-var callSocksSet = rpc.declare({ object: 'luci.languard', method: 'socksset',
-	params: ['enabled', 'port', 'user', 'password', 'listen', 'fwd', 'tls', 'tlsport'] });
-var callSocksRestart = rpc.declare({ object: 'luci.languard', method: 'socksrestart' });
-var callSocksCertRegen = rpc.declare({ object: 'luci.languard', method: 'sockscertregen' });
-var callSocksCertInfo = rpc.declare({ object: 'luci.languard', method: 'sockscertinfo' });
-var callSocksGenPw = rpc.declare({ object: 'luci.languard', method: 'socksgenpw' });
 
 var callNotifyGet = rpc.declare({ object: 'luci.languard', method: 'notifyget' });
 var callNotifyAdd = rpc.declare({ object: 'luci.languard', method: 'notifyadd',
@@ -861,12 +853,6 @@ return baseclass.extend({
 	callFlows: callFlows,
 	callGroupFinals: callGroupFinals,
 	callProbeUrl: callProbeUrl,
-	callSocksGet: callSocksGet,
-	callSocksSet: callSocksSet,
-	callSocksRestart: callSocksRestart,
-	callSocksCertRegen: callSocksCertRegen,
-	callSocksCertInfo: callSocksCertInfo,
-	callSocksGenPw: callSocksGenPw,
 	callNotifyGet: callNotifyGet,
 	callNotifyAdd: callNotifyAdd,
 	callNotifyDel: callNotifyDel,
