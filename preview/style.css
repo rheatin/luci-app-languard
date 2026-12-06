@@ -565,9 +565,14 @@ html[data-darkmode=true] { --cb-shadow: 0 1px 2px rgba(0,0,0,.45), 0 14px 34px -
 	.cb-table th, .cb-table td { padding: .4rem .45rem; }
 	.cb-hide-sm { display: none !important; }
 	.cb-vendor { display: none; }
-	.cb-table { width: 100%; }
-	.cb-table th, .cb-table td { white-space: normal; word-break: break-word; }
-	.cb-table td:last-child { white-space: nowrap; }
+	/* 窄屏不许把单元格拆字换行:表格按内容自然宽度走,超出由
+	   .cb-tablewrap / .cb-card-body 横向滚动(两者都有 overflow-x:auto) */
+	.cb-table { width: max-content; min-width: 100%; }
+	.cb-table th, .cb-table td { white-space: nowrap; }
+	.cb-flow-table th, .cb-flow-table td { white-space: nowrap; }
+	/* 只有长文本列允许回行,不然日志详情能把表撑到几千像素宽 */
+	.cb-log td:last-child { white-space: normal; min-width: 11rem; }
+	#cb-pane-ips .cb-table td:nth-child(3) { white-space: normal; min-width: 9rem; }
 	.cb-badge, .cb-src, .cb-tag { white-space: nowrap; }
 	.cb-ipform input.cb-ip { flex: 1 1 100%; }
 	.cb-toolbar { gap: .35rem; }
