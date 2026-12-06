@@ -102,6 +102,9 @@ var callLogClear = common.callLogClear;
 var callAutoGet = common.callAutoGet;
 var callAutoSet = common.callAutoSet;
 var callScan = common.callScan;
+var callWgGet = common.callWgGet;
+var callWgAdd = common.callWgAdd;
+var callWgDel = common.callWgDel;
 var callIpFlush = common.callIpFlush;
 var callRename = common.callRename;
 
@@ -2477,6 +2480,165 @@ return view.extend({
 		});
 	},
 
+	refreshWg: function () {
+		var self = this;
+		return callWgGet().then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			self.wg = res;
+			self.paintWg();
+		}).catch(function (e) {
+			var box = document.getElementById('cb-wg-server');
+			if (box) {
+				while (box.firstChild) box.removeChild(box.firstChild);
+				box.appendChild(E('div', { 'class': 'cb-empty' }, e.message || _('Failed')));
+			}
+			return common.fail(e);
+		});
+	},
+
+	paintWg: function () {
+		var data = this.wg || {};
+		var server = document.getElementById('cb-wg-server');
+		var peersBox = document.getElementById('cb-wg-peers');
+		if (!server || !peersBox) return;
+		while (server.firstChild) server.removeChild(server.firstChild);
+		while (peersBox.firstChild) peersBox.removeChild(peersBox.firstChild);
+
+		var self = this;
+		var listening = !!data.listening;
+		var endpoint = (data.endpoint_host || '') + (data.listen_port ? ':' + data.listen_port : '');
+		var shortKey = function (key) {
+			key = key || '';
+			return key.length > 22 ? key.slice(0, 12) + '…' + key.slice(-6) : key;
+		};
+		var detail = function (label, value, title) {
+			return E('div', { 'class': 'cb-wg-detail' }, [
+				E('span', { 'class': 'cb-wg-detail-label' }, label),
+				E('span', { 'class': 'cb-wg-detail-value cb-mono', 'title': title || value || '' }, value || '-')
+			]);
+		};
+
+		server.appendChild(E('div', { 'class': 'cb-wg-server-main' }, [
+			E('span', { 'class': 'cb-wg-status ' + (listening ? 'on' : 'off') }, [
+				E('span', { 'class': 'cb-wg-dot' }),
+				listening ? _('Listening') : _('Not listening')
+			]),
+			E('span', { 'class': 'cb-wg-endpoint cb-mono' }, endpoint)
+		]));
+		server.appendChild(E('div', { 'class': 'cb-wg-details' }, [
+			detail(_('Tunnel address'), (data.addresses || []).join(', ')),
+			detail(_('Server public key'), shortKey(data.server_public_key), data.server_public_key),
+			detail(_('Devices'), String((data.peers || []).length))
+		]));
+
+		var peers = data.peers || [];
+		if (!peers.length) {
+			peersBox.appendChild(E('div', { 'class': 'cb-empty' }, _('No devices yet')));
+			return;
+		}
+
+		var grid = E('div', { 'class': 'cb-wg-grid' });
+		peers.forEach(function (peer) {
+			grid.appendChild(E('div', { 'class': 'cb-wg-peer' }, [
+				E('div', { 'class': 'cb-wg-peer-head' }, [
+					E('span', { 'class': 'cb-wg-peer-name' }, peer.name || _('Unnamed device')),
+					E('button', {
+						'class': 'cb-btn cb-btn-danger',
+						'click': function (ev) { self.handleWgDel(peer, ev); }
+					}, _('Delete'))
+				]),
+				E('div', { 'class': 'cb-wg-peer-ip cb-mono' }, peer.tunnel_ip || '-'),
+				E('div', { 'class': 'cb-wg-peer-meta cb-mono', 'title': peer.public_key || '' },
+					_('Public key') + ' ' + shortKey(peer.public_key)),
+				(peer.allowed_ips && peer.allowed_ips.length > 1)
+					? E('div', { 'class': 'cb-wg-peer-meta cb-mono' },
+						_('Allowed IPs') + ' ' + peer.allowed_ips.join(', '))
+					: ''
+			]));
+		});
+		peersBox.appendChild(grid);
+	},
+
+	handleWgAdd: function (ev) {
+		var self = this;
+		var input = document.getElementById('cb-wg-name');
+		var name = input ? input.value : '';
+		var btn = ev.currentTarget;
+		btn.disabled = true;
+		return callWgAdd(name).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			if (input) input.value = '';
+			var result = document.getElementById('cb-wg-result');
+			var conf = document.getElementById('cb-wg-conf');
+			if (result) result.style.display = '';
+			if (conf) conf.textContent = res.config || '';
+			self.renderWgQr(res.config || '');
+			ui.addNotification(null, E('p', {}, _('WireGuard device added') + ' ' + (res.name || '')), 'info');
+			return self.refreshWg();
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		}).finally(function () {
+			btn.disabled = false;
+		});
+	},
+
+	handleWgDel: function (peer, ev) {
+		var self = this;
+		var label = peer.name || peer.tunnel_ip || _('this device');
+		if (!confirm(_('Remove the WireGuard device') + ' ' + label + '?'))
+			return;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
+		return callWgDel(peer.public_key).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			ui.addNotification(null, E('p', {}, _('WireGuard device removed') + ' ' + label), 'info');
+			return self.refreshWg();
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+			btn.disabled = false;
+		});
+	},
+
+	loadWgQr: function () {
+		if (window.qrcode) return Promise.resolve();
+		if (this._wgQrPromise) return this._wgQrPromise;
+		var src = '/luci-static/resources/languard/qrcode.js';
+		if (window.L && typeof L.resource === 'function')
+			src = L.resource('languard/qrcode.js');
+		this._wgQrPromise = new Promise(function (resolve, reject) {
+			var script = document.createElement('script');
+			script.src = src;
+			script.onload = function () { resolve(); };
+			script.onerror = function () { reject(new Error('QR library failed to load')); };
+			document.head.appendChild(script);
+		});
+		return this._wgQrPromise;
+	},
+
+	renderWgQr: function (text) {
+		var box = document.getElementById('cb-wg-qr');
+		if (!box) return;
+		while (box.firstChild) box.removeChild(box.firstChild);
+		if (!text) return;
+		this.loadWgQr().then(function () {
+			try {
+				if (window.qrcode.stringToBytesFuncs && window.qrcode.stringToBytesFuncs['UTF-8'])
+					window.qrcode.stringToBytes = window.qrcode.stringToBytesFuncs['UTF-8'];
+				var qr = window.qrcode(0, 'M');
+				qr.addData(text);
+				qr.make();
+				box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 8, scalable: true });
+			} catch (e) {
+				box.textContent = _('QR code unavailable');
+			}
+		}).catch(function () {
+			box.textContent = _('QR code unavailable');
+		});
+	},
+
 	renderAuto: function () {
 		var box = document.getElementById('cb-auto-body');
 		if (!box) return;
@@ -2843,6 +3005,7 @@ return view.extend({
 		feeds: [ 'feeds' ],
 		logs: [ 'logs' ],
 		tags: [ 'tags' ],
+		wg: [ 'wg' ],
 		settings: [ 'auto', 'notify', 'health', 'backup' ]
 	},
 
@@ -2856,7 +3019,7 @@ return view.extend({
 			var el = document.getElementById('cb-pane-' + p);
 			if (el) el.classList.toggle('active', mine.indexOf(p) !== -1);
 		});
-		['overview', 'devices', 'apps', 'ips', 'feeds', 'logs', 'tags', 'settings'].forEach(function (t) {
+		['overview', 'devices', 'apps', 'ips', 'feeds', 'logs', 'tags', 'wg', 'settings'].forEach(function (t) {
 			var btn = document.getElementById('cb-tab-' + t);
 			if (btn) btn.classList.toggle('active', t === name);
 		});
@@ -2881,6 +3044,7 @@ return view.extend({
 		}
 		if (name === 'feeds') return this.refreshFeeds();
 		if (name === 'logs') return this.refreshLogs();
+		if (name === 'wg') return this.refreshWg();
 		if (name === 'settings') {
 			var self2 = this;
 			return Promise.all([ this.refreshAuto(), this.refreshNotify(), this.refreshHealth() ])
@@ -3810,6 +3974,59 @@ E('div', { 'class': 'cb-card' }, [
 			E('div', { 'class': 'cb-checks', 'id': 'cb-health-body' })
 		]);
 
+		var wgPane = E('div', {
+			'class': 'cb-pane',
+			'id': 'cb-pane-wg'
+		}, [
+			E('div', { 'class': 'cb-card cb-wg-card' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, _('WireGuard server'))
+				]),
+				E('div', { 'class': 'cb-card-body', 'id': 'cb-wg-server' }, [
+					E('div', { 'class': 'cb-empty' }, _('Loading…'))
+				])
+			]),
+			E('div', { 'class': 'cb-card cb-wg-card' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, _('Devices'))
+				]),
+				E('div', { 'class': 'cb-card-body', 'id': 'cb-wg-peers' }, [
+					E('div', { 'class': 'cb-empty' }, _('Loading…'))
+				])
+			]),
+			E('div', { 'class': 'cb-card cb-wg-card' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, _('Add a device'))
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'cb-wg-form' }, [
+						E('label', { 'class': 'cb-wg-name-label' }, [
+							E('span', {}, _('Device name')),
+							E('input', {
+								'type': 'text',
+								'id': 'cb-wg-name',
+								'placeholder': _('e.g. Phone or work laptop'),
+								'keydown': function (ev) { if (ev.key === 'Enter') self.handleWgAdd(ev); }
+							})
+						]),
+						E('button', {
+							'class': 'cb-btn cb-btn-primary',
+							'click': function (ev) { self.handleWgAdd(ev); }
+						}, _('Add device'))
+					]),
+					E('div', { 'class': 'cb-card-hint', 'style': 'margin-top:.75rem' },
+						_('The private key and QR code are shown once, immediately after the device is created. Save the configuration before closing this tab.')),
+					E('div', { 'class': 'cb-wg-result', 'id': 'cb-wg-result', 'style': 'display:none' }, [
+						E('div', { 'class': 'cb-wg-qr', 'id': 'cb-wg-qr' }),
+						E('pre', { 'class': 'cb-wg-conf', 'id': 'cb-wg-conf' })
+					])
+				])
+			])
+		]);
+
 		var root = E('div', { 'class': 'cb-wrap' }, [
 			E('div', { 'class': 'cb-strip', 'id': 'cb-status-strip', 'hidden': 'hidden' }),
 			E('style', {}, STYLE),
@@ -3822,6 +4039,7 @@ E('div', { 'class': 'cb-card' }, [
 				tabBtn('feeds', _('Feeds')),
 				tabBtn('logs', _('Log')),
 				tabBtn('tags', _('Tags')),
+				tabBtn('wg', _('WireGuard')),
 				tabBtn('settings', _('Settings'))
 			]),
 			dashPane,
@@ -3835,7 +4053,8 @@ E('div', { 'class': 'cb-card' }, [
 			schedPane,
 			tagsPane,
 			notifyPane,
-			healthPane
+			healthPane,
+			wgPane
 		]);
 
 		window.setTimeout(function () {
@@ -3882,6 +4101,7 @@ E('div', { 'class': 'cb-card' }, [
 				return self.renderFlows();
 			}
 			if (self.tab === 'settings') return self.refreshNotify();
+			if (self.tab === 'wg') return self.refreshWg();
 
 			return self.refresh();
 		}, 5);
