@@ -123,6 +123,18 @@ load_sched = devm.load_sched
 load_aliases = devm.load_aliases
 load_panic = devm.load_panic
 
+-- wg-home(sing-box WireGuard 端点)的所有者。部署常量在这里注入:
+-- 端点域名与内网段是这台路由器的事实,换机器要改的是这一处。
+wgm = require "languard.wg"
+wgm.setup({
+	conf = "/etc/wg-home/config.json",
+	peers_file = STATE_DIR .. "/wg-peers.json",
+	endpoint_host = "wrt.ofchar.online",
+	lan_dns = "192.168.1.5",
+	lan_subnet = "192.168.1.0/24",
+	server_public_key = "9e4AFizd6WSi+u7Kj0kzobiZppgONQNCi2SaL+1QmWw=",
+})
+
 
 
 local function trim(s)
@@ -4807,6 +4819,18 @@ function methods.status(_)
 	return { success = true, running = true, blocked_count = n }
 end
 
+function methods.wgget()
+	return wgm.get()
+end
+
+function methods.wgadd(name)
+	return wgm.add(name)
+end
+
+function methods.wgdel(pubkey)
+	return wgm.del(pubkey)
+end
+
 -- jsonc renders empty tables as [] and cannot distinguish them from empty
 -- objects. rpcd needs {} for method-argument objects, while list payloads must
 -- stay arrays, so the two helpers below are used explicitly.
@@ -4940,6 +4964,9 @@ local HANDLERS = {
 	scan               = { f = function() return methods.scan() end },
 	autoget            = { f = function() return methods.autoget() end },
 	autoset            = { f = function() return methods.autoset(req.enabled, req.threshold, req.window, req.ttl, req.ssh_password, req.ssh_user, req.web_auth) end },
+	wgget              = { f = function() return methods.wgget() end, arrays = { "peers", "addresses", "allowed_ips" } },
+	wgadd              = { f = function() return methods.wgadd(req.name) end },
+	wgdel              = { f = function() return methods.wgdel(req.pubkey) end },
 }
 
 
@@ -5048,6 +5075,9 @@ if arg[1] == "list" then
 		autoget     = {},
 		autoset     = { enabled = "", threshold = "", window = "", ttl = "",
 		                ssh_password = "", ssh_user = "", web_auth = "" },
+		wgget       = {},
+		wgadd       = { name = "" },
+		wgdel       = { pubkey = "" },
 	})
 	s2 = s2:gsub(':%[%]', ':{}')
 	io.write(s2)

@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-languard
-PKG_VERSION:=2.38.2
+PKG_VERSION:=2.39.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=Apache-2.0
@@ -9,7 +9,8 @@ PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=rheatin
 
 LUCI_TITLE:=LuCI app for LAN access control
-LUCI_DEPENDS:=+luci-base +rpcd +nftables +firewall4 +coreutils +coreutils-sleep +bash
+# sing-box 是 WireGuard 页签的运行时依赖:端点本身就是它,加 peer 也靠它签钥匙
+LUCI_DEPENDS:=+luci-base +rpcd +nftables +firewall4 +coreutils +coreutils-sleep +bash +sing-box
 LUCI_PKGARCH:=all
 
 define Package/luci-app-languard/conffiles

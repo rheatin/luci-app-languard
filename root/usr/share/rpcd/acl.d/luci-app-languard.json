@@ -36,7 +36,8 @@
 					"domainhits",
 					"tickcfg",
 					"blockaudit",
-					"exportfile"
+					"exportfile",
+					"wgget"
 				]
 			}
 		},
@@ -105,7 +106,9 @@
 					"tickset",
 					"importfile",
 					"fix",
-					"ensure_dnsmasq"
+					"ensure_dnsmasq",
+					"wgadd",
+					"wgdel"
 				]
 			},
 			"file": {
