@@ -16,5 +16,10 @@ screenshotted without a router. `?tab=wg` (or `#wg`) opens a specific tab.
   `qrcode.js` from the sample client config shown next to it. The sample
   private key is the well-known WireGuard documentation example key, not a
   real credential.
+- The WireGuard pane mirrors the full management UI: service controls
+  (Start/Stop/Restart + start-on-boot switch), the basic-configuration form
+  (listen port, tunnel address, MTU, server public key, regenerate key) and
+  the per-device Rename / Allowed IPs actions. Controls are inert here —
+  the sample shows the running state (Start disabled, autostart on).
 
 This directory is not part of the deployed package.

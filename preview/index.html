@@ -389,7 +389,37 @@
 					<div class="cb-wg-detail"><span class="cb-wg-detail-label">Tunnel address</span><span class="cb-wg-detail-value cb-mono">10.66.0.1/24</span></div>
 					<div class="cb-wg-detail"><span class="cb-wg-detail-label">Server public key</span><span class="cb-wg-detail-value cb-mono" title="9e4AFizd6WSi+u7Kj0kzobiZppgONQNCi2SaL+1QmWw=">9e4AFizd6WSi…QmWw=</span></div>
 					<div class="cb-wg-detail"><span class="cb-wg-detail-label">Devices</span><span class="cb-wg-detail-value cb-mono">2</span></div>
+					<div class="cb-wg-detail"><span class="cb-wg-detail-label">Version</span><span class="cb-wg-detail-value cb-mono">sing-box version 1.13.21</span></div>
 				</div>
+				<div class="cb-wg-controls">
+					<button class="cb-btn" disabled>Start</button>
+					<button class="cb-btn">Stop</button>
+					<button class="cb-btn">Restart</button>
+					<span class="cb-wg-controls-spacer"></span>
+					<label class="cb-switch"><input type="checkbox" checked><span class="cb-track"></span><span>Start on boot</span></label>
+				</div>
+			</div>
+		</div>
+		<div class="cb-card cb-wg-card">
+			<div class="cb-card-head"><span class="cb-dot"></span><span>Basic configuration</span></div>
+			<div class="cb-card-body">
+				<div class="cb-wg-cfg-grid">
+					<label class="cb-wg-name-label"><span>Listen port (UDP)</span>
+						<input type="number" id="cb-wg-cfg-port" min="1" max="65535" value="443"></label>
+					<label class="cb-wg-name-label"><span>Tunnel address</span>
+						<input type="text" id="cb-wg-cfg-addr" value="10.66.0.1/24" placeholder="10.66.0.1/24"></label>
+					<label class="cb-wg-name-label"><span>MTU (empty = default)</span>
+						<input type="number" id="cb-wg-cfg-mtu" min="576" max="9000" placeholder="Default"></label>
+				</div>
+				<div class="cb-wg-pubkey">
+					<span class="cb-wg-detail-label">Server public key</span>
+					<span class="cb-wg-detail-value cb-mono" id="cb-wg-cfg-pubkey">9e4AFizd6WSi+u7Kj0kzobiZppgONQNCi2SaL+1QmWw=</span>
+				</div>
+				<div class="cb-wg-cfg-actions">
+					<button class="cb-btn cb-btn-primary">Save configuration</button>
+					<button class="cb-btn cb-btn-danger">Regenerate server key</button>
+				</div>
+				<div class="cb-card-hint" style="margin-top:.75rem">Saving restarts the service while it is running. Regenerating the server key invalidates every client configuration already handed out — each device must be set up again.</div>
 			</div>
 		</div>
 		<div class="cb-card cb-wg-card">
@@ -400,11 +430,15 @@
 						<div class="cb-wg-peer-head"><span class="cb-wg-peer-name">Work MacBook</span><button class="cb-btn cb-btn-danger">Delete</button></div>
 						<div class="cb-wg-peer-ip cb-mono">10.66.0.2</div>
 						<div class="cb-wg-peer-meta cb-mono" title="Ngw/ZifUnlarTyc1BZFVBbQr7kKSpW8b4vHJ9OY5UTE=">Public key Ngw/ZifUnlar…5UTE=</div>
+						<div class="cb-wg-peer-meta cb-mono">Allowed IPs 10.66.0.2/32</div>
+						<div class="cb-wg-peer-actions"><button class="cb-btn">Rename</button><button class="cb-btn">Allowed IPs</button></div>
 					</div>
 					<div class="cb-wg-peer">
 						<div class="cb-wg-peer-head"><span class="cb-wg-peer-name">Phone</span><button class="cb-btn cb-btn-danger">Delete</button></div>
 						<div class="cb-wg-peer-ip cb-mono">10.66.0.4</div>
 						<div class="cb-wg-peer-meta cb-mono" title="X3In9+eKiwPjn6oeZUIPP2z1NT4e1rurcvTwxxLKv3Q=">Public key X3In9+eKiwPj…LKv3Q=</div>
+						<div class="cb-wg-peer-meta cb-mono">Allowed IPs 10.66.0.4/32</div>
+						<div class="cb-wg-peer-actions"><button class="cb-btn">Rename</button><button class="cb-btn">Allowed IPs</button></div>
 					</div>
 				</div>
 			</div>
