@@ -183,6 +183,11 @@ var callScan = rpc.declare({
 var callWgGet = rpc.declare({ object: 'luci.languard', method: 'wgget' });
 var callWgAdd = rpc.declare({ object: 'luci.languard', method: 'wgadd', params: ['name'] });
 var callWgDel = rpc.declare({ object: 'luci.languard', method: 'wgdel', params: ['pubkey'] });
+var callWgService = rpc.declare({ object: 'luci.languard', method: 'wgservice', params: ['action'] });
+var callWgSet = rpc.declare({ object: 'luci.languard', method: 'wgset', params: ['listen_port', 'address', 'mtu'] });
+var callWgPeerIps = rpc.declare({ object: 'luci.languard', method: 'wgpeerips', params: ['pubkey', 'allowed_ips'] });
+var callWgRename = rpc.declare({ object: 'luci.languard', method: 'wgrename', params: ['pubkey', 'name'] });
+var callWgKeygen = rpc.declare({ object: 'luci.languard', method: 'wgkeygen' });
 
 var callIpFlush = rpc.declare({
 	object: 'luci.languard',
@@ -735,11 +740,29 @@ html[data-darkmode=true] { --cb-shadow: 0 1px 2px rgba(0,0,0,.45), 0 14px 34px -
 	border: 1px solid var(--hairline); border-radius: var(--cb-r-md); background: rgba(0, 0, 0, .32);
 	color: #ffe3b3; font-family: var(--font-mono, monospace); font-size: .76rem;
 	line-height: 1.55; white-space: pre; }
+.cb-wg-controls { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+	margin-top: .9rem; }
+.cb-wg-controls-spacer { flex: 1 1 auto; }
+.cb-wg-note { margin-top: .9rem; padding: .6rem .75rem; font-size: .8rem; line-height: 1.5;
+	border: 1px solid rgba(255, 179, 92, .35); border-radius: var(--cb-r-md);
+	background: var(--accent-surface); color: #ffd9a0; }
+.cb-wg-peer-actions { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: .7rem; }
+.cb-wg-cfg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+	gap: .75rem; }
+.cb-wg-pubkey { margin-top: .9rem; padding: .7rem .8rem; border: 1px solid var(--hairline);
+	border-radius: var(--cb-r-md); background: rgba(0, 0, 0, .18); }
+.cb-wg-cfg-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+	margin-top: .9rem; }
 @media (max-width: 640px) {
 	.cb-wg-server-main { align-items: flex-start; flex-direction: column; }
 	.cb-wg-result { grid-template-columns: 1fr; }
 	.cb-wg-qr { margin-inline: auto; }
 	.cb-wg-peer-ip { font-size: 1.1rem; }
+	.cb-wg-controls { gap: .4rem; }
+	.cb-wg-controls .cb-btn, .cb-wg-peer-actions .cb-btn, .cb-wg-cfg-actions .cb-btn {
+		flex: 1 1 auto; }
+	.cb-wg-controls-spacer { display: none; }
+	.cb-wg-controls .cb-switch { flex: 1 1 100%; margin-top: .2rem; }
 }
 
 /* ---- narrow screens ---- */
@@ -992,6 +1015,11 @@ return baseclass.extend({
 	callWgGet: callWgGet,
 	callWgAdd: callWgAdd,
 	callWgDel: callWgDel,
+	callWgService: callWgService,
+	callWgSet: callWgSet,
+	callWgPeerIps: callWgPeerIps,
+	callWgRename: callWgRename,
+	callWgKeygen: callWgKeygen,
 	callIpFlush: callIpFlush,
 	callRename: callRename,
 	fmtBytes: fmtBytes,
