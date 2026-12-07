@@ -105,6 +105,11 @@ var callScan = common.callScan;
 var callWgGet = common.callWgGet;
 var callWgAdd = common.callWgAdd;
 var callWgDel = common.callWgDel;
+var callWgService = common.callWgService;
+var callWgSet = common.callWgSet;
+var callWgPeerIps = common.callWgPeerIps;
+var callWgRename = common.callWgRename;
+var callWgKeygen = common.callWgKeygen;
 var callIpFlush = common.callIpFlush;
 var callRename = common.callRename;
 
@@ -2507,6 +2512,8 @@ return view.extend({
 
 		var self = this;
 		var listening = !!data.listening;
+		var running = !!data.service_running;
+		var busy = !!this._wgSvcBusy;
 		var endpoint = (data.endpoint_host || '') + (data.listen_port ? ':' + data.listen_port : '');
 		var shortKey = function (key) {
 			key = key || '';
@@ -2518,19 +2525,54 @@ return view.extend({
 				E('span', { 'class': 'cb-wg-detail-value cb-mono', 'title': title || value || '' }, value || '-')
 			]);
 		};
+		var svcBtn = function (label, action, disabled) {
+			return E('button', {
+				'class': 'cb-btn',
+				'disabled': disabled ? 'disabled' : null,
+				'click': function (ev) { self.handleWgService(action, ev); }
+			}, label);
+		};
 
 		server.appendChild(E('div', { 'class': 'cb-wg-server-main' }, [
 			E('span', { 'class': 'cb-wg-status ' + (listening ? 'on' : 'off') }, [
 				E('span', { 'class': 'cb-wg-dot' }),
-				listening ? _('Listening') : _('Not listening')
+				!running ? _('Stopped') : (listening ? _('Listening') : _('Not listening'))
 			]),
 			E('span', { 'class': 'cb-wg-endpoint cb-mono' }, endpoint)
 		]));
 		server.appendChild(E('div', { 'class': 'cb-wg-details' }, [
 			detail(_('Tunnel address'), (data.addresses || []).join(', ')),
 			detail(_('Server public key'), shortKey(data.server_public_key), data.server_public_key),
-			detail(_('Devices'), String((data.peers || []).length))
+			detail(_('Devices'), String((data.peers || []).length)),
+			detail(_('Version'), data.version)
 		]));
+		server.appendChild(E('div', { 'class': 'cb-wg-controls' }, [
+			svcBtn(_('Start'), 'start', busy || running),
+			svcBtn(_('Stop'), 'stop', busy || !running),
+			svcBtn(_('Restart'), 'restart', busy),
+			E('span', { 'class': 'cb-wg-controls-spacer' }),
+			E('label', { 'class': 'cb-switch' }, [
+				E('input', {
+					'type': 'checkbox',
+					'checked': data.enabled ? 'checked' : null,
+					'disabled': busy ? 'disabled' : null,
+					'change': function (ev) { self.handleWgAuto(ev); }
+				}),
+				E('span', { 'class': 'cb-track' }),
+				E('span', {}, _('Start on boot'))
+			])
+		]));
+		if (!running) {
+			server.appendChild(E('div', { 'class': 'cb-wg-note' },
+				_('The wg-home service is stopped — the tunnel is down. Configuration changes are still saved and take effect when it starts.')));
+		} else if (!listening) {
+			server.appendChild(E('div', { 'class': 'cb-wg-note' },
+				_('The service is running but not listening on its UDP port. Check the wg-home service logs.')));
+		}
+
+		// 配置表单只在首次加载和保存成功后同步:轮询每 5 秒重画状态区,
+		// 绝不能顺手把用户正在编辑的表单覆盖掉
+		if (!this._wgCfgSync) this.paintWgConfig(data);
 
 		var peers = data.peers || [];
 		if (!peers.length) {
@@ -2551,13 +2593,41 @@ return view.extend({
 				E('div', { 'class': 'cb-wg-peer-ip cb-mono' }, peer.tunnel_ip || '-'),
 				E('div', { 'class': 'cb-wg-peer-meta cb-mono', 'title': peer.public_key || '' },
 					_('Public key') + ' ' + shortKey(peer.public_key)),
-				(peer.allowed_ips && peer.allowed_ips.length > 1)
-					? E('div', { 'class': 'cb-wg-peer-meta cb-mono' },
-						_('Allowed IPs') + ' ' + peer.allowed_ips.join(', '))
-					: ''
+				E('div', { 'class': 'cb-wg-peer-meta cb-mono' },
+					_('Allowed IPs') + ' ' + (peer.allowed_ips || []).join(', ')),
+				E('div', { 'class': 'cb-wg-peer-actions' }, [
+					E('button', {
+						'class': 'cb-btn',
+						'click': function (ev) { self.handleWgRename(peer, ev); }
+					}, _('Rename')),
+					E('button', {
+						'class': 'cb-btn',
+						'click': function (ev) { self.handleWgPeerIps(peer, ev); }
+					}, _('Allowed IPs'))
+				])
 			]));
 		});
 		peersBox.appendChild(grid);
+	},
+
+	paintWgConfig: function (data) {
+		var port = document.getElementById('cb-wg-cfg-port');
+		var addr = document.getElementById('cb-wg-cfg-addr');
+		var mtu = document.getElementById('cb-wg-cfg-mtu');
+		var pub = document.getElementById('cb-wg-cfg-pubkey');
+		if (!port || !addr || !mtu || !pub) return;
+		var addrVal = (data.addresses || [])[0] || '';
+		port.value = data.listen_port != null ? String(data.listen_port) : '';
+		addr.value = addrVal;
+		mtu.value = data.mtu != null ? String(data.mtu) : '';
+		pub.textContent = data.server_public_key || '-';
+		// 保存时的 diff 基准:提交只发改过的字段,过期表单不会覆盖新状态
+		this._wgCfgBase = {
+			listen_port: data.listen_port != null ? data.listen_port : null,
+			address: addrVal,
+			mtu: data.mtu != null ? data.mtu : null
+		};
+		this._wgCfgSync = true;
 	},
 
 	handleWgAdd: function (ev) {
@@ -2598,6 +2668,132 @@ return view.extend({
 			return self.refreshWg();
 		}).catch(function (e) {
 			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+			btn.disabled = false;
+		});
+	},
+
+	handleWgService: function (action, ev) {
+		var self = this;
+		if (action === 'stop' && !confirm(_('Stop the WireGuard service? Every device loses tunnel access until it is started again.')))
+			return;
+		// start/stop 在服务端要轮询监听状态才返回,这段时间按钮全禁用,
+		// 免得连点叠出互相打架的动作
+		this._wgSvcBusy = true;
+		this.paintWg();
+		return callWgService(action).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			ui.addNotification(null, E('p', {}, _('WireGuard service') + ': ' + action), 'info');
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		}).finally(function () {
+			self._wgSvcBusy = false;
+			return self.refreshWg();
+		});
+	},
+
+	handleWgAuto: function (ev) {
+		var self = this;
+		var box = ev.currentTarget;
+		var action = box.checked ? 'enable' : 'disable';
+		box.disabled = true;
+		return callWgService(action).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			ui.addNotification(null, E('p', {}, action === 'enable'
+				? _('WireGuard will start on boot')
+				: _('WireGuard will not start on boot')), 'info');
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		}).finally(function () {
+			// 无论成败都按服务端真实状态重画,开关不会停在假位置上
+			return self.refreshWg();
+		});
+	},
+
+	handleWgSet: function (ev) {
+		var self = this;
+		var base = this._wgCfgBase || {};
+		var portEl = document.getElementById('cb-wg-cfg-port');
+		var addrEl = document.getElementById('cb-wg-cfg-addr');
+		var mtuEl = document.getElementById('cb-wg-cfg-mtu');
+		if (!portEl || !addrEl || !mtuEl) return;
+		// 只提交改过的字段:整表提交会让一份打开很久的表单把期间别处
+		// 改过的值(比如刚加的设备占的端口)悄悄盖回去
+		var args = [undefined, undefined, undefined];
+		var port = portEl.value.trim();
+		var addr = addrEl.value.trim();
+		var mtu = mtuEl.value.trim();
+		if (port !== '' && Number(port) !== base.listen_port) args[0] = Number(port);
+		if (addr !== '' && addr !== base.address) args[1] = addr;
+		if (mtu === '' && base.mtu != null) args[2] = '';
+		else if (mtu !== '' && Number(mtu) !== base.mtu) args[2] = Number(mtu);
+		if (args[0] === undefined && args[1] === undefined && args[2] === undefined) {
+			ui.addNotification(null, E('p', {}, _('Nothing changed')), 'info');
+			return;
+		}
+		var btn = ev.currentTarget;
+		btn.disabled = true;
+		return callWgSet(args[0], args[1], args[2]).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			self._wgCfgSync = false;
+			ui.addNotification(null, E('p', {}, _('WireGuard configuration saved')), 'info');
+			return self.refreshWg();
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		}).finally(function () {
+			btn.disabled = false;
+		});
+	},
+
+	handleWgRename: function (peer, ev) {
+		var self = this;
+		var name = prompt(_('Device name'), peer.name || '');
+		if (name === null) return;
+		return callWgRename(peer.public_key, name).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			ui.addNotification(null, E('p', {}, _('WireGuard device renamed')), 'info');
+			return self.refreshWg();
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		});
+	},
+
+	handleWgPeerIps: function (peer, ev) {
+		var self = this;
+		var val = prompt(_('Allowed IPs, comma-separated'), (peer.allowed_ips || []).join(', '));
+		if (val === null) return;
+		if (!val.trim()) {
+			ui.addNotification(null, E('p', {}, _('Allowed IPs must not be empty')), 'error');
+			return;
+		}
+		return callWgPeerIps(peer.public_key, val).then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			ui.addNotification(null, E('p', {}, _('Allowed IPs updated') + ' ' + (peer.name || peer.tunnel_ip || '')), 'info');
+			return self.refreshWg();
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		});
+	},
+
+	handleWgKeygen: function (ev) {
+		var self = this;
+		if (!confirm(_('Regenerate the WireGuard server key? ALL existing client configurations will stop working immediately — every device must be set up again with a new configuration.')))
+			return;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
+		return callWgKeygen().then(function (res) {
+			if (!res || res.success === false)
+				throw new Error((res && res.error) || _('Failed'));
+			self._wgCfgSync = false;
+			ui.addNotification(null, E('p', {}, _('Server key regenerated — re-issue every client configuration')), 'info');
+			return self.refreshWg();
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		}).finally(function () {
 			btn.disabled = false;
 		});
 	},
@@ -3985,6 +4181,53 @@ E('div', { 'class': 'cb-card' }, [
 				]),
 				E('div', { 'class': 'cb-card-body', 'id': 'cb-wg-server' }, [
 					E('div', { 'class': 'cb-empty' }, _('Loading…'))
+				])
+			]),
+			E('div', { 'class': 'cb-card cb-wg-card' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, _('Basic configuration'))
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'cb-wg-cfg-grid' }, [
+						E('label', { 'class': 'cb-wg-name-label' }, [
+							E('span', {}, _('Listen port (UDP)')),
+							E('input', {
+								'type': 'number', 'id': 'cb-wg-cfg-port',
+								'min': '1', 'max': '65535'
+							})
+						]),
+						E('label', { 'class': 'cb-wg-name-label' }, [
+							E('span', {}, _('Tunnel address')),
+							E('input', {
+								'type': 'text', 'id': 'cb-wg-cfg-addr',
+								'placeholder': '10.66.0.1/24'
+							})
+						]),
+						E('label', { 'class': 'cb-wg-name-label' }, [
+							E('span', {}, _('MTU (empty = default)')),
+							E('input', {
+								'type': 'number', 'id': 'cb-wg-cfg-mtu',
+								'min': '576', 'max': '9000', 'placeholder': _('Default')
+							})
+						])
+					]),
+					E('div', { 'class': 'cb-wg-pubkey' }, [
+						E('span', { 'class': 'cb-wg-detail-label' }, _('Server public key')),
+						E('span', { 'class': 'cb-wg-detail-value cb-mono', 'id': 'cb-wg-cfg-pubkey' }, '-')
+					]),
+					E('div', { 'class': 'cb-wg-cfg-actions' }, [
+						E('button', {
+							'class': 'cb-btn cb-btn-primary',
+							'click': function (ev) { self.handleWgSet(ev); }
+						}, _('Save configuration')),
+						E('button', {
+							'class': 'cb-btn cb-btn-danger',
+							'click': function (ev) { self.handleWgKeygen(ev); }
+						}, _('Regenerate server key'))
+					]),
+					E('div', { 'class': 'cb-card-hint', 'style': 'margin-top:.75rem' },
+						_('Saving restarts the service while it is running. Regenerating the server key invalidates every client configuration already handed out — each device must be set up again.'))
 				])
 			]),
 			E('div', { 'class': 'cb-card cb-wg-card' }, [
