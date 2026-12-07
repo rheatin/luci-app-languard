@@ -108,7 +108,12 @@
 					"fix",
 					"ensure_dnsmasq",
 					"wgadd",
-					"wgdel"
+					"wgdel",
+					"wgservice",
+					"wgset",
+					"wgpeerips",
+					"wgrename",
+					"wgkeygen"
 				]
 			},
 			"file": {

@@ -129,6 +129,8 @@ wgm = require "languard.wg"
 wgm.setup({
 	conf = "/etc/wg-home/config.json",
 	peers_file = STATE_DIR .. "/wg-peers.json",
+	init = "/etc/init.d/wg-home",
+	rcdir = "/etc/rc.d",
 	endpoint_host = "wrt.ofchar.online",
 	lan_dns = "192.168.1.5",
 	lan_subnet = "192.168.1.0/24",
@@ -4831,6 +4833,27 @@ function methods.wgdel(pubkey)
 	return wgm.del(pubkey)
 end
 
+function methods.wgservice(action)
+	return wgm.service(action)
+end
+
+function methods.wgset(listen_port, address, mtu)
+	return wgm.set({ listen_port = listen_port, address = address, mtu = mtu })
+end
+
+-- allowed_ips 以逗号分隔字符串进出(界面 prompt 的天然形态),wg.lua 里校验
+function methods.wgpeerips(pubkey, allowed_ips)
+	return wgm.peerips(pubkey, allowed_ips)
+end
+
+function methods.wgrename(pubkey, name)
+	return wgm.rename(pubkey, name)
+end
+
+function methods.wgkeygen()
+	return wgm.keygen()
+end
+
 -- jsonc renders empty tables as [] and cannot distinguish them from empty
 -- objects. rpcd needs {} for method-argument objects, while list payloads must
 -- stay arrays, so the two helpers below are used explicitly.
@@ -4967,6 +4990,11 @@ local HANDLERS = {
 	wgget              = { f = function() return methods.wgget() end, arrays = { "peers", "addresses", "allowed_ips" } },
 	wgadd              = { f = function() return methods.wgadd(req.name) end },
 	wgdel              = { f = function() return methods.wgdel(req.pubkey) end },
+	wgservice          = { f = function() return methods.wgservice(req.action) end },
+	wgset              = { f = function() return methods.wgset(req.listen_port, req.address, req.mtu) end, arrays = { "addresses" } },
+	wgpeerips          = { f = function() return methods.wgpeerips(req.pubkey, req.allowed_ips) end, arrays = { "allowed_ips" } },
+	wgrename           = { f = function() return methods.wgrename(req.pubkey, req.name) end },
+	wgkeygen           = { f = function() return methods.wgkeygen() end },
 }
 
 
@@ -5078,6 +5106,11 @@ if arg[1] == "list" then
 		wgget       = {},
 		wgadd       = { name = "" },
 		wgdel       = { pubkey = "" },
+		wgservice   = { action = "" },
+		wgset       = { listen_port = "", address = "", mtu = "" },
+		wgpeerips   = { pubkey = "", allowed_ips = "" },
+		wgrename    = { pubkey = "", name = "" },
+		wgkeygen    = {},
 	})
 	s2 = s2:gsub(':%[%]', ':{}')
 	io.write(s2)
