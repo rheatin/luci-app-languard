@@ -1561,9 +1561,8 @@ end
 --    写入 conntrack mark 供下行 ifb-pppoe-wan 还原优先级,并在出 WAN 前洗标。
 local TAG_DSCP = {
 	realtime = "ef",    -- -> QoSmate 1:11 (上下行实时/游戏队列)
-	video    = "cs4",   -- -> QoSmate 1:12 高优队列 (hybrid 下落 1:13 且不被 mark_10s 降级)
 	bulk     = "cs1",   -- -> QoSmate 1:15 (上下行批量低优队列)
-	-- normal / background 保持 cs0 交由 QoSmate 默认队列与 mark_10s 自动管理
+	-- video / normal / background 保持 cs0 交由 QoSmate 默认队列与 mark_10s 自动管理
 }
 local TIER_ORDER = { "realtime", "video", "normal", "background", "bulk" }
 
@@ -1630,6 +1629,10 @@ local function render_game_qos()
 	lines[#lines + 1] = "\tchain post {"
 	lines[#lines + 1] = "\t\ttype filter hook postrouting priority -160; policy accept;"
 	lines[#lines + 1] = "\t\toifname != \"pppoe-wan\" return"
+	-- 自动清洗内网客户端/WebRTC/BT 自带的非受控 DSCP (如 Frigate EF、DSCP-1),
+	-- 只保留路由器自身规则打出的标签
+	lines[#lines + 1] = "\t\tip dscp set cs0"
+	lines[#lines + 1] = "\t\tip6 dscp set cs0"
 
 	-- 收集所有游戏端口
 	local udp_ports, tcp_ports = {}, {}
