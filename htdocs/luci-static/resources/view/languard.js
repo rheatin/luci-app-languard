@@ -57,6 +57,7 @@ var callDashboard = common.callDashboard;
 var callTrend = common.callTrend;
 var callPanicState = common.callPanicState;
 var callPanic = common.callPanic;
+var callIpv6Set = common.callIpv6Set;
 var callKnownAdd = common.callKnownAdd;
 var callKnownList = common.callKnownList;
 var callWlList = common.callWlList;
@@ -971,12 +972,26 @@ return view.extend({
 						  (d.panic_since ? ' · ' + _('since') + ' ' + fmtTime(d.panic_since) : '')
 						: _('normal'))
 				]),
+				E('div', { 'class': 'cb-dash-row' }, [
+					E('span', { 'class': 'cb-k' }, 'IPv6'),
+					E('span', {
+						'class': 'cb-v',
+						'style': d.ipv6_on ? 'color:var(--success)' : 'color:var(--muted)'
+					}, d.ipv6_on
+						? (_('on') + (d.ipv6_addr ? ' · ' + d.ipv6_addr : ''))
+						: _('off'))
+				]),
 				E('div', { 'class': 'cb-actions', 'style': 'margin-top:.8rem' }, [
 					d.panic_on
 						? E('button', { 'class': 'cb-btn cb-btn-primary',
 							'click': function (ev) { self.handlePanic(false, ev); } }, _('Back to normal'))
 						: E('button', { 'class': 'cb-btn cb-btn-danger',
-							'click': function (ev) { self.handlePanic(true, ev); } }, _('Block new devices only'))
+							'click': function (ev) { self.handlePanic(true, ev); } }, _('Block new devices only')),
+					d.ipv6_on
+						? E('button', { 'class': 'cb-btn',
+							'click': function (ev) { self.handleIpv6(false, ev); } }, _('Disable IPv6'))
+						: E('button', { 'class': 'cb-btn cb-btn-primary',
+							'click': function (ev) { self.handleIpv6(true, ev); } }, _('Enable IPv6'))
 				])
 			]))
 		]));
@@ -1828,6 +1843,22 @@ return view.extend({
 				? _('Locked down') + ' · ' + (res.blocked || 0) + ' ' + _('devices')
 				: _('Lockdown released')), 'info');
 			return Promise.all([ self.refreshDash(), self.refresh() ]);
+		}).catch(function (e) {
+			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
+		}).finally(function () { btn.disabled = false; });
+	},
+
+	handleIpv6: function (on, ev) {
+		var self = this;
+		var btn = ev.currentTarget;
+		btn.disabled = true;
+		return callIpv6Set(on ? '1' : '0').then(function (res) {
+			if (res && res.success === false) throw new Error(res.error || _('Failed'));
+			ui.addNotification(null, E('p', {}, on
+				? _('IPv6 enabled (acquiring prefix...)')
+				: _('IPv6 disabled')), 'info');
+			window.setTimeout(function () { self.refreshDash(); }, 2500);
+			return self.refreshDash();
 		}).catch(function (e) {
 			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
 		}).finally(function () { btn.disabled = false; });

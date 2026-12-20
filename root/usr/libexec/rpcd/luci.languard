@@ -463,6 +463,64 @@ function methods.blockaudit(limit)
 	return { success = true, running = true, events = out, count = #out }
 end
 
+function methods.ipv6get()
+	local wan_v6 = trim(sys.exec("uci -q get network.wan.ipv6 2>/dev/null") or "")
+	local lan_ra = trim(sys.exec("uci -q get dhcp.lan.ra 2>/dev/null") or "")
+	local wan_ip6 = ""
+	for line in (sys.exec("ip -6 addr show dev pppoe-wan scope global 2>/dev/null") or ""):gmatch("[^\n]+") do
+		local a = line:match("inet6%s+([%x:]+)/")
+		if a then wan_ip6 = a break end
+	end
+	local enabled = (wan_v6 ~= "" and wan_v6 ~= "0") or (lan_ra == "server") or (wan_ip6 ~= "")
+	return { success = true, running = true, enabled = enabled, wan_ip6 = wan_ip6, lan_ra = lan_ra }
+end
+
+function methods.ipv6set(on_v)
+	local on = (on_v == true or on_v == "1" or on_v == 1 or on_v == "true")
+	local sysctl_file = "/etc/sysctl.d/99-languard-ipv6.conf"
+	if on then
+		-- 开启 IPv6 前先确保 WAN 转发策略为 REJECT,防止内网 IPv6 设备裸露公网
+		sys.call("uci set firewall.@zone[1].forward=REJECT && uci commit firewall && fw4 reload >/dev/null 2>&1")
+		sys.call("uci set network.wan.ipv6=auto && " ..
+		         "uci set network.wan6=interface && " ..
+		         "uci set network.wan6.device=@wan && " ..
+		         "uci set network.wan6.proto=dhcpv6 && " ..
+		         "uci set network.wan6.reqaddress=try && " ..
+		         "uci set network.wan6.reqprefix=auto && " ..
+		         "uci commit network")
+		sys.call("uci set dhcp.lan.ra=server && " ..
+		         "uci set dhcp.lan.dhcpv6=server && " ..
+		         "uci set dhcp.lan.ndp=disabled && " ..
+		         "uci set dhcp.lan.ra_default=1 && " ..
+		         "uci commit dhcp")
+		local f = io.open(sysctl_file, "w")
+		if f then
+			f:write("net.ipv6.conf.pppoe-wan.disable_ipv6=0\n")
+			f:write("net.ipv6.conf.pppoe-wan.accept_ra=2\n")
+			f:write("net.ipv6.conf.eth1.accept_ra=2\n")
+			f:close()
+		end
+		sys.call("sysctl -p " .. sysctl_file .. " >/dev/null 2>&1")
+		sys.call("(ubus call network reload; sleep 1; ifup wan6; /etc/init.d/odhcpd reload; /etc/init.d/dnsmasq reload) >/dev/null 2>&1 &")
+	else
+		sys.call("uci set network.wan.ipv6=0 && uci -q delete network.wan6; uci commit network")
+		sys.call("uci set dhcp.lan.ra=disabled && " ..
+		         "uci set dhcp.lan.dhcpv6=disabled && " ..
+		         "uci set dhcp.lan.ndp=disabled && " ..
+		         "uci -q delete dhcp.lan.ra_default; uci commit dhcp")
+		local f = io.open(sysctl_file, "w")
+		if f then
+			f:write("net.ipv6.conf.pppoe-wan.disable_ipv6=1\n")
+			f:write("net.ipv6.conf.pppoe-wan.accept_ra=0\n")
+			f:write("net.ipv6.conf.eth1.accept_ra=0\n")
+			f:close()
+		end
+		sys.call("sysctl -p " .. sysctl_file .. " >/dev/null 2>&1")
+		sys.call("(ifdown wan6 2>/dev/null; ubus call network reload; /etc/init.d/odhcpd reload; /etc/init.d/dnsmasq reload) >/dev/null 2>&1 &")
+	end
+	return { success = true, running = true, enabled = on }
+end
+
 function methods.panicstate()
 	local p = load_panic()
 	local n = 0
@@ -5195,6 +5253,7 @@ function methods.dashboard()
 		health_ok = sc.ok, health_failing = failing,
 		trusted = n_trusted, pending = n_pending,
 		panic_on = load_panic().on and true or false, panic_since = load_panic().since,
+		ipv6_on = methods.ipv6get().enabled, ipv6_addr = methods.ipv6get().wan_ip6,
 		arp_24h = arp_24h, arp_recent = arp_recent,
 		recent = recent,
 	}
@@ -5290,6 +5349,8 @@ local HANDLERS = {
 	blockaudit         = { f = function() return methods.blockaudit(req.limit) end },
 	panicstate         = { f = function() return methods.panicstate() end },
 	panic              = { f = function() return methods.panic(req.on_) end },
+	ipv6get            = { f = function() return methods.ipv6get() end },
+	ipv6set            = { f = function() return methods.ipv6set(req.on_) end },
 	trend              = { f = function() return methods.trend() end, arrays = { "hourly", "daily" } },
 	portpresets        = { f = function() return methods.portpresets() end, arrays = { "presets" } },
 	porttemplate       = { f = function() return methods.porttemplate(req.macs, req.preset) end },
@@ -5379,6 +5440,8 @@ if arg[1] == "list" then
 		fix         = { id = "" },
 		panicstate  = {},
 		panic       = { on_ = "" },
+		ipv6get     = {},
+		ipv6set     = { on_ = "" },
 		trend       = {},
 		portpresets = {},
 		porttemplate = { macs = "", preset = "" },
