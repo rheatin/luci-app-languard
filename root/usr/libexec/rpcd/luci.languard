@@ -900,6 +900,7 @@ end
 -- dominated everything. It is only ever written by this process, so a copy
 -- cached until the next save is always correct.
 local _apps_cache
+local IDX = {}
 
 IDX.dedup_sigs = function(sigs)
 	local seen, clean = {}, {}
@@ -1002,8 +1003,7 @@ end
 -- thousand flows. Domains are therefore indexed by suffix, so a hostname is
 -- answered in a handful of lookups instead of a full scan. Signatures that
 -- are not plain domains (substrings, wildcards, ports) stay in short lists.
--- Lua 5.1 allows 200 locals per chunk, so the index lives in one table
-local IDX = {}
+-- Lua 5.1 allows 200 locals per chunk, so the index lives in one table (declared above load_apps)
 
 -- 谁在什么时候因为什么被封/解封。没有这个,事后只能靠猜。
 IDX.audit = function(kind, mac, ip, note)
