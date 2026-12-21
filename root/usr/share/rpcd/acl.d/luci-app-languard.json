@@ -42,6 +42,7 @@
 					"trafficlive",
 					"limitlist",
 					"syshealth",
+					"alertcfgget",
 					"stuncheck"
 				]
 			}
@@ -123,6 +124,7 @@
 					"limitset",
 					"limitdel",
 					"trafficreset",
+					"alertcfgset",
 					"stuncheck"
 				]
 			},

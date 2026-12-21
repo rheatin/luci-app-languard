@@ -2646,7 +2646,7 @@ methods.importfile = sysm.importfile
 ntfm = require "languard.notify"
 ntfm.setup({
 	notify_file = NOTIFY_FILE, notify_tmp = NOTIFY_TMP, state_dir = STATE_DIR,
-	events = { "auto_block", "new_device", "expire", "final_fallback", "dep_down", "dep_up" },
+	events = { "auto_block", "new_device", "expire", "final_fallback", "dep_down", "dep_up", "daily_report", "sys_alert", "qos_alert" },
 	shq = function(v) return shq(v) end,
 })
 notify_event = function(e, t, b) return ntfm.event(e, t, b) end
@@ -2765,6 +2765,8 @@ do
 		methods.limitset    = trm.limitset
 		methods.limitdel    = trm.limitdel
 		methods.syshealth   = trm.syshealth
+		methods.alertcfgget = trm.alertcfgget
+		methods.alertcfgset = trm.alertcfgset
 		methods.stuncheck   = trm.stuncheck
 	end
 end
@@ -5018,6 +5020,8 @@ local HANDLERS = {
 	limitset           = { f = function() return methods.limitset and methods.limitset(req.ip, req.mac, req.up_mbps, req.down_mbps, req.ct_limit, req.days, req.start, req.stop, req.enabled, req.note) or err("traffic module missing") end },
 	limitdel           = { f = function() return methods.limitdel and methods.limitdel(req.ip) or err("traffic module missing") end },
 	syshealth          = { f = function() return methods.syshealth and methods.syshealth() or err("traffic module missing") end, arrays = { "services" } },
+	alertcfgget        = { f = function() return methods.alertcfgget and methods.alertcfgget() or err("traffic module missing") end },
+	alertcfgset        = { f = function() return methods.alertcfgset and methods.alertcfgset(req.report_hour, req.report_top, req.ct_pct, req.mem_avail_mb, req.oom_enabled, req.sys_cooldown_min, req.qos_check_down, req.qos_rt_drop_min, req.qos_cooldown_min) or err("traffic module missing") end },
 	stuncheck          = { f = function() return methods.stuncheck and methods.stuncheck() or err("traffic module missing") end, arrays = { "results" } },
 	gameqosget       = { f = function() return methods.gameqosget() end, arrays = { "devices", "extra_ports" } },
 	qosrefresh       = { f = function() return methods.qosrefresh() end },
@@ -5162,6 +5166,10 @@ if arg[1] == "list" then
 		                days = "", start = "", stop = "", enabled = "", note = "" },
 		limitdel    = { ip = "" },
 		syshealth   = {},
+		alertcfgget = {},
+		alertcfgset = { report_hour = "", report_top = "", ct_pct = "", mem_avail_mb = "",
+		                oom_enabled = "", sys_cooldown_min = "", qos_check_down = "",
+		                qos_rt_drop_min = "", qos_cooldown_min = "" },
 		stuncheck   = {},
 		gameqosget = {},
 		qosrefresh = {},

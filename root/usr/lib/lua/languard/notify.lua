@@ -17,7 +17,8 @@ end
 local function default()
 	return { seq = 0, channels = {},
 	         events = { auto_block = true, new_device = true, expire = false,
-                    final_fallback = true, dep_down = true, dep_up = true } }
+                    final_fallback = true, dep_down = true, dep_up = true,
+                    daily_report = true, sys_alert = true, qos_alert = true } }
 end
 
 function M.load()

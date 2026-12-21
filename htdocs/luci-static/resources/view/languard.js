@@ -65,6 +65,8 @@ var callLimitList = common.callLimitList;
 var callLimitSet = common.callLimitSet;
 var callLimitDel = common.callLimitDel;
 var callSysHealth = common.callSysHealth;
+var callAlertCfgGet = common.callAlertCfgGet;
+var callAlertCfgSet = common.callAlertCfgSet;
 var callStunCheck = common.callStunCheck;
 var callKnownAdd = common.callKnownAdd;
 var callKnownList = common.callKnownList;
@@ -226,8 +228,42 @@ return view.extend({
 		});
 	},
 
+	refreshAlertCfg: function () {
+		var self = this;
+		return callAlertCfgGet().then(function (r) {
+			self.alertCfg = (r && r.config) || {};
+			var c = self.alertCfg;
+			var sv = function (id, v) { var el = document.getElementById(id); if (el) el.value = String(v !== undefined ? v : ''); };
+			var sc = function (id, v) { var el = document.getElementById(id); if (el) el.checked = (v !== false); };
+			sv('lg-ac-hour', c.report_hour !== undefined ? c.report_hour : 8);
+			sv('lg-ac-top', c.report_top !== undefined ? c.report_top : 3);
+			sv('lg-ac-ct', c.ct_pct !== undefined ? c.ct_pct : 80);
+			sv('lg-ac-mem', c.mem_avail_mb !== undefined ? c.mem_avail_mb : 200);
+			sc('lg-ac-oom', c.oom_enabled !== false);
+			sv('lg-ac-syscd', c.sys_cooldown_min !== undefined ? c.sys_cooldown_min : 30);
+			sc('lg-ac-qosdn', c.qos_check_down !== false);
+			sv('lg-ac-qosdrop', c.qos_rt_drop_min !== undefined ? c.qos_rt_drop_min : 1);
+			sv('lg-ac-qoscd', c.qos_cooldown_min !== undefined ? c.qos_cooldown_min : 30);
+		}).catch(function () {});
+	},
+
+	handleAlertCfgSave: function (ev) {
+		var btn = ev.currentTarget;
+		var g = function (id) { var el = document.getElementById(id); return el ? el.value : ''; };
+		var gc = function (id) { var el = document.getElementById(id); return (el && el.checked) ? '1' : '0'; };
+		btn.disabled = true;
+		return callAlertCfgSet(g('lg-ac-hour'), g('lg-ac-top'), g('lg-ac-ct'), g('lg-ac-mem'),
+			gc('lg-ac-oom'), g('lg-ac-syscd'), gc('lg-ac-qosdn'), g('lg-ac-qosdrop'), g('lg-ac-qoscd'))
+			.then(function () {
+				ui.addNotification(null, E('p', {}, '已保存日报与告警阈值设置'), 'info');
+			}).catch(function (e) {
+				ui.addNotification(null, E('p', {}, e.message || '保存失败'), 'error');
+			}).finally(function () { btn.disabled = false; });
+	},
+
 	refreshNotify: function () {
 		var self = this;
+		self.refreshAlertCfg();
 		return callNotifyGet().then(function (res) {
 			self.notify = res || {};
 			self.renderNotify();
@@ -727,7 +763,7 @@ return view.extend({
 		var evBox = document.getElementById('cb-nt-events');
 		if (evBox) {
 			while (evBox.firstChild) evBox.removeChild(evBox.firstChild);
-			var labels = { auto_block: _('Auto block'), new_device: _('New device'), expire: _('Block expired'), final_fallback: _('Final fallback'), dep_down: _('Dependency down'), dep_up: _('Dependency recovered') };
+			var labels = { auto_block: _('Auto block'), new_device: _('New device'), expire: _('Block expired'), final_fallback: _('Final fallback'), dep_down: _('Dependency down'), dep_up: _('Dependency recovered'), daily_report: '每日流量日报', sys_alert: '系统资源/OOM告警', qos_alert: 'QoSmate异常/丢包' };
 			(n.event_names || []).forEach(function (e) {
 				var on = n.events && n.events[e];
 				evBox.appendChild(E('div', { 'class': 'cb-dchip' + (on ? ' on' : ''), 'data-event': e,
@@ -5081,6 +5117,30 @@ E('div', { 'class': 'cb-card' }, [
 					E('th', {}, _('Target')), E('th', { 'style': 'text-align:right' }, _('Action'))
 				])),
 				E('tbody', { 'id': 'cb-nt-tbody' })
+			]),
+			E('div', { 'class': 'cb-card', 'style': 'margin-top:1rem' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, '日报与告警参数（全部可调）')
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'lg-edit-box', 'style': 'background:transparent;border:none;padding:0' }, [
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, '日报推送时间 (0-23点)'), E('input', { 'type': 'number', 'id': 'lg-ac-hour', 'min': '0', 'max': '23', 'style': 'width:82px' }) ]),
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, '日报 Top N 设备 (1-10)'), E('input', { 'type': 'number', 'id': 'lg-ac-top', 'min': '1', 'max': '10', 'style': 'width:82px' }) ]),
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, 'Conntrack 告警阈值 (%)'), E('input', { 'type': 'number', 'id': 'lg-ac-ct', 'min': '10', 'max': '99', 'style': 'width:86px' }) ]),
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, '可用内存告警阈值 (MB)'), E('input', { 'type': 'number', 'id': 'lg-ac-mem', 'min': '32', 'max': '1500', 'style': 'width:90px' }) ]),
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, '系统告警冷却 (分钟)'), E('input', { 'type': 'number', 'id': 'lg-ac-syscd', 'min': '1', 'max': '1440', 'style': 'width:86px' }) ]),
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, '1:11 新增丢包阈值 (包)'), E('input', { 'type': 'number', 'id': 'lg-ac-qosdrop', 'min': '1', 'max': '100000', 'style': 'width:90px' }) ]),
+						E('div', { 'class': 'lg-edit-field' }, [ E('span', {}, 'QoS 告警冷却 (分钟)'), E('input', { 'type': 'number', 'id': 'lg-ac-qoscd', 'min': '1', 'max': '1440', 'style': 'width:86px' }) ]),
+						E('label', { 'style': 'display:flex;align-items:center;gap:.3rem;font-size:.76rem;padding-bottom:.25rem' }, [
+							E('input', { 'type': 'checkbox', 'id': 'lg-ac-oom' }), '监测新 OOM kill'
+						]),
+						E('label', { 'style': 'display:flex;align-items:center;gap:.3rem;font-size:.76rem;padding-bottom:.25rem' }, [
+							E('input', { 'type': 'checkbox', 'id': 'lg-ac-qosdn' }), '监测 QoSmate 停止'
+						]),
+						E('button', { 'class': 'cb-btn cb-btn-primary', 'click': function (ev) { self.handleAlertCfgSave(ev); } }, '保存告警参数')
+					])
+				])
 			])
 		]);
 

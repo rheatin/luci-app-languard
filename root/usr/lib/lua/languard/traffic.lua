@@ -560,6 +560,7 @@ function M.flush(now)
 		_last_flush = now
 	end
 	M.apply_limits(now, false)
+	if M.check_alerts then pcall(M.check_alerts, now) end
 	return true
 end
 
@@ -993,6 +994,192 @@ local function parse_tc_dir(iface, dir)
 	end
 	table.sort(out, function(a, b) return a.id < b.id end)
 	return out
+end
+
+local ALERT_STATE    = "/etc/languard/alert_state.json"
+local ALERT_CFG_FILE = "/etc/languard/alert_cfg.json"
+
+local function default_alert_cfg()
+	return {
+		report_hour = 8,
+		report_top = 3,
+		ct_pct = 80,
+		mem_avail_mb = 200,
+		oom_enabled = true,
+		sys_cooldown_min = 30,
+		qos_check_down = true,
+		qos_rt_drop_min = 1,
+		qos_cooldown_min = 30,
+	}
+end
+
+local function load_alert_cfg()
+	local def = default_alert_cfg()
+	local c = load_json(ALERT_CFG_FILE, function() return {} end)
+	for k, v in pairs(def) do
+		if c[k] == nil then c[k] = v end
+	end
+	return c
+end
+
+function M.alertcfgget()
+	return { success = true, config = load_alert_cfg() }
+end
+
+function M.alertcfgset(report_hour, report_top, ct_pct, mem_avail_mb, oom_enabled, sys_cooldown_min, qos_check_down, qos_rt_drop_min, qos_cooldown_min)
+	local function clamp(v, lo, hi, fallback)
+		local n = tonumber(v)
+		if not n then return fallback end
+		n = math.floor(n)
+		if n < lo then return lo end
+		if n > hi then return hi end
+		return n
+	end
+	local function to_bool(v, fallback)
+		if v == nil or v == "" then return fallback end
+		return not (v == false or v == "false" or v == "0" or v == 0)
+	end
+	local cfg = {
+		report_hour      = clamp(report_hour, 0, 23, 8),
+		report_top       = clamp(report_top, 1, 10, 3),
+		ct_pct           = clamp(ct_pct, 10, 99, 80),
+		mem_avail_mb     = clamp(mem_avail_mb, 32, 1500, 200),
+		oom_enabled      = to_bool(oom_enabled, true),
+		sys_cooldown_min = clamp(sys_cooldown_min, 1, 1440, 30),
+		qos_check_down   = to_bool(qos_check_down, true),
+		qos_rt_drop_min  = clamp(qos_rt_drop_min, 1, 100000, 1),
+		qos_cooldown_min = clamp(qos_cooldown_min, 1, 1440, 30),
+	}
+	if not save_json(ALERT_CFG_FILE, cfg) then return D.err("cannot save alert config") end
+	return D.ok({ config = cfg })
+end
+
+local function fmt_bytes_short(n)
+	n = tonumber(n) or 0
+	local u = { "B", "KB", "MB", "GB", "TB" }
+	local i = 1
+	while n >= 1024 and i < #u do n = n / 1024; i = i + 1 end
+	return string.format(i == 1 and "%.0f %s" or "%.1f %s", n, u[i])
+end
+
+function M.check_alerts(now)
+	if not D.notify_event then return end
+	now = now or os.time()
+	local cfg = load_alert_cfg()
+	local st = load_json(ALERT_STATE, function() return {} end)
+	local dirty = false
+
+	-- 1) 每日流量日报 (到达设定小时后推送昨日汇总)
+	local tm = os.date("*t", now)
+	local today = os.date("%Y-%m-%d", now)
+	if st.last_report_day ~= today and tm.hour >= (tonumber(cfg.report_hour) or 8) then
+		local yday = os.date("%Y-%m-%d", now - 86400)
+		local hist = load_hist()
+		local b = hist.days and hist.days[yday]
+		if b and ((b.du or 0) + (b.dd or 0) + (b.pu or 0) + (b.pd or 0) > 0) then
+			local du, dd, pu, pd = b.du or 0, b.dd or 0, b.pu or 0, b.pd or 0
+			local tot = du + dd + pu + pd
+			local dir, prx = du + dd, pu + pd
+			local d_pct = tot > 0 and math.floor(dir * 100 / tot + 0.5) or 0
+			local p_pct = tot > 0 and (100 - d_pct) or 0
+
+			local by_ip = {}
+			for _, dv in ipairs((D.collect_devices and D.collect_devices()) or {}) do
+				if dv.ip then by_ip[dv.ip] = dv.host or dv.vendor or dv.ip end
+			end
+			local ranked = {}
+			for ip, arr in pairs(b.dev or {}) do
+				local t = (arr[1] or 0) + (arr[2] or 0) + (arr[3] or 0) + (arr[4] or 0)
+				if t > 0 then
+					ranked[#ranked + 1] = { ip = ip, name = by_ip[ip] or ip, tot = t,
+						dn = (arr[2] or 0) + (arr[4] or 0), up = (arr[1] or 0) + (arr[3] or 0) }
+				end
+			end
+			table.sort(ranked, function(a, c) return a.tot > c.tot end)
+			local lines = {
+				string.format("总流量: %s (入站 ↓%s / 出站 ↑%s)", fmt_bytes_short(tot), fmt_bytes_short(dd + pd), fmt_bytes_short(du + pu)),
+				string.format("直连: %s (%d%%) · 代理: %s (%d%%)", fmt_bytes_short(dir), d_pct, fmt_bytes_short(prx), p_pct),
+				string.format("WAN 基准: ↓%s / ↑%s", fmt_bytes_short(b.wrx or 0), fmt_bytes_short(b.wtx or 0)),
+			}
+			local topn = tonumber(cfg.report_top) or 3
+			for i = 1, math.min(topn, #ranked) do
+				local r = ranked[i]
+				lines[#lines + 1] = string.format("#%d %s (%s): %s [↓%s ↑%s]", i, r.name, r.ip, fmt_bytes_short(r.tot), fmt_bytes_short(r.dn), fmt_bytes_short(r.up))
+			end
+			pcall(D.notify_event, "daily_report", "每日流量日报 (" .. yday .. ")", table.concat(lines, "\n"))
+		end
+		st.last_report_day = today
+		dirty = true
+	end
+
+	-- 4) 系统资源水位 & 新 OOM 告警
+	local ct_count = read_num("/proc/sys/net/netfilter/nf_conntrack_count") or 0
+	local ct_max = read_num("/proc/sys/net/netfilter/nf_conntrack_max") or 262144
+	local ct_pct = ct_max > 0 and (ct_count * 100 / ct_max) or 0
+	local m_avail_mb = 0
+	local mf = io.open("/proc/meminfo", "r")
+	if mf then
+		for line in mf:lines() do
+			local a = line:match("^MemAvailable:%s+(%d+)")
+			if a then m_avail_mb = math.floor((tonumber(a) or 0) / 1024); break end
+		end
+		mf:close()
+	end
+	local oom_last = (sys.exec("dmesg 2>/dev/null | grep -i 'Killed process' | tail -n 1") or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local oom_new = false
+	if st.last_oom == nil then
+		st.last_oom = oom_last
+		dirty = true
+	elseif cfg.oom_enabled ~= false and oom_last ~= "" and oom_last ~= st.last_oom then
+		oom_new = true
+		st.last_oom = oom_last
+		dirty = true
+	end
+	local ct_thr = tonumber(cfg.ct_pct) or 80
+	local mem_thr = tonumber(cfg.mem_avail_mb) or 200
+	local sys_cd = (tonumber(cfg.sys_cooldown_min) or 30) * 60
+	local sys_issues = {}
+	if ct_pct >= ct_thr then sys_issues[#sys_issues + 1] = string.format("Conntrack 占用 %.1f%% (%d/%d ≥ %d%%)", ct_pct, ct_count, ct_max, ct_thr) end
+	if m_avail_mb > 0 and m_avail_mb < mem_thr then sys_issues[#sys_issues + 1] = string.format("可用内存仅 %d MB (< %d MB)", m_avail_mb, mem_thr) end
+	if oom_new then sys_issues[#sys_issues + 1] = "检测到新的 OOM kill: " .. oom_last:sub(1, 120) end
+	if #sys_issues > 0 and (oom_new or (now - (tonumber(st.last_sys_at) or 0)) >= sys_cd) then
+		st.last_sys_at = now
+		dirty = true
+		pcall(D.notify_event, "sys_alert", "路由器系统资源告警", table.concat(sys_issues, "\n"))
+	end
+
+	-- 5) QoSmate 异常 / 1:11 实时队列新增丢包
+	local qos_ok = (sys.exec("tc qdisc show dev pppoe-wan 2>/dev/null | grep -q hfsc && echo active || true") or ""):match("active") ~= nil
+	local rt_up_d, rt_dn_d = 0, 0
+	if qos_ok then
+		for _, c in ipairs(parse_tc_dir("pppoe-wan", "up")) do if c.id == "1:11" then rt_up_d = c.drops or 0 end end
+		for _, c in ipairs(parse_tc_dir("ifb-pppoe-wan", "down")) do if c.id == "1:11" then rt_dn_d = c.drops or 0 end end
+	end
+	local qos_drop_thr = tonumber(cfg.qos_rt_drop_min) or 1
+	local qos_cd = (tonumber(cfg.qos_cooldown_min) or 30) * 60
+	local qos_issues = {}
+	if not qos_ok and cfg.qos_check_down ~= false then
+		qos_issues[#qos_issues + 1] = "pppoe-wan 未检测到 HFSC 队列，QoSmate 可能已停止"
+	elseif qos_ok and (st.last_rt_drops_up == nil or st.last_rt_drops_dn == nil) then
+		st.last_rt_drops_up, st.last_rt_drops_dn = rt_up_d, rt_dn_d
+		dirty = true
+	elseif qos_ok then
+		local du_d = rt_up_d - (tonumber(st.last_rt_drops_up) or 0)
+		local dd_d = rt_dn_d - (tonumber(st.last_rt_drops_dn) or 0)
+		if du_d >= qos_drop_thr then qos_issues[#qos_issues + 1] = string.format("上行 1:11 (EF 实时队列) 新增丢包 %d (阈值 %d)", du_d, qos_drop_thr) end
+		if dd_d >= qos_drop_thr then qos_issues[#qos_issues + 1] = string.format("下行 1:11 (EF 实时队列) 新增丢包 %d (阈值 %d)", dd_d, qos_drop_thr) end
+		if du_d ~= 0 or dd_d ~= 0 then
+			st.last_rt_drops_up, st.last_rt_drops_dn = rt_up_d, rt_dn_d
+			dirty = true
+		end
+	end
+	if #qos_issues > 0 and (now - (tonumber(st.last_qos_at) or 0)) >= qos_cd then
+		st.last_qos_at = now
+		dirty = true
+		pcall(D.notify_event, "qos_alert", "QoSmate 队列异常告警", table.concat(qos_issues, "\n"))
+	end
+
+	if dirty then save_json(ALERT_STATE, st) end
 end
 
 function M.syshealth()

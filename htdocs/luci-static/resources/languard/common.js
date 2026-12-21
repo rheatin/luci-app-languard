@@ -91,6 +91,9 @@ var callLimitSet = rpc.declare({ object: 'luci.languard', method: 'limitset',
 	params: ['ip', 'mac', 'up_mbps', 'down_mbps', 'ct_limit', 'days', 'start', 'stop', 'enabled', 'note'] });
 var callLimitDel = rpc.declare({ object: 'luci.languard', method: 'limitdel', params: ['ip'] });
 var callSysHealth = rpc.declare({ object: 'luci.languard', method: 'syshealth' });
+var callAlertCfgGet = rpc.declare({ object: 'luci.languard', method: 'alertcfgget' });
+var callAlertCfgSet = rpc.declare({ object: 'luci.languard', method: 'alertcfgset',
+	params: ['report_hour', 'report_top', 'ct_pct', 'mem_avail_mb', 'oom_enabled', 'sys_cooldown_min', 'qos_check_down', 'qos_rt_drop_min', 'qos_cooldown_min'] });
 var callStunCheck = rpc.declare({ object: 'luci.languard', method: 'stuncheck' });
 var callKnownAdd = rpc.declare({ object: 'luci.languard', method: 'knownadd', params: ['mac'] });
 var callKnownList = rpc.declare({ object: 'luci.languard', method: 'knownlist' });
@@ -1056,6 +1059,8 @@ return baseclass.extend({
 	callLimitSet: callLimitSet,
 	callLimitDel: callLimitDel,
 	callSysHealth: callSysHealth,
+	callAlertCfgGet: callAlertCfgGet,
+	callAlertCfgSet: callAlertCfgSet,
 	callStunCheck: callStunCheck,
 	callKnownAdd: callKnownAdd,
 	callKnownList: callKnownList,
