@@ -901,6 +901,18 @@ end
 -- cached until the next save is always correct.
 local _apps_cache
 
+IDX.dedup_sigs = function(sigs)
+	local seen, clean = {}, {}
+	for _, sg in ipairs(sigs or {}) do
+		local k = (sg.host or "") .. "|" .. (sg.proto or "") .. "|" .. (sg.dport or "") .. "|" .. (sg.dict or "") .. "|" .. (sg.ip or "")
+		if not seen[k] then
+			seen[k] = true
+			clean[#clean + 1] = sg
+		end
+	end
+	return clean
+end
+
 load_apps = function()
 	if _apps_cache then return _apps_cache end
 	local d = load_json_map(APPS_FILE, function() return { seq = 0, apps = {} } end)
@@ -909,23 +921,12 @@ load_apps = function()
 	-- the curated library and the feed often describe the same app under
 	-- spellings that differ only in case; two rows for one app splits its
 	-- traffic, so they are folded together here and merged everywhere after
-	local function dedup_sigs(sigs)
-		local seen, clean = {}, {}
-		for _, sg in ipairs(sigs or {}) do
-			local k = (sg.host or "") .. "|" .. (sg.proto or "") .. "|" .. (sg.dport or "") .. "|" .. (sg.dict or "") .. "|" .. (sg.ip or "")
-			if not seen[k] then
-				seen[k] = true
-				clean[#clean + 1] = sg
-			end
-		end
-		return clean
-	end
 	local byname, uniq = {}, {}
 	for _, a in ipairs(d.apps) do
 		local k = (a.name or ""):lower()
 		local m = byname[k]
 		if not m then
-			a.sigs = dedup_sigs(a.sigs)
+			a.sigs = IDX.dedup_sigs(a.sigs)
 			byname[k] = a
 			uniq[#uniq + 1] = a
 		else
@@ -933,7 +934,7 @@ load_apps = function()
 				m.name, m.class, m.feed = a.name, a.class or m.class, a.feed
 			end
 			for _, sig in ipairs(a.sigs or {}) do m.sigs[#m.sigs + 1] = sig end
-			m.sigs = dedup_sigs(m.sigs)
+			m.sigs = IDX.dedup_sigs(m.sigs)
 		end
 	end
 	d.apps = uniq
@@ -944,15 +945,7 @@ end
 save_apps = function(d)
 	for _, a in ipairs(d.apps or {}) do
 		if type(a.sigs) == "table" and #a.sigs > 1 then
-			local seen, clean = {}, {}
-			for _, sg in ipairs(a.sigs) do
-				local k = (sg.host or "") .. "|" .. (sg.proto or "") .. "|" .. (sg.dport or "") .. "|" .. (sg.dict or "") .. "|" .. (sg.ip or "")
-				if not seen[k] then
-					seen[k] = true
-					clean[#clean + 1] = sg
-				end
-			end
-			a.sigs = clean
+			a.sigs = IDX.dedup_sigs(a.sigs)
 		end
 	end
 	_apps_cache = d
