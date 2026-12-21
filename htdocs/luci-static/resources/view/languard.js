@@ -5280,7 +5280,7 @@ E('div', { 'class': 'cb-card' }, [
 			E('h2', {}, _('LAN Guard')),
 			E('div', { 'class': 'cb-tabs' }, [
 				tabBtn('overview', _('Overview')),
-				tabBtn('traffic', '流量 & 设备'),
+				tabBtn('traffic', '流量'),
 				tabBtn('apps', '应用'),
 				tabBtn('ips', _('Policy')),
 				tabBtn('feeds', _('Feeds')),
