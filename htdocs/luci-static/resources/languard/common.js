@@ -816,15 +816,30 @@ html[data-darkmode=true] { --cb-shadow: 0 1px 2px rgba(0,0,0,.45), 0 14px 34px -
 }
 
 /* ---- Bandix-style Traffic Manager & Health / STUN ---- */
-.lg-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin-bottom: .9rem; }
-.lg-kpi { padding: .7rem .85rem; border-radius: var(--cb-r-md); border: 1px solid var(--hairline);
-	background: linear-gradient(160deg, rgba(255,255,255,.055), rgba(255,255,255,.018)); }
-.lg-kpi-label { font-size: .7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
-.lg-kpi-val { font-size: 1.25rem; font-weight: 700; margin-top: .18rem; font-variant-numeric: tabular-nums; }
-.lg-kpi-sub { font-size: .72rem; color: var(--text-muted); margin-top: .15rem; font-variant-numeric: tabular-nums; }
-.lg-chart-wrap { display: flex; align-items: flex-end; gap: 3px; height: 112px; padding: .5rem .4rem 0;
-	border-radius: var(--cb-r-md); border: 1px solid var(--hairline); background: var(--hover-faint); overflow-x: auto; }
-.lg-bar-col { flex: 1 1 0; min-width: 14px; display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; }
+.lg-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: .6rem; margin-bottom: .9rem; }
+.lg-kpi { padding: .68rem .85rem; border-radius: var(--cb-r-md); border: 1px solid var(--hairline);
+	background: linear-gradient(160deg, rgba(255,255,255,.055), rgba(255,255,255,.018)); min-width: 0; }
+.lg-kpi-label { font-size: .7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.lg-kpi-val { font-size: 1.12rem; font-weight: 700; margin-top: .22rem; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lg-kpi-sub { font-size: .71rem; color: var(--text-muted); margin-top: .2rem; font-variant-numeric: tabular-nums; line-height: 1.35; }
+.lg-rate-pair { display: flex; flex-direction: column; gap: .08rem; font-size: .95rem; font-weight: 700; line-height: 1.25; }
+.lg-chart-wrap { display: flex; align-items: flex-end; gap: 3px; height: 118px; padding: .6rem .45rem .35rem; box-sizing: border-box;
+	border-radius: var(--cb-r-md); border: 1px solid var(--hairline); background: var(--hover-faint); overflow-x: auto; overflow-y: hidden; }
+.lg-bar-col { flex: 1 1 0; min-width: 14px; display: flex; flex-direction: column; align-items: center; height: 96px; justify-content: flex-end; }
+.lg-share-bar { display: flex; height: 14px; width: 100%; border-radius: 999px; overflow: hidden; background: var(--hover-faint); border: 1px solid var(--hairline); margin-bottom: .55rem; }
+.lg-share-seg { height: 100%; min-width: 2px; transition: width .2s ease; }
+.lg-share-legend { display: flex; flex-wrap: wrap; gap: .45rem .9rem; font-size: .73rem; margin-bottom: .75rem; font-variant-numeric: tabular-nums; }
+.lg-top-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .8rem; }
+.lg-top-col { padding: .6rem .75rem; border-radius: var(--cb-r-md); border: 1px solid var(--hairline); background: rgba(255,255,255,.02); }
+.lg-top-title { font-size: .74rem; font-weight: 650; color: var(--text-muted); margin-bottom: .45rem; }
+.lg-top-item { display: flex; flex-direction: column; gap: .18rem; margin-bottom: .45rem; }
+.lg-top-item:last-child { margin-bottom: 0; }
+.lg-top-meta { display: flex; align-items: center; gap: .4rem; font-size: .74rem; font-variant-numeric: tabular-nums; }
+.lg-top-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 165px; }
+.lg-top-val { margin-left: auto; white-space: nowrap; opacity: .9; }
+.lg-top-track { height: 5px; border-radius: 999px; background: var(--hover-faint); overflow: hidden; }
+.lg-top-fill { height: 100%; border-radius: 999px; }
+.lg-pct-bar { height: 4px; width: 72px; border-radius: 999px; background: var(--hover-faint); overflow: hidden; margin-left: auto; margin-top: .18rem; }
 .lg-bar-stack { width: 100%; max-width: 24px; display: flex; flex-direction: column-reverse; border-radius: 3px 3px 0 0; overflow: hidden; }
 .lg-bar-direct { background: var(--success, #3ecf8e); }
 .lg-bar-proxy { background: var(--accent, #ffb35c); }

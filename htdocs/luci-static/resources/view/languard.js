@@ -2173,10 +2173,16 @@ return view.extend({
 					E('div', { 'class': 'lg-kpi-sub' }, sub || '')
 				]);
 			};
-			kpiBox.appendChild(kpi('实时速率 (↓ / ↑)',
-				this.fmtBps(s.dn_bps) + ' / ' + this.fmtBps(s.up_bps),
-				'直连 ↓' + this.fmtBps(s.direct_dn_bps) + ' ↑' + this.fmtBps(s.direct_up_bps) +
-				' · 代理 ↓' + this.fmtBps(s.proxy_dn_bps) + ' ↑' + this.fmtBps(s.proxy_up_bps)));
+			kpiBox.appendChild(E('div', { 'class': 'lg-kpi' }, [
+				E('div', { 'class': 'lg-kpi-label' }, '实时速率 (↓ / ↑)'),
+				E('div', { 'class': 'lg-kpi-val lg-rate-pair' }, [
+					E('span', { 'style': 'color:#3ecf8e' }, '↓ ' + this.fmtBps(s.dn_bps)),
+					E('span', { 'style': 'color:#38bdf8' }, '↑ ' + this.fmtBps(s.up_bps))
+				]),
+				E('div', { 'class': 'lg-kpi-sub' },
+					'直连 ↓' + this.fmtBps(s.direct_dn_bps) + ' ↑' + this.fmtBps(s.direct_up_bps) +
+					' · 代理 ↓' + this.fmtBps(s.proxy_dn_bps) + ' ↑' + this.fmtBps(s.proxy_up_bps))
+			]));
 			kpiBox.appendChild(kpi(scopeLabel + ' 总入站 (↓)', fmtBytes(s.dn_bytes || 0),
 				'直连 ' + fmtBytes(s.direct_dn || 0) + ' · 代理 ' + fmtBytes(s.proxy_dn || 0), '#3ecf8e'));
 			kpiBox.appendChild(kpi(scopeLabel + ' 总出站 (↑)', fmtBytes(s.up_bytes || 0),
@@ -2257,6 +2263,75 @@ return view.extend({
 			items.forEach(function (it) {
 				legend.appendChild(E('span', {}, [ E('span', { 'class': 'lg-sw', 'style': 'background:' + it[0] }), it[1] ]));
 			});
+		}
+
+		// Bandix 式 Top 设备流量占比条 + 入站/出站 Top 5 排行
+		var shareBox = document.getElementById('lg-tr-share');
+		var allDevs = Array.isArray(d.devices) ? d.devices : [];
+		var sumTotal = (s.total_bytes || 0);
+		if (!sumTotal) {
+			allDevs.forEach(function (x) { sumTotal += (x.total || 0); });
+		}
+		if (shareBox) {
+			while (shareBox.firstChild) shareBox.removeChild(shareBox.firstChild);
+			var palette = [ '#3ecf8e', '#ffb35c', '#38bdf8', '#f472b6', '#a78bfa', '#facc15', '#64748b' ];
+			var byTot = allDevs.filter(function (x) { return (x.total || 0) > 0; }).slice()
+				.sort(function (a, b) { return (b.total || 0) - (a.total || 0); });
+			if (sumTotal > 0 && byTot.length) {
+				var top6 = byTot.slice(0, 6);
+				var restBytes = 0;
+				byTot.slice(6).forEach(function (x) { restBytes += (x.total || 0); });
+				var segs = top6.map(function (x, i) {
+					return { name: x.name || x.ip, ip: x.ip, bytes: x.total || 0, color: palette[i % 6] };
+				});
+				if (restBytes > 0) segs.push({ name: '其他设备', ip: '', bytes: restBytes, color: palette[6] });
+				shareBox.appendChild(E('div', { 'class': 'lg-share-bar' }, segs.map(function (sg) {
+					var pct = (sg.bytes * 100 / sumTotal);
+					return E('div', {
+						'class': 'lg-share-seg',
+						'style': 'width:' + pct.toFixed(2) + '%;background:' + sg.color,
+						'title': sg.name + (sg.ip ? ' (' + sg.ip + ')' : '') + ' — ' + fmtBytes(sg.bytes) + ' (' + pct.toFixed(1) + '%)'
+					});
+				})));
+				shareBox.appendChild(E('div', { 'class': 'lg-share-legend' }, segs.map(function (sg) {
+					var pct = (sg.bytes * 100 / sumTotal).toFixed(1);
+					return E('span', {}, [
+						E('span', { 'class': 'lg-sw', 'style': 'background:' + sg.color }),
+						sg.name + ' ' + pct + '% (' + fmtBytes(sg.bytes) + ')'
+					]);
+				})));
+
+				var mkTopList = function (title, field, color) {
+					var denom = 0;
+					var ranked = allDevs.filter(function (x) { return (x[field] || 0) > 0; }).slice()
+						.sort(function (a, b) { return (b[field] || 0) - (a[field] || 0); });
+					ranked.forEach(function (x) { denom += (x[field] || 0); });
+					return E('div', { 'class': 'lg-top-col' }, [
+						E('div', { 'class': 'lg-top-title' }, title + (denom > 0 ? (' · 共 ' + fmtBytes(denom)) : ''))
+					].concat(ranked.slice(0, 5).map(function (x, i) {
+						var v = x[field] || 0;
+						var pct = denom > 0 ? (v * 100 / denom) : 0;
+						return E('div', { 'class': 'lg-top-item' }, [
+							E('div', { 'class': 'lg-top-meta' }, [
+								E('span', { 'style': 'opacity:.55;min-width:1rem' }, '#' + (i + 1)),
+								E('span', { 'class': 'lg-top-name', 'title': (x.name || x.ip) + ' (' + x.ip + ')' }, x.name || x.ip),
+								E('span', { 'style': 'opacity:.55;font-size:.68rem' }, x.ip),
+								E('span', { 'class': 'lg-top-val' }, fmtBytes(v) + ' (' + pct.toFixed(1) + '%)')
+							]),
+							E('div', { 'class': 'lg-top-track' }, [
+								E('div', { 'class': 'lg-top-fill', 'style': 'width:' + pct.toFixed(1) + '%;background:' + color })
+							])
+						]);
+					})));
+				};
+				shareBox.appendChild(E('div', { 'class': 'lg-top-grid' }, [
+					mkTopList('Top 5 入站 (下载 ↓)', 'dn', '#3ecf8e'),
+					mkTopList('Top 5 出站 (上传 ↑)', 'up', '#38bdf8'),
+					mkTopList('Top 5 代理流量', 'proxy', '#ffb35c')
+				]));
+			} else {
+				shareBox.appendChild(E('div', { 'class': 'cb-empty' }, '暂无设备流量占比数据'));
+			}
 		}
 
 		// 每日总流量汇总表
@@ -2347,6 +2422,7 @@ return view.extend({
 
 			var connText = String(dev.conns || 0);
 			if (dev.ct_limit > 0) connText += ' / ' + dev.ct_limit;
+			var devSharePct = sumTotal > 0 ? (tot * 100 / sumTotal) : 0;
 
 			tbody.appendChild(E('tr', { 'class': 'lg-day-row' + (isExp ? ' active' : '') }, [
 				E('td', {
@@ -2376,9 +2452,12 @@ return view.extend({
 					E('div', { 'class': 'lg-spd lg-prx-out' }, '↑ ' + fmtBytes(pu))
 				]),
 				E('td', { 'style': 'text-align:right;font-variant-numeric:tabular-nums' }, [
-					E('div', { 'style': 'font-weight:700' }, fmtBytes(tot)),
+					E('div', { 'style': 'font-weight:700' }, fmtBytes(tot) + (sumTotal > 0 ? (' · ' + devSharePct.toFixed(1) + '%') : '')),
 					E('div', { 'style': 'font-size:.68rem;opacity:.7' },
-						'↓' + fmtBytes(dd + pd) + ' ↑' + fmtBytes(du + pu))
+						'↓' + fmtBytes(dd + pd) + ' ↑' + fmtBytes(du + pu)),
+					E('div', { 'class': 'lg-pct-bar' }, [
+						E('div', { 'class': 'lg-top-fill', 'style': 'width:' + devSharePct.toFixed(1) + '%;background:var(--accent,#ffb35c)' })
+					])
 				]),
 				E('td', { 'style': 'text-align:right;font-variant-numeric:tabular-nums;' + (dev.ct_capped ? 'color:var(--danger,#ef6b6b);font-weight:700' : '') },
 					connText),
@@ -3755,6 +3834,7 @@ return view.extend({
 	tabPanes: {
 		overview: [ 'dash' ],
 		devices: [ 'devices' ],
+		traffic: [ 'traffic' ],
 		apps: [ 'apps' ],
 		ips: [ 'ips', 'sched' ],
 		feeds: [ 'feeds' ],
@@ -3774,11 +3854,12 @@ return view.extend({
 			var el = document.getElementById('cb-pane-' + p);
 			if (el) el.classList.toggle('active', mine.indexOf(p) !== -1);
 		});
-		['overview', 'devices', 'apps', 'ips', 'feeds', 'logs', 'tags', 'wg', 'settings'].forEach(function (t) {
+		['overview', 'devices', 'traffic', 'apps', 'ips', 'feeds', 'logs', 'tags', 'wg', 'settings'].forEach(function (t) {
 			var btn = document.getElementById('cb-tab-' + t);
 			if (btn) btn.classList.toggle('active', t === name);
 		});
 		if (name === 'overview') return this.refreshDash();
+		if (name === 'traffic') return this.refreshTrafficLive();
 		if (name === 'tags') return this.renderFlows();
 		if (name === 'devices') {
 			var selfD = this;
@@ -3791,9 +3872,9 @@ return view.extend({
 			this.refreshSched(), this.refreshGroups(), this.refreshPorts() ]);
 		if (name === 'apps') {
 			var selfA = this;
-			return Promise.all([ this.refreshTrafficLive(), this.refreshApps(), this.refreshAppStats(), callList('0'), this.refreshSample(), this.refreshDomainHits() ])
+			return Promise.all([ this.refreshApps(), this.refreshAppStats(), callList('0'), this.refreshSample(), this.refreshDomainHits() ])
 				.then(function (r) {
-					selfA.devices = (r[3] && r[3].devices) || selfA.devices || [];
+					selfA.devices = (r[2] && r[2].devices) || selfA.devices || [];
 					return selfA.refreshQos();
 				});
 		}
@@ -4301,15 +4382,40 @@ E('div', { 'class': 'cb-card' }, [
 			])
 		]);
 
-		var appsPane = E('div', {
-			'class': 'cb-pane',
-			'id': 'cb-pane-apps'
+		var savedPoll = 5;
+		try {
+			var sp = localStorage.getItem('lg_tr_poll');
+			if (sp !== null && sp !== '') savedPoll = Number(sp);
+		} catch (e) {}
+		self.trPollSec = isNaN(savedPoll) ? 5 : savedPoll;
+
+		var pollSel = E('select', {
+			'class': 'cb-sel',
+			'title': '自动刷新间隔',
+			'style': 'font-size:.74rem;padding:.16rem .38rem',
+			'change': function (ev) {
+				self.trPollSec = Number(ev.currentTarget.value);
+				try { localStorage.setItem('lg_tr_poll', String(self.trPollSec)); } catch (e) {}
+				self.trPollAt = 0;
+			}
 		}, [
-			E('div', { 'class': 'cb-card' }, [
-				E('div', { 'class': 'cb-card-head' }, [
+			E('option', { 'value': '2' }, '刷新: 2s'),
+			E('option', { 'value': '5' }, '刷新: 5s'),
+			E('option', { 'value': '10' }, '刷新: 10s'),
+			E('option', { 'value': '30' }, '刷新: 30s'),
+			E('option', { 'value': '0' }, '刷新: 暂停')
+		]);
+		pollSel.value = String(self.trPollSec);
+
+		var trafficPane = E('div', {
+			'class': 'cb-pane',
+			'id': 'cb-pane-traffic'
+		}, [
+			E('div', { 'class': 'cb-card', 'style': 'margin-bottom:.9rem' }, [
+				E('div', { 'class': 'cb-card-head', 'style': 'flex-wrap:wrap;gap:.4rem' }, [
 					E('span', { 'class': 'cb-dot' }),
 					E('span', {}, '精准设备流量管理（直连 + Honk 代理）'),
-					E('span', { 'style': 'margin-left:auto;display:flex;gap:.3rem;flex-wrap:wrap' },
+					E('span', { 'style': 'margin-left:auto;display:flex;gap:.3rem;flex-wrap:wrap;align-items:center' },
 						[ [ 'today', '今日' ], [ '24h', '24小时' ], [ '7d', '7天' ], [ '30d', '30天' ] ].map(function (p) {
 							return E('button', {
 								'class': 'cb-btn cb-range' + (p[0] === (self.trRange || 'today') ? ' cb-range-on' : ''),
@@ -4320,49 +4426,67 @@ E('div', { 'class': 'cb-card' }, [
 									self.refreshTrafficLive(p[0]);
 								}
 							}, p[1]);
-						}))
+						}).concat([ pollSel ]))
 				]),
 				E('div', { 'class': 'cb-card-body' }, [
 					E('div', { 'id': 'lg-tr-kpis', 'class': 'lg-kpi-grid' }),
-					E('div', { 'style': 'display:flex;gap:.35rem;align-items:center;margin-bottom:.4rem;flex-wrap:wrap' }, [
-						E('span', { 'style': 'font-size:.74rem;opacity:.72' }, '图表维度：'),
-						[ [ 'quad', '4维明细' ], [ 'direct_proxy', '直连 vs 代理' ], [ 'in_out', '入站 vs 出站' ] ].map(function (m) {
-							return E('button', {
-								'class': 'cb-btn cb-range lg-cmode' + (m[0] === (self.trChartMode || 'quad') ? ' cb-range-on' : ''),
-								'click': function (ev) {
-									ev.currentTarget.parentNode.querySelectorAll('.lg-cmode')
-										.forEach(function (b) { b.classList.remove('cb-range-on'); });
-									ev.currentTarget.classList.add('cb-range-on');
-									self.trChartMode = m[0];
-									self.renderTrafficLive();
-								}
-							}, m[1]);
-						}),
-						E('span', { 'id': 'lg-tr-legend', 'class': 'lg-legend', 'style': 'margin-left:auto;margin-top:0' })
-					]),
-					E('div', { 'id': 'lg-tr-chart', 'class': 'lg-chart-wrap' }),
-					E('div', { 'style': 'margin-top:.85rem' }, [
-						E('div', { 'style': 'font-size:.78rem;font-weight:650;margin-bottom:.35rem' },
-							'每日总流量汇总（点击某天行可查看当天各设备明细）'),
-						E('div', { 'class': 'cb-tablewrap' }, [
-							E('table', { 'class': 'cb-table' }, [
-								E('thead', {}, E('tr', {}, [
-									E('th', {}, '日期'),
-									E('th', { 'style': 'text-align:right' }, '直连入站 ↓'),
-									E('th', { 'style': 'text-align:right' }, '直连出站 ↑'),
-									E('th', { 'style': 'text-align:right' }, '代理入站 ↓'),
-									E('th', { 'style': 'text-align:right' }, '代理出站 ↑'),
-									E('th', { 'style': 'text-align:right' }, '总入站 ↓'),
-									E('th', { 'style': 'text-align:right' }, '总出站 ↑'),
-									E('th', { 'style': 'text-align:right' }, '当日总计'),
-									E('th', { 'style': 'text-align:right' }, 'WAN口基准')
-								])),
-								E('tbody', { 'id': 'lg-tr-daily-tbody' })
-							])
+					E('div', { 'style': 'display:flex;gap:.35rem;align-items:center;margin-bottom:.45rem;flex-wrap:wrap' },
+						[ E('span', { 'style': 'font-size:.74rem;opacity:.72' }, '图表维度：') ].concat(
+							[ [ 'quad', '4维明细' ], [ 'direct_proxy', '直连 vs 代理' ], [ 'in_out', '入站 vs 出站' ] ].map(function (m) {
+								return E('button', {
+									'class': 'cb-btn cb-range lg-cmode' + (m[0] === (self.trChartMode || 'quad') ? ' cb-range-on' : ''),
+									'click': function (ev) {
+										ev.currentTarget.parentNode.querySelectorAll('.lg-cmode')
+											.forEach(function (b) { b.classList.remove('cb-range-on'); });
+										ev.currentTarget.classList.add('cb-range-on');
+										self.trChartMode = m[0];
+										self.renderTrafficLive();
+									}
+								}, m[1]);
+							})
+						).concat([ E('span', { 'id': 'lg-tr-legend', 'class': 'lg-legend', 'style': 'margin-left:auto;margin-top:0' }) ])
+					),
+					E('div', { 'id': 'lg-tr-chart', 'class': 'lg-chart-wrap' })
+				])
+			]),
+			E('div', { 'class': 'cb-card', 'style': 'margin-bottom:.9rem' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, '设备流量占比排行（Bandix 视图）')
+				]),
+				E('div', { 'class': 'cb-card-body', 'id': 'lg-tr-share' })
+			]),
+			E('div', { 'class': 'cb-card', 'style': 'margin-bottom:.9rem' }, [
+				E('div', { 'class': 'cb-card-head' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, '每日总流量汇总（点击某天行查看当天各设备明细）')
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'cb-tablewrap' }, [
+						E('table', { 'class': 'cb-table' }, [
+							E('thead', {}, E('tr', {}, [
+								E('th', {}, '日期'),
+								E('th', { 'style': 'text-align:right' }, '直连入站 ↓'),
+								E('th', { 'style': 'text-align:right' }, '直连出站 ↑'),
+								E('th', { 'style': 'text-align:right' }, '代理入站 ↓'),
+								E('th', { 'style': 'text-align:right' }, '代理出站 ↑'),
+								E('th', { 'style': 'text-align:right' }, '总入站 ↓'),
+								E('th', { 'style': 'text-align:right' }, '总出站 ↑'),
+								E('th', { 'style': 'text-align:right' }, '当日总计'),
+								E('th', { 'style': 'text-align:right' }, 'WAN口基准')
+							])),
+							E('tbody', { 'id': 'lg-tr-daily-tbody' })
 						])
-					]),
-					E('div', { 'class': 'cb-actions', 'style': 'margin:.85rem 0 .5rem;flex-wrap:wrap;align-items:center' }, [
-						E('span', { 'id': 'lg-tr-dev-scope', 'style': 'font-size:.78rem;font-weight:650;margin-right:.4rem' }, '当前查看：今日'),
+					])
+				])
+			]),
+			E('div', { 'class': 'cb-card' }, [
+				E('div', { 'class': 'cb-card-head', 'style': 'flex-wrap:wrap;gap:.4rem' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', { 'id': 'lg-tr-dev-scope' }, '当前查看：今日（点击任意设备行展开逐日明细）')
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'cb-actions', 'style': 'margin:0 0 .55rem;flex-wrap:wrap;align-items:center' }, [
 						E('input', {
 							'class': 'cb-input', 'type': 'text', 'style': 'max-width:220px',
 							'placeholder': '筛选设备名 / IP / MAC',
@@ -4398,18 +4522,24 @@ E('div', { 'class': 'cb-card' }, [
 								E('th', {}, '实时速率 (↓/↑)'),
 								E('th', { 'style': 'text-align:right' }, '直连 (入/出)'),
 								E('th', { 'style': 'text-align:right' }, '代理 (入/出)'),
-								E('th', { 'style': 'text-align:right' }, '合计 (入/出)'),
+								E('th', { 'style': 'text-align:right' }, '合计 · 占比'),
 								E('th', { 'style': 'text-align:right' }, '连接数'),
 								E('th', { 'style': 'text-align:right' }, '操作')
 							])),
 							E('tbody', { 'id': 'lg-tr-tbody' })
 						])
 					]),
-					E('div', { 'style': 'margin-top:.5rem;font-size:.74rem;opacity:.68' },
+					E('div', { 'style': 'margin-top:.5rem;font-size:.73rem;opacity:.68' },
 						'冷启动仅建基线不灌历史字节；直连取自 nf_conntrack + honk 直连，代理取自 honk 代理出口组（零重复计费）。2 秒采样放内存 tmpfs，每分钟落盘一次；限速/连接数保护独立于 table inet languard_limit，不触碰 QoSmate。')
 				])
-			]),
-			E('p', { 'style': 'opacity:.75;margin:.75rem 0 1rem' },
+			])
+		]);
+
+		var appsPane = E('div', {
+			'class': 'cb-pane',
+			'id': 'cb-pane-apps'
+		}, [
+			E('p', { 'style': 'opacity:.75;margin:.25rem 0 1rem' },
 				_('Traffic attributed to applications. Proxied flows are named by the hostname Clash reports; everything else is matched from the router flow table by port or address range.')),
 			E('div', { 'class': 'cb-card' }, [
 				E('div', { 'class': 'cb-card-head' }, [
@@ -4967,7 +5097,8 @@ E('div', { 'class': 'cb-card' }, [
 			E('div', { 'class': 'cb-tabs' }, [
 				tabBtn('overview', _('Overview')),
 				tabBtn('devices', _('Devices')),
-				tabBtn('apps', _('Traffic')),
+				tabBtn('traffic', '流量'),
+				tabBtn('apps', '应用'),
 				tabBtn('ips', _('Policy')),
 				tabBtn('feeds', _('Feeds')),
 				tabBtn('logs', _('Log')),
@@ -4978,6 +5109,7 @@ E('div', { 'class': 'cb-card' }, [
 			dashPane,
 			devicesPane,
 			ipsPane,
+			trafficPane,
 			appsPane,
 			feedsPane,
 			ipv6Pane,
@@ -5015,13 +5147,24 @@ E('div', { 'class': 'cb-card' }, [
 		poll.add(function () {
 			// a hidden tab has no business polling
 			if (document.hidden) return;
+			if (self.tab === 'traffic') {
+				var ivt = Number(self.trPollSec);
+				if (!ivt || ivt <= 0) return;
+				var nt = Date.now();
+				if (nt - (self.trPollAt || 0) < ivt * 1000) return;
+				self.trPollAt = nt;
+				return self.refreshTrafficLive();
+			}
+			var tnow = Date.now();
+			if (self.tab !== 'tags') {
+				if (tnow - (self.otherPollAt || 0) < 5000) return;
+				self.otherPollAt = tnow;
+			}
 			if (self.tab === 'overview') return self.refreshDash();
 			if (self.tab === 'ips') return self.refreshIps();
 			if (self.tab === 'logs') return self.refreshLogs();
 			if (self.tab === 'policy') return self.refreshSched();
 			if (self.tab === 'apps') {
-				// 实时双源流量读内存 tmpfs，每 5 秒刷新；appstats 每 15 秒刷新
-				self.refreshTrafficLive();
 				var now = Date.now();
 				if (now - (self.appStatsAt || 0) < 15000) return;
 				self.appStatsAt = now;
@@ -5039,7 +5182,7 @@ E('div', { 'class': 'cb-card' }, [
 			if (self.tab === 'wg') return self.refreshWg();
 
 			return self.refresh();
-		}, 5);
+		}, 2);
 
 		return root;
 	},
