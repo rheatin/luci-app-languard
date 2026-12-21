@@ -84,7 +84,7 @@ var callPanicState = rpc.declare({ object: 'luci.languard', method: 'panicstate'
 var callPanic = rpc.declare({ object: 'luci.languard', method: 'panic', params: ['on_'] });
 var callIpv6Get = rpc.declare({ object: 'luci.languard', method: 'ipv6get' });
 var callIpv6Set = rpc.declare({ object: 'luci.languard', method: 'ipv6set', params: ['on_'] });
-var callTrafficLive = rpc.declare({ object: 'luci.languard', method: 'trafficlive', params: ['range', 'day'] });
+var callTrafficLive = rpc.declare({ object: 'luci.languard', method: 'trafficlive', params: ['range', 'day', 'start_at', 'end_at'] });
 var callTrafficReset = rpc.declare({ object: 'luci.languard', method: 'trafficreset' });
 var callLimitList = rpc.declare({ object: 'luci.languard', method: 'limitlist' });
 var callLimitSet = rpc.declare({ object: 'luci.languard', method: 'limitset',
@@ -831,7 +831,10 @@ html[data-darkmode=true] { --cb-shadow: 0 1px 2px rgba(0,0,0,.45), 0 14px 34px -
 .lg-share-legend { display: flex; flex-wrap: wrap; gap: .45rem .9rem; font-size: .73rem; margin-bottom: .75rem; font-variant-numeric: tabular-nums; }
 .lg-top-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .8rem; }
 .lg-top-col { padding: .6rem .75rem; border-radius: var(--cb-r-md); border: 1px solid var(--hairline); background: rgba(255,255,255,.02); }
-.lg-top-title { font-size: .74rem; font-weight: 650; color: var(--text-muted); margin-bottom: .45rem; }
+.lg-top-title { font-size: .74rem; font-weight: 650; color: var(--text-muted); margin-bottom: .45rem; display: flex; align-items: center; gap: .4rem; }
+.lg-top-toggle { margin-left: auto; font-size: .68rem; padding: .12rem .42rem; }
+.lg-custom-range { display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; margin-bottom: .75rem; font-size: .73rem; }
+.lg-custom-range input[type="datetime-local"] { padding: .2rem .4rem; border-radius: var(--cb-r-sm); border: 1px solid var(--hairline); background: var(--surface); color: inherit; font-size: .73rem; }
 .lg-top-item { display: flex; flex-direction: column; gap: .18rem; margin-bottom: .45rem; }
 .lg-top-item:last-child { margin-bottom: 0; }
 .lg-top-meta { display: flex; align-items: center; gap: .4rem; font-size: .74rem; font-variant-numeric: tabular-nums; }

@@ -509,7 +509,7 @@ function M.poll(now, honk_doc)
 			pd = math.floor(d[4] / dt),
 		}
 	end
-	prune_ring(hist.hours, 48)
+	prune_ring(hist.hours, 168) -- 保留 7 天逐小时桶，支持精细自定义时段查询
 	prune_ring(hist.days, 30)
 	hist.updated = now
 	save_json(HIST_TMP, hist)
@@ -577,9 +577,20 @@ function M.trafficreset()
 end
 
 -- ---- RPC: 4 维精确流量 + 每日总计 + 每设备每日明细 ----
-function M.trafficlive(range, day_sel)
+local function norm_hour_key(s)
+	s = tostring(s or ""):gsub("T", " ")
+	local d, h = s:match("^(%d%d%d%d%-%d%d%-%d%d)%s+(%d%d)")
+	if d and h then return d .. " " .. h, d end
+	d = s:match("^(%d%d%d%d%-%d%d%-%d%d)$")
+	if d then return nil, d end
+	return nil, nil
+end
+
+function M.trafficlive(range, day_sel, start_at, end_at)
 	range = tostring(range or "today")
 	day_sel = tostring(day_sel or ""):match("^(%d%d%d%d%-%d%d%-%d%d)$") or ""
+	start_at = tostring(start_at or "")
+	end_at = tostring(end_at or "")
 	local now = os.time()
 	local live = load_json(LIVE_FILE, function() return { ts = 0, bps = {}, conns = {}, capped = {} } end)
 	local hist = load_hist()
@@ -633,63 +644,96 @@ function M.trafficlive(range, day_sel)
 	end
 
 	local series = {}
+	local function push_pt(label, key, b)
+		local du = b and (b.du or 0) or 0
+		local dd = b and (b.dd or 0) or 0
+		local pu = b and (b.pu or 0) or 0
+		local pd = b and (b.pd or 0) or 0
+		series[#series + 1] = {
+			label = label, key = key,
+			du = du, dd = dd, pu = pu, pd = pd,
+			direct = du + dd, proxy = pu + pd,
+			up = du + pu, dn = dd + pd,
+		}
+	end
+	local function push_day_hours(day_str)
+		merge_bucket(hist.days[day_str])
+		for h = 0, 23 do
+			local k = string.format("%s %02d", day_str, h)
+			push_pt(string.format("%02d", h), k, hist.hours[k])
+		end
+	end
+	local function push_days_span(start_t, end_t)
+		local t = start_t
+		while t <= end_t do
+			local k = os.date("%Y-%m-%d", t)
+			merge_bucket(hist.days[k])
+			push_pt(os.date("%m-%d", t), k, hist.days[k])
+			t = t + 86400
+		end
+	end
+
 	if day_sel ~= "" then
 		range = "day"
-		merge_bucket(hist.days[day_sel])
-		for h = 0, 23 do
-			local k = string.format("%s %02d", day_sel, h)
-			local b = hist.hours[k]
-			local du, dd, pu, pd = b and (b.du or 0) or 0, b and (b.dd or 0) or 0, b and (b.pu or 0) or 0, b and (b.pd or 0) or 0
-			series[#series + 1] = {
-				label = string.format("%02d", h), key = k,
-				du = du, dd = dd, pu = pu, pd = pd,
-				direct = du + dd, proxy = pu + pd,
-				up = du + pu, dn = dd + pd,
-			}
+		push_day_hours(day_sel)
+	elseif range == "custom" and (start_at ~= "" or end_at ~= "") then
+		local h1, d1 = norm_hour_key(start_at)
+		local h2, d2 = norm_hour_key(end_at)
+		if d1 or d2 then
+			local kf = h1 or (d1 and (d1 .. " 00")) or "0000-00-00 00"
+			local kt = h2 or (d2 and (d2 .. " 23")) or "9999-12-31 23"
+			if kf > kt then kf, kt = kt, kf end
+			local df, dt = kf:sub(1, 10), kt:sub(1, 10)
+			-- 收集小时桶键 (7 天内精确到小时)
+			local hkeys = {}
+			for k in pairs(hist.hours or {}) do hkeys[#hkeys + 1] = k end
+			table.sort(hkeys)
+			local oldest_h_day = hkeys[1] and hkeys[1]:sub(1, 10) or "9999-12-31"
+			-- 早于小时桶最早覆盖日的完整日期回退到日桶 (避免重复)
+			for i = #dkeys, 1, -1 do
+				local dk = dkeys[i]
+				if dk >= df and dk <= dt and dk < oldest_h_day then
+					local b = hist.days[dk]
+					merge_bucket(b)
+					push_pt(dk:sub(6), dk, b)
+				end
+			end
+			for _, hk in ipairs(hkeys) do
+				if hk >= kf and hk <= kt then
+					local b = hist.hours[hk]
+					merge_bucket(b)
+					push_pt(hk:sub(6), hk, b)
+				end
+			end
 		end
+	elseif range == "yesterday" then
+		push_day_hours(os.date("%Y-%m-%d", now - 86400))
 	elseif range == "today" then
-		local today = os.date("%Y-%m-%d", now)
-		merge_bucket(hist.days[today])
-		for h = 0, 23 do
-			local k = string.format("%s %02d", today, h)
-			local b = hist.hours[k]
-			local du, dd, pu, pd = b and (b.du or 0) or 0, b and (b.dd or 0) or 0, b and (b.pu or 0) or 0, b and (b.pd or 0) or 0
-			series[#series + 1] = {
-				label = string.format("%02d", h), key = k,
-				du = du, dd = dd, pu = pu, pd = pd,
-				direct = du + dd, proxy = pu + pd,
-				up = du + pu, dn = dd + pd,
-			}
-		end
+		push_day_hours(os.date("%Y-%m-%d", now))
+	elseif range == "this_week" then
+		local tm = os.date("*t", now)
+		local wday_iso = (tm.wday == 1) and 7 or (tm.wday - 1) -- 1=Mon..7=Sun
+		local start_t = os.time({ year = tm.year, month = tm.month, day = tm.day - (wday_iso - 1), hour = 0 })
+		local today_t = os.time({ year = tm.year, month = tm.month, day = tm.day, hour = 0 })
+		push_days_span(start_t, today_t)
+	elseif range == "this_month" then
+		local tm = os.date("*t", now)
+		local start_t = os.time({ year = tm.year, month = tm.month, day = 1, hour = 0 })
+		local today_t = os.time({ year = tm.year, month = tm.month, day = tm.day, hour = 0 })
+		push_days_span(start_t, today_t)
 	elseif range == "24h" then
 		for i = 23, 0, -1 do
 			local t = now - i * 3600
 			local k = os.date("%Y-%m-%d %H", t)
 			local b = hist.hours[k]
 			merge_bucket(b)
-			local du, dd, pu, pd = b and (b.du or 0) or 0, b and (b.dd or 0) or 0, b and (b.pu or 0) or 0, b and (b.pd or 0) or 0
-			series[#series + 1] = {
-				label = os.date("%H", t), key = k,
-				du = du, dd = dd, pu = pu, pd = pd,
-				direct = du + dd, proxy = pu + pd,
-				up = du + pu, dn = dd + pd,
-			}
+			push_pt(os.date("%H", t), k, b)
 		end
 	elseif range == "7d" or range == "30d" then
 		local ndays = (range == "7d") and 7 or 30
-		for i = ndays - 1, 0, -1 do
-			local t = now - i * 86400
-			local k = os.date("%Y-%m-%d", t)
-			local b = hist.days[k]
-			merge_bucket(b)
-			local du, dd, pu, pd = b and (b.du or 0) or 0, b and (b.dd or 0) or 0, b and (b.pu or 0) or 0, b and (b.pd or 0) or 0
-			series[#series + 1] = {
-				label = os.date("%m-%d", t), key = k,
-				du = du, dd = dd, pu = pu, pd = pd,
-				direct = du + dd, proxy = pu + pd,
-				up = du + pu, dn = dd + pd,
-			}
-		end
+		local tm = os.date("*t", now)
+		local today_t = os.time({ year = tm.year, month = tm.month, day = tm.day, hour = 0 })
+		push_days_span(today_t - (ndays - 1) * 86400, today_t)
 	end
 
 	-- 3) 预计算每台设备的每日明细 (最近 30 天)
@@ -715,7 +759,7 @@ function M.trafficlive(range, day_sel)
 
 	local all_ips = {}
 	for ip in pairs(agg_dev) do all_ips[ip] = true end
-	if day_sel == "" then
+	if day_sel == "" and range ~= "custom" and range ~= "yesterday" then
 		for ip in pairs(live.bps or {}) do all_ips[ip] = true end
 		for ip in pairs(live.conns or {}) do all_ips[ip] = true end
 	end
@@ -787,6 +831,8 @@ function M.trafficlive(range, day_sel)
 		success = true,
 		range = range,
 		day = day_sel,
+		start_at = start_at,
+		end_at = end_at,
 		ts = now,
 		sample_ts = live.ts or 0,
 		summary = {

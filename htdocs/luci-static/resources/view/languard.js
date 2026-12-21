@@ -2126,18 +2126,29 @@ return view.extend({
 		}).finally(function () { if (btn) btn.disabled = false; });
 	},
 
-	refreshTrafficLive: function (range, day) {
+	refreshTrafficLive: function (range, day, startAt, endAt) {
 		var self = this;
 		if (day !== undefined) {
 			self.trDay = day || '';
-			if (day) self.trRange = 'day';
+			if (day) {
+				self.trRange = 'day';
+				self.trStart = '';
+				self.trEnd = '';
+			}
 		}
-		if (range && range !== 'day') {
+		if (range === 'custom') {
+			self.trRange = 'custom';
+			self.trDay = '';
+			if (startAt !== undefined) self.trStart = startAt;
+			if (endAt !== undefined) self.trEnd = endAt;
+		} else if (range && range !== 'day') {
 			self.trRange = range;
 			self.trDay = '';
+			self.trStart = '';
+			self.trEnd = '';
 		}
 		var r = self.trRange || 'today';
-		return callTrafficLive(r, self.trDay || '').then(function (res) {
+		return callTrafficLive(r, self.trDay || '', self.trStart || '', self.trEnd || '').then(function (res) {
 			self.trafficData = res || {};
 			self.renderTrafficLive();
 		}).catch(function () {});
@@ -2156,7 +2167,10 @@ return view.extend({
 		var self = this;
 		var curRange = self.trRange || 'today';
 		var curDay = self.trDay || '';
-		var scopeLabel = curDay ? curDay : (curRange === 'today' ? '今日' : (curRange === '24h' ? '近24小时' : (curRange === '7d' ? '近7天' : '近30天')));
+		var rangeNames = { today: '今日', yesterday: '昨天', this_week: '本周', this_month: '本月', '24h': '近24小时', '7d': '近7天', '30d': '近30天' };
+		var scopeLabel = curDay ? curDay : (curRange === 'custom'
+			? ((self.trStart || '').replace('T', ' ') + ' ~ ' + (self.trEnd || '').replace('T', ' '))
+			: (rangeNames[curRange] || '今日'));
 
 		var kpiBox = document.getElementById('lg-tr-kpis');
 		if (kpiBox) {
@@ -2293,22 +2307,47 @@ return view.extend({
 						'title': sg.name + (sg.ip ? ' (' + sg.ip + ')' : '') + ' — ' + fmtBytes(sg.bytes) + ' (' + pct.toFixed(1) + '%)'
 					});
 				})));
-				shareBox.appendChild(E('div', { 'class': 'lg-share-legend' }, segs.map(function (sg) {
+				self.trExpandShare = !!self.trExpandShare;
+				var legSegs = self.trExpandShare ? byTot.map(function (x, i) {
+					return { name: x.name || x.ip, ip: x.ip, bytes: x.total || 0, color: i < 6 ? palette[i] : palette[6] };
+				}) : segs;
+				shareBox.appendChild(E('div', { 'class': 'lg-share-legend' }, legSegs.map(function (sg) {
 					var pct = (sg.bytes * 100 / sumTotal).toFixed(1);
 					return E('span', {}, [
 						E('span', { 'class': 'lg-sw', 'style': 'background:' + sg.color }),
 						sg.name + ' ' + pct + '% (' + fmtBytes(sg.bytes) + ')'
 					]);
-				})));
+				}).concat(byTot.length > 6 ? [
+					E('button', {
+						'class': 'cb-btn lg-top-toggle',
+						'style': 'margin-left:0',
+						'click': function () { self.trExpandShare = !self.trExpandShare; self.renderTrafficLive(); }
+					}, self.trExpandShare ? '收起图例' : ('展开全部 (' + byTot.length + ')'))
+				] : [])));
 
+				self.trExpandTop = self.trExpandTop || {};
 				var mkTopList = function (title, field, color) {
 					var denom = 0;
 					var ranked = allDevs.filter(function (x) { return (x[field] || 0) > 0; }).slice()
 						.sort(function (a, b) { return (b[field] || 0) - (a[field] || 0); });
 					ranked.forEach(function (x) { denom += (x[field] || 0); });
+					var expanded = !!self.trExpandTop[field];
+					var shown = expanded ? ranked : ranked.slice(0, 5);
+					var headChildren = [
+						E('span', {}, title + (denom > 0 ? (' · 共 ' + fmtBytes(denom)) : ''))
+					];
+					if (ranked.length > 5) {
+						headChildren.push(E('button', {
+							'class': 'cb-btn lg-top-toggle',
+							'click': function () {
+								self.trExpandTop[field] = !self.trExpandTop[field];
+								self.renderTrafficLive();
+							}
+						}, expanded ? '收起' : ('展开全部 (' + ranked.length + ')')));
+					}
 					return E('div', { 'class': 'lg-top-col' }, [
-						E('div', { 'class': 'lg-top-title' }, title + (denom > 0 ? (' · 共 ' + fmtBytes(denom)) : ''))
-					].concat(ranked.slice(0, 5).map(function (x, i) {
+						E('div', { 'class': 'lg-top-title' }, headChildren)
+					].concat(shown.length ? shown.map(function (x, i) {
 						var v = x[field] || 0;
 						var pct = denom > 0 ? (v * 100 / denom) : 0;
 						return E('div', { 'class': 'lg-top-item' }, [
@@ -2322,12 +2361,12 @@ return view.extend({
 								E('div', { 'class': 'lg-top-fill', 'style': 'width:' + pct.toFixed(1) + '%;background:' + color })
 							])
 						]);
-					})));
+					}) : [ E('div', { 'style': 'font-size:.72rem;opacity:.6' }, '该时段无数据') ]));
 				};
 				shareBox.appendChild(E('div', { 'class': 'lg-top-grid' }, [
-					mkTopList('Top 5 入站 (下载 ↓)', 'dn', '#3ecf8e'),
-					mkTopList('Top 5 出站 (上传 ↑)', 'up', '#38bdf8'),
-					mkTopList('Top 5 代理流量', 'proxy', '#ffb35c')
+					mkTopList('入站排行 (下载 ↓)', 'dn', '#3ecf8e'),
+					mkTopList('出站排行 (上传 ↑)', 'up', '#38bdf8'),
+					mkTopList('代理流量排行', 'proxy', '#ffb35c')
 				]));
 			} else {
 				shareBox.appendChild(E('div', { 'class': 'cb-empty' }, '暂无设备流量占比数据'));
@@ -4407,6 +4446,9 @@ E('div', { 'class': 'cb-card' }, [
 		]);
 		pollSel.value = String(self.trPollSec);
 
+		var trStartIn = E('input', { 'type': 'datetime-local', 'id': 'lg-tr-start' });
+		var trEndIn = E('input', { 'type': 'datetime-local', 'id': 'lg-tr-end' });
+
 		var trafficPane = E('div', {
 			'class': 'cb-pane',
 			'id': 'cb-pane-traffic'
@@ -4416,11 +4458,12 @@ E('div', { 'class': 'cb-card' }, [
 					E('span', { 'class': 'cb-dot' }),
 					E('span', {}, '精准设备流量管理（直连 + Honk 代理）'),
 					E('span', { 'style': 'margin-left:auto;display:flex;gap:.3rem;flex-wrap:wrap;align-items:center' },
-						[ [ 'today', '今日' ], [ '24h', '24小时' ], [ '7d', '7天' ], [ '30d', '30天' ] ].map(function (p) {
+						[ [ 'today', '今天' ], [ 'yesterday', '昨天' ], [ 'this_week', '本周' ], [ 'this_month', '本月' ],
+						  [ '24h', '24h' ], [ '7d', '7天' ], [ '30d', '30天' ] ].map(function (p) {
 							return E('button', {
-								'class': 'cb-btn cb-range' + (p[0] === (self.trRange || 'today') ? ' cb-range-on' : ''),
+								'class': 'cb-btn cb-range lg-tr-rng' + (p[0] === (self.trRange || 'today') ? ' cb-range-on' : ''),
 								'click': function (ev) {
-									ev.currentTarget.parentNode.querySelectorAll('.cb-range')
+									ev.currentTarget.parentNode.querySelectorAll('.lg-tr-rng')
 										.forEach(function (b) { b.classList.remove('cb-range-on'); });
 									ev.currentTarget.classList.add('cb-range-on');
 									self.refreshTrafficLive(p[0]);
@@ -4429,6 +4472,25 @@ E('div', { 'class': 'cb-card' }, [
 						}).concat([ pollSel ]))
 				]),
 				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'lg-custom-range' }, [
+						E('span', { 'style': 'opacity:.72' }, '自定义时段：'),
+						trStartIn,
+						E('span', { 'style': 'opacity:.6' }, '至'),
+						trEndIn,
+						E('button', {
+							'class': 'cb-btn cb-range',
+							'click': function () {
+								if (!trStartIn.value && !trEndIn.value) {
+									ui.addNotification(null, E('p', {}, '请先选择开始或结束时间'), 'warning');
+									return;
+								}
+								var pnode = document.getElementById('cb-pane-traffic');
+								if (pnode) pnode.querySelectorAll('.lg-tr-rng').forEach(function (b) { b.classList.remove('cb-range-on'); });
+								self.refreshTrafficLive('custom', '', trStartIn.value, trEndIn.value);
+							}
+						}, '查询'),
+						E('span', { 'style': 'opacity:.55;font-size:.69rem' }, '（近 7 天精确到小时，更早自动按天汇总）')
+					]),
 					E('div', { 'id': 'lg-tr-kpis', 'class': 'lg-kpi-grid' }),
 					E('div', { 'style': 'display:flex;gap:.35rem;align-items:center;margin-bottom:.45rem;flex-wrap:wrap' },
 						[ E('span', { 'style': 'font-size:.74rem;opacity:.72' }, '图表维度：') ].concat(
