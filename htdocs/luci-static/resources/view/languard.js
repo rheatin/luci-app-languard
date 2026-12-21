@@ -167,24 +167,24 @@ return view.extend({
 		btn.disabled = true;
 		return callUnblockAll('yes').then(function () {
 			ui.addNotification(null, E('p', {}, _('All devices unblocked')), 'info');
-			return this.refresh();
+			return this.tab === 'traffic' ? this.refreshTrafficLive() : this.refresh();
 		}.bind(this)).catch(function (e) {
 			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
-			return this.refresh();
+			return this.tab === 'traffic' ? this.refreshTrafficLive() : this.refresh();
 		}.bind(this));
 	},
 
 	handleRename: function (dev) {
 		var self = this;
-		var name = prompt(_('Device name'), dev.host || '');
+		var name = prompt(_('Device name'), dev.name || dev.host || '');
 		if (name === null) return;
 		return callRename(dev.mac, name).then(function (res) {
 			if (res && res.success === false)
 				throw new Error(res.error || _('Failed'));
-			return self.refresh();
+			return self.tab === 'traffic' ? self.refreshTrafficLive() : self.refresh();
 		}).catch(function (e) {
 			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
-			return self.refresh();
+			return self.tab === 'traffic' ? self.refreshTrafficLive() : self.refresh();
 		});
 	},
 
@@ -196,6 +196,7 @@ return view.extend({
 			this.devices = (res && res.devices) || [];
 			this.blockedCount = (res && res.blocked_count) || 0;
 			this.renderTable();
+			if (this.tab === 'traffic') return this.refreshTrafficLive();
 		}.bind(this)).catch(function (e) {
 			ui.addNotification(null, E('p', {}, e.message || _('Failed')), 'error');
 		}).finally(function () {
@@ -2533,6 +2534,14 @@ return view.extend({
 						}
 					}, '限速/保护'),
 					dev.mac ? E('button', {
+						'class': 'cb-btn',
+						'style': 'font-size:.72rem;padding:.18rem .48rem;margin-right:.3rem',
+						'click': function (ev) {
+							ev.stopPropagation();
+							self.handleRename(dev);
+						}
+					}, '改名') : '',
+					dev.mac ? E('button', {
 						'class': 'cb-btn ' + (dev.blocked ? 'cb-btn-ok' : 'cb-btn-danger'),
 						'style': 'font-size:.72rem;padding:.18rem .48rem',
 						'click': function (ev) {
@@ -3894,7 +3903,6 @@ return view.extend({
 	// health and backup).
 	tabPanes: {
 		overview: [ 'dash' ],
-		devices: [ 'devices' ],
 		traffic: [ 'traffic' ],
 		apps: [ 'apps' ],
 		ips: [ 'ips', 'sched' ],
@@ -3915,20 +3923,19 @@ return view.extend({
 			var el = document.getElementById('cb-pane-' + p);
 			if (el) el.classList.toggle('active', mine.indexOf(p) !== -1);
 		});
-		['overview', 'devices', 'traffic', 'apps', 'ips', 'feeds', 'logs', 'tags', 'wg', 'settings'].forEach(function (t) {
+		['overview', 'traffic', 'apps', 'ips', 'feeds', 'logs', 'tags', 'wg', 'settings'].forEach(function (t) {
 			var btn = document.getElementById('cb-tab-' + t);
 			if (btn) btn.classList.toggle('active', t === name);
 		});
 		if (name === 'overview') return this.refreshDash();
-		if (name === 'traffic') return this.refreshTrafficLive();
-		if (name === 'tags') return this.renderFlows();
-		if (name === 'devices') {
-			var selfD = this;
-			return Promise.all([ this.refresh(), callList('0') ]).then(function (r) {
-				selfD.devices = (r[1] && r[1].devices) || selfD.devices || [];
-				return Promise.all([ selfD.refreshApps(), selfD.refreshQos() ]);
+		if (name === 'traffic') {
+			var selfT = this;
+			return Promise.all([ this.refreshTrafficLive(), callList('0'), this.refreshApps(), this.refreshPorts() ]).then(function (r) {
+				selfT.devices = (r[1] && r[1].devices) || selfT.devices || [];
+				return selfT.refreshQos();
 			});
 		}
+		if (name === 'tags') return this.renderFlows();
 		if (name === 'ips') return Promise.all([ this.refreshIps(), this.refreshDomains(),
 			this.refreshSched(), this.refreshGroups(), this.refreshPorts() ]);
 		if (name === 'apps') {
@@ -4215,108 +4222,6 @@ return view.extend({
 			E('p', { 'style': 'opacity:.75;margin:.25rem 0 1rem' },
 				_('Overview only. No device addresses are shown here; open the Devices tab for the full inventory.')),
 			E('div', { 'id': 'cb-dash-body' })
-		]);
-
-		var devicesPane = E('div', {
-			'class': 'cb-pane',
-			'id': 'cb-pane-devices'
-		}, [
-E('div', { 'class': 'cb-card' }, [
-				E('div', { 'class': 'cb-card-head' }, [
-					E('span', { 'class': 'cb-dot' }), E('span', {}, _('Rate rules'))
-				]),
-				E('div', { 'class': 'cb-card-body' }, [
-					E('p', { 'class': 'cb-note' },
-						_('Sets a DSCP class on matching traffic; qosmate turns that into an hfsc class. Choosing block drops the traffic outright, which also works for proxied apps because the drop happens before Clash can pick the packet up. Leave the device empty to cover every device.')),
-					E('div', { 'class': 'cb-actions', 'style': 'margin-bottom:.6rem' }, [
-						E('select', { 'id': 'cb-qos-dev', 'class': 'cb-sel' }, []),
-						E('select', { 'id': 'cb-qos-app', 'class': 'cb-sel' }, []),
-						E('select', { 'id': 'cb-qos-dscp', 'class': 'cb-sel' }, [
-							E('option', { 'value': 'cs1' }, _('lowest (cs1)')),
-							E('option', { 'value': 'af11' }, _('low (af11)')),
-							E('option', { 'value': 'cs0' }, _('normal (cs0)')),
-							E('option', { 'value': 'cs4' }, _('high (cs4)')),
-							E('option', { 'value': 'ef' }, _('highest (ef)')),
-							E('option', { 'value': 'block' }, _('block entirely'))
-						]),
-						E('button', { 'class': 'cb-btn cb-btn-primary',
-							'click': function (ev) { self.handleQosAdd(ev); } }, _('Add rule'))
-					]),
-					E('div', { 'class': 'cb-tablewrap' }, [
-						E('table', { 'class': 'cb-table' }, [
-							E('thead', {}, E('tr', {}, [
-								E('th', {}, _('Device')),
-								E('th', {}, _('App')),
-								E('th', {}, _('Class')),
-								E('th', { 'class': 'cb-hide-sm' }, _('Addresses')),
-								E('th', { 'style': 'text-align:right' }, _('Action'))
-							])),
-							E('tbody', { 'id': 'cb-qos-tbody' })
-						])
-					])
-				])
-			]),
-			E('p', { 'style': 'opacity:.75;margin:.25rem 0 1rem' },
-				_('Blocked devices lose all traffic through this router: Internet, DNS, DHCP and gateway services. Their packets are dropped at every interface.')),
-			E('div', { 'class': 'cb-toolbar' }, [
-				search,
-				rescanBtn,
-				unblockAllBtn,
-				E('span', { 'class': 'cb-count', 'id': 'cb-count' }, '')
-			]),
-			E('table', { 'class': 'cb-table' }, [
-				E('thead', {}, E('tr', {}, [
-					E('th', {}, _('Status')),
-					E('th', {}, _('Name')),
-					E('th', {}, _('IP')),
-					E('th', { 'class': 'cb-hide-sm' }, _('MAC')),
-					E('th', { 'class': 'cb-hide-sm' }, _('First seen')),
-					E('th', { 'class': 'cb-hide-sm' }, _('Dropped')),
-					E('th', { 'style': 'text-align:right' }, _('Action'))
-				])),
-				E('tbody', { 'id': 'cb-tbody' })
-			]),
-			E('div', { 'class': 'cb-card', 'style': 'margin-top:1.2rem' }, [
-				E('div', { 'class': 'cb-card-head' }, [
-					E('span', { 'class': 'cb-dot' }),
-					E('span', {}, _('Port restrictions'))
-				]),
-				E('div', { 'class': 'cb-card-body' }, [
-					E('div', { 'class': 'cb-card-hint', 'style': 'margin-bottom:.7rem' },
-						_('Let a device use the internet but block specific local services, e.g. keep IoT off SMB/445 or telnet.')),
-					E('div', { 'class': 'cb-sched-form', 'style': 'padding:0;border:none;background:none;margin-bottom:.8rem' }, [
-						E('label', {}, [ E('span', {}, _('Device')),
-							E('select', { 'id': 'cb-port-mac', 'style': 'min-width:14rem' }) ]),
-						E('label', {}, [ E('span', {}, _('Protocol')),
-							E('select', { 'id': 'cb-port-proto' }, [
-								E('option', { 'value': 'tcp' }, 'tcp'),
-								E('option', { 'value': 'udp' }, 'udp') ]) ]),
-						E('label', {}, [ E('span', {}, _('Port')),
-							E('input', { 'type': 'number', 'id': 'cb-port-num', 'min': '1', 'max': '65535', 'value': '445',
-								'style': 'width:6rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
-						E('label', {}, [ E('span', {}, _('Note')),
-							E('input', { 'type': 'text', 'id': 'cb-port-note', 'placeholder': _('optional'),
-								'style': 'width:10rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
-						E('label', {}, [ E('span', {}, _('Preset')),
-							E('select', { 'id': 'cb-port-preset' }, [
-								E('option', { 'value': 'iot' }, 'IoT'),
-								E('option', { 'value': 'smb' }, 'SMB'),
-								E('option', { 'value': 'remote' }, 'Remote')
-							]) ]),
-						E('button', { 'class': 'cb-btn cb-btn-primary',
-							'click': function (ev) { self.handlePortAdd(ev); } }, _('Block port')),
-						E('button', { 'class': 'cb-btn',
-							'click': function (ev) { self.handlePortPreset(ev); } }, _('Apply preset'))
-					]),
-					E('table', { 'class': 'cb-table' }, [
-						E('thead', {}, E('tr', {}, [
-							E('th', {}, _('Device')), E('th', {}, _('Port')),
-							E('th', {}, _('Note')), E('th', { 'style': 'text-align:right' }, _('Action'))
-						])),
-						E('tbody', { 'id': 'cb-port-tbody' })
-					])
-				])
-			])
 		]);
 
 		var ipsPane = E('div', {
@@ -4642,6 +4547,8 @@ E('div', { 'class': 'cb-card' }, [
 						]),
 						E('button', { 'class': 'cb-btn', 'click': function () { self.refreshTrafficLive(); } }, '刷新'),
 						pauseBtn,
+						rescanBtn,
+						unblockAllBtn,
 						E('button', {
 							'class': 'cb-btn cb-btn-danger',
 							'click': function () {
@@ -4669,6 +4576,85 @@ E('div', { 'class': 'cb-card' }, [
 					]),
 					E('div', { 'style': 'margin-top:.5rem;font-size:.73rem;opacity:.68' },
 						'冷启动仅建基线不灌历史字节；直连取自 nf_conntrack + honk 直连，代理取自 honk 代理出口组（零重复计费）。2 秒采样放内存 tmpfs，每分钟落盘一次；限速/连接数保护独立于 table inet languard_limit，不触碰 QoSmate。')
+				])
+			]),
+			E('details', { 'class': 'cb-card', 'style': 'margin-top:.9rem' }, [
+				E('summary', { 'class': 'cb-card-head', 'style': 'cursor:pointer;list-style:none' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, '设备端口限制（点击展开）')
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('div', { 'class': 'cb-card-hint', 'style': 'margin-bottom:.7rem' },
+						_('Let a device use the internet but block specific local services, e.g. keep IoT off SMB/445 or telnet.')),
+					E('div', { 'class': 'cb-sched-form', 'style': 'padding:0;border:none;background:none;margin-bottom:.8rem' }, [
+						E('label', {}, [ E('span', {}, _('Device')),
+							E('select', { 'id': 'cb-port-mac', 'style': 'min-width:14rem' }) ]),
+						E('label', {}, [ E('span', {}, _('Protocol')),
+							E('select', { 'id': 'cb-port-proto' }, [
+								E('option', { 'value': 'tcp' }, 'tcp'),
+								E('option', { 'value': 'udp' }, 'udp') ]) ]),
+						E('label', {}, [ E('span', {}, _('Port')),
+							E('input', { 'type': 'number', 'id': 'cb-port-num', 'min': '1', 'max': '65535', 'value': '445',
+								'style': 'width:6rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
+						E('label', {}, [ E('span', {}, _('Note')),
+							E('input', { 'type': 'text', 'id': 'cb-port-note', 'placeholder': _('optional'),
+								'style': 'width:10rem;padding:.35rem .5rem;border-radius:.3rem;border:1px solid var(--hairline);background:var(--surface-sunken);color:inherit' }) ]),
+						E('label', {}, [ E('span', {}, _('Preset')),
+							E('select', { 'id': 'cb-port-preset' }, [
+								E('option', { 'value': 'iot' }, 'IoT'),
+								E('option', { 'value': 'smb' }, 'SMB'),
+								E('option', { 'value': 'remote' }, 'Remote')
+							]) ]),
+						E('button', { 'class': 'cb-btn cb-btn-primary',
+							'click': function (ev) { self.handlePortAdd(ev); } }, _('Block port')),
+						E('button', { 'class': 'cb-btn',
+							'click': function (ev) { self.handlePortPreset(ev); } }, _('Apply preset'))
+					]),
+					E('div', { 'class': 'cb-tablewrap' }, [
+						E('table', { 'class': 'cb-table' }, [
+							E('thead', {}, E('tr', {}, [
+								E('th', {}, _('Device')), E('th', {}, _('Port')),
+								E('th', {}, _('Note')), E('th', { 'style': 'text-align:right' }, _('Action'))
+							])),
+							E('tbody', { 'id': 'cb-port-tbody' })
+						])
+					])
+				])
+			]),
+			E('details', { 'class': 'cb-card', 'style': 'margin-top:.9rem' }, [
+				E('summary', { 'class': 'cb-card-head', 'style': 'cursor:pointer;list-style:none' }, [
+					E('span', { 'class': 'cb-dot' }),
+					E('span', {}, '应用 DSCP 速率规则（点击展开）')
+				]),
+				E('div', { 'class': 'cb-card-body' }, [
+					E('p', { 'class': 'cb-note' },
+						_('Sets a DSCP class on matching traffic; qosmate turns that into an hfsc class. Choosing block drops the traffic outright, which also works for proxied apps because the drop happens before Clash can pick the packet up. Leave the device empty to cover every device.')),
+					E('div', { 'class': 'cb-actions', 'style': 'margin-bottom:.6rem' }, [
+						E('select', { 'id': 'cb-qos-dev', 'class': 'cb-sel' }, []),
+						E('select', { 'id': 'cb-qos-app', 'class': 'cb-sel' }, []),
+						E('select', { 'id': 'cb-qos-dscp', 'class': 'cb-sel' }, [
+							E('option', { 'value': 'cs1' }, _('lowest (cs1)')),
+							E('option', { 'value': 'af11' }, _('low (af11)')),
+							E('option', { 'value': 'cs0' }, _('normal (cs0)')),
+							E('option', { 'value': 'cs4' }, _('high (cs4)')),
+							E('option', { 'value': 'ef' }, _('highest (ef)')),
+							E('option', { 'value': 'block' }, _('block entirely'))
+						]),
+						E('button', { 'class': 'cb-btn cb-btn-primary',
+							'click': function (ev) { self.handleQosAdd(ev); } }, _('Add rule'))
+					]),
+					E('div', { 'class': 'cb-tablewrap' }, [
+						E('table', { 'class': 'cb-table' }, [
+							E('thead', {}, E('tr', {}, [
+								E('th', {}, _('Device')),
+								E('th', {}, _('App')),
+								E('th', {}, _('Class')),
+								E('th', { 'class': 'cb-hide-sm' }, _('Addresses')),
+								E('th', { 'style': 'text-align:right' }, _('Action'))
+							])),
+							E('tbody', { 'id': 'cb-qos-tbody' })
+						])
+					])
 				])
 			])
 		]);
@@ -5234,8 +5220,7 @@ E('div', { 'class': 'cb-card' }, [
 			E('h2', {}, _('LAN Guard')),
 			E('div', { 'class': 'cb-tabs' }, [
 				tabBtn('overview', _('Overview')),
-				tabBtn('devices', _('Devices')),
-				tabBtn('traffic', '流量'),
+				tabBtn('traffic', '流量 & 设备'),
 				tabBtn('apps', '应用'),
 				tabBtn('ips', _('Policy')),
 				tabBtn('feeds', _('Feeds')),
@@ -5245,7 +5230,6 @@ E('div', { 'class': 'cb-card' }, [
 				tabBtn('settings', _('Settings'))
 			]),
 			dashPane,
-			devicesPane,
 			ipsPane,
 			trafficPane,
 			appsPane,
