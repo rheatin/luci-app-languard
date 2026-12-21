@@ -843,6 +843,9 @@ html[data-darkmode=true] { --cb-shadow: 0 1px 2px rgba(0,0,0,.45), 0 14px 34px -
 .lg-top-track { height: 5px; border-radius: 999px; background: var(--hover-faint); overflow: hidden; }
 .lg-top-fill { height: 100%; border-radius: 999px; }
 .lg-pct-bar { height: 4px; width: 72px; border-radius: 999px; background: var(--hover-faint); overflow: hidden; margin-left: auto; margin-top: .18rem; }
+.lg-th-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+.lg-th-sort:hover { color: var(--accent, #ffb35c); }
+.lg-th-sort.active { color: var(--accent, #ffb35c); }
 .lg-bar-stack { width: 100%; max-width: 24px; display: flex; flex-direction: column-reverse; border-radius: 3px 3px 0 0; overflow: hidden; }
 .lg-bar-direct { background: var(--success, #3ecf8e); }
 .lg-bar-proxy { background: var(--accent, #ffb35c); }
