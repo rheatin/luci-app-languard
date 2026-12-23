@@ -620,6 +620,46 @@ local bad_tag1 = sysm.updateapply("3.2.0; rm -rf /")
 local bad_tag2 = sysm.updateapply("$(id)")
 check("updateapply rejects shell injection version tags",
 	bad_tag1 and bad_tag1.success == false and bad_tag2 and bad_tag2.success == false)
+
+-- 8b. updatecheck redirect fallback on GitHub API 403 rate limit
+local mock_api_code, mock_api_body, mock_red_line = "403", "", ""
+sysm.setup({
+	version_file = ver_f,
+	update_status_file = st_f,
+	update_check_cache = chk_f,
+	deps = {
+		read_all = function(p)
+			if p:find("zora-upd-code.", 1, true) then return mock_api_code end
+			if p:find("zora-upd-api.", 1, true) then return mock_api_body end
+			if p:find("zora-upd-red.", 1, true) then return mock_red_line end
+			return deps.read_all(p)
+		end,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+	},
+})
+os.execute = function() return 0 end
+mock_red_line = "302 https://github.com/rheatin/zora/releases/tag/v3.2.0\n"
+local ok_u1, u1 = pcall(sysm.updatecheck, true)
+mock_red_line = "302 https://github.com/rheatin/zora/releases/tag/v3.1.0\n"
+local ok_u2, u2 = pcall(sysm.updatecheck, true)
+mock_red_line = "302 https://github.com/rheatin/zora/releases\n"
+local ok_u3, u3 = pcall(sysm.updatecheck, true)
+mock_red_line = "000 \n"
+local ok_u4, u4 = pcall(sysm.updatecheck, true)
+os.execute = orig_exec
+check("updatecheck 403 falls back to redirect & detects newer version",
+	ok_u1 and u1 and u1.status == "update_available" and u1.has_update == true
+	and u1.latest == "3.2.0" and u1.tag_name == "v3.2.0"
+	and u1.html_url == "https://github.com/rheatin/zora/releases/tag/v3.2.0"
+	and u1.tarball_url == "https://github.com/rheatin/zora/releases/download/v3.2.0/zora-3.2.0.tar.gz"
+	and u1.sha_url == "https://github.com/rheatin/zora/releases/download/v3.2.0/zora-3.2.0.tar.gz.sha256")
+check("updatecheck 403 redirect same version reports up_to_date",
+	ok_u2 and u2 and u2.status == "up_to_date" and u2.has_update == false and u2.latest == "3.1.0")
+check("updatecheck 403 redirect to /releases reports no_release",
+	ok_u3 and u3 and u3.status == "no_release" and u3.has_update == false)
+check("updatecheck 403 with unreachable redirect reports offline HTTP 403",
+	ok_u4 and u4 and u4.status == "offline" and u4.error == "HTTP 403")
 sysm.setup({})
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

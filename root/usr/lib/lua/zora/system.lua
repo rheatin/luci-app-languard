@@ -22,6 +22,7 @@ local UPDATE_LOG_FILE = "/tmp/zora-update.log"
 local UPDATE_BIN = "/usr/sbin/zora-update"
 local UPDATE_TTL = 900
 local GITHUB_RELEASE_API = "https://api.github.com/repos/rheatin/zora/releases/latest"
+local GITHUB_RELEASE_WEB = "https://github.com/rheatin/zora/releases/latest"
 
 local VALID_DSCP = {
 	cs5 = true, ef = true, cs4 = true, af41 = true,
@@ -399,6 +400,62 @@ function M.updatecheck(force)
 	end
 
 	if code ~= "200" or raw == "" then
+		-- Fallback to web release redirect (not subject to GitHub REST API IP rate limits)
+		local redf = "/tmp/zora-upd-red." .. pid
+		local web_url = cfg.release_web_url or GITHUB_RELEASE_WEB
+		local rcmd = string.format(
+			"curl -sS -I --connect-timeout 6 --max-time 12 -o /dev/null -w '%%{http_code} %%{redirect_url}' -H %s %s >%s 2>/dev/null",
+			jsonm.shq("User-Agent: zora-router"),
+			jsonm.shq(web_url),
+			jsonm.shq(redf)
+		)
+		os.execute(rcmd)
+		local rline = trim(read_file(redf) or "")
+		os.remove(redf)
+		local _, rurl = rline:match("^(%d+)%s*(.*)$")
+		rurl = trim(rurl or "")
+		local ver = rurl:match("/releases/tag/[vV](%d+%.%d+%.%d+)") or rurl:match("v(%d+%.%d+%.%d+)")
+		if ver then
+			local tag = "v" .. ver
+			local tarball_url = "https://github.com/rheatin/zora/releases/download/" .. tag .. "/zora-" .. ver .. ".tar.gz"
+			local sha_url = tarball_url .. ".sha256"
+			local has_update = (M.compare_semver(cur, ver) < 0)
+			local res = {
+				success = true,
+				running = true,
+				current = cur,
+				latest = ver,
+				tag_name = tag,
+				has_update = has_update,
+				published_at = "",
+				html_url = rurl,
+				body = "",
+				tarball_url = tarball_url,
+				sha_url = sha_url,
+				checked_at = now,
+				status = has_update and "update_available" or "up_to_date",
+				source = "redirect",
+				cached = false,
+			}
+			save_json(cache_path, res)
+			return res
+		end
+		if rurl:match("/releases/?$") then
+			local res = {
+				success = true,
+				running = true,
+				current = cur,
+				latest = cur,
+				has_update = false,
+				checked_at = now,
+				status = "no_release",
+				error = "no release published yet",
+				cached = false,
+			}
+			save_json(cache_path, res)
+			return res
+		end
+
 		local reason = (code ~= "" and code ~= "000") and ("HTTP " .. code) or "network unreachable"
 		return {
 			success = true,
