@@ -1,4 +1,4 @@
-# languard-autodirect priority candidates — tested right after the
+# zora-autodirect priority candidates — tested right after the
 # config-derived candidates, before the rest of the Final backlog.
 # One domain per line; an entry also matches all its sub-domains.
 

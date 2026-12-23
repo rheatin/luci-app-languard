@@ -1,33 +1,99 @@
--- languard/notify.lua — 通知通道与事件分发
+-- zora/notify.lua — 通知通道与事件分发
 --
 -- 一个坏掉的通道绝不能影响封禁本身,所以发送失败只记发送数,不抛错。
 
 local jsonc = require "luci.jsonc"
 local fs = require "nixio.fs"
+local nixio = require "nixio"
 local sys = require "luci.sys"
+local jsonm = require "zora.json"
 
 local M = {}
 
-local D = {}          -- { notify_file, notify_tmp, state_dir, events, shq }
+local D = {}          -- { notify_file, state_dir, events, shq }
 
 function M.setup(deps)
-	D = deps
+	D = deps or {}
+	if D.state_dir then jsonm.setup(D.state_dir) end
+end
+
+local function shq(v)
+	if D.shq then return D.shq(v) end
+	return jsonm.shq(v)
 end
 
 local function default()
 	return { seq = 0, channels = {},
 	         events = { auto_block = true, new_device = true, expire = false,
-                    final_fallback = true, dep_down = true, dep_up = true,
-                    daily_report = true, sys_alert = true, qos_alert = true } }
+	                    final_fallback = true, dep_down = true, dep_up = true,
+	                    daily_report = true, sys_alert = true, qos_alert = true } }
 end
 
+local function valid_notify_url(url)
+	if type(url) ~= "string" or url == "" or #url > 1024 then
+		return false, "invalid URL"
+	end
+	if url:find("[%s%c]") then
+		return false, "URL contains whitespace or control characters"
+	end
+	if not url:match("^https?://") then
+		return false, "only http:// or https:// URLs are allowed"
+	end
+	local host = url:match("^https?://([^/%?:@#]+)")
+	if not host or host == "" then return false, "missing host" end
+	host = host:gsub("^[^@]+@", "")
+	local v6 = host:match("^%[([^%]]+)%]")
+	if v6 then
+		host = v6:lower()
+	else
+		host = host:gsub(":%d+$", ""):lower()
+	end
+	if host == "" or host == "localhost" or host:match("%.localhost$") then
+		return false, "loopback host rejected"
+	end
+	if host == "::1" or host == "::" or host:match("^fe80:") or host:match("^f[cd]") then
+		return false, "loopback or link-local IPv6 rejected"
+	end
+	local a, b = host:match("^(%d+)%.(%d+)%.")
+	if a then
+		a, b = tonumber(a), tonumber(b)
+		if a == 127 or a == 0 or (a == 169 and b == 254) then
+			return false, "loopback or link-local IP rejected"
+		end
+	end
+	return true
+end
+
+local function mask_url(url, ch_type)
+	if type(url) ~= "string" or url == "" then return url end
+	local base, rest = url:match("^(https?://[^/%?#]+)(.*)$")
+	if not base then return "***" end
+	if not rest or rest == "" or rest == "/" then return url end
+	if ch_type == "bark" then
+		return base .. "/***"
+	end
+	local path, query = rest:match("^([^%?]*)%?(.*)$")
+	if not path then path = rest end
+	if path ~= "" and path ~= "/" then
+		local prefix, last = path:match("^(.*/)([^/]+)$")
+		if prefix and last and last ~= "" then
+			path = prefix .. "***"
+		else
+			path = "/***"
+		end
+	end
+	if query then
+		return base .. path .. "?***"
+	end
+	return base .. path
+end
+
+M.mask_url = mask_url
+M.valid_url = valid_notify_url
+
 function M.load()
-	local f = io.open(D.notify_file, "r")
-	if not f then return default() end
-	local raw = f:read("*a")
-	f:close()
-	local p = jsonc.parse(raw)
-	if type(p) ~= "table" then return default() end
+	local path = D.notify_file or "/etc/zora/notify.json"
+	local p = jsonm.load(path, default)
 	p.seq = tonumber(p.seq) or 0
 	if type(p.channels) ~= "table" then p.channels = {} end
 	if type(p.events) ~= "table" then p.events = {} end
@@ -35,25 +101,21 @@ function M.load()
 end
 
 function M.save(n)
-	fs.mkdirr(D.state_dir)
-	local f = io.open(D.notify_file, "w")
-	if not f then return false end
-	local o = jsonc.stringify(n)
-	if o == "[]" then o = "{}" end
-	f:write(o)
-	f:close()
-	return true
+	local path = D.notify_file or "/etc/zora/notify.json"
+	return jsonm.save(path, n)
 end
 
 local function http_post(url, body)
-	local f = io.open(D.notify_tmp, "w")
+	if not valid_notify_url(url) then return false end
+	local tmp = "/tmp/zora-notify." .. tostring(nixio.getpid()) .. ".json"
+	local f = io.open(tmp, "w")
 	if not f then return false end
 	f:write(body)
 	f:close()
 	local rc = sys.call(string.format(
-		"curl -s -m 10 -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary @%s %s",
-		D.notify_tmp, D.shq(url)))
-	fs.unlink(D.notify_tmp)
+		"curl -s -m 10 --proto =http,https --proto-redir =http,https --max-filesize 1048576 -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary @%s %s",
+		shq(tmp), shq(url)))
+	fs.unlink(tmp)
 	return rc == 0
 end
 
@@ -92,7 +154,7 @@ function M.get()
 	for _, c in ipairs(n.channels) do
 		out[#out + 1] = {
 			id = c.id, type = c.type, name = c.name, enabled = c.enabled ~= false,
-			url = c.url, token = c.token and "***" or "", chat = c.chat,
+			url = mask_url(c.url, c.type), token = c.token and "***" or "", chat = c.chat,
 			has_token = (c.token ~= nil and c.token ~= ""),
 		}
 	end
@@ -117,15 +179,19 @@ function M.add(type_, name, url, token, chat)
 	if type_ == "telegram" and (tostring(token or "") == "" or tostring(chat or "") == "") then
 		return err("telegram needs a bot token and chat id")
 	end
-	if type_ ~= "telegram" and tostring(url or "") == "" then
-		return err("a URL is required")
+	if type_ ~= "telegram" then
+		url = tostring(url or "")
+		if url == "" then return err("a URL is required") end
+		local ok_u, why_u = valid_notify_url(url)
+		if not ok_u then return err(why_u) end
 	end
 	local n = M.load()
 	n.seq = (tonumber(n.seq) or 0) + 1
 	n.channels[#n.channels + 1] = {
-		id = n.seq, type = type_, name = (name ~= "" and name) or type_,
-		url = (url ~= "" and url) or nil, token = (token ~= "" and token) or nil,
-		chat = (chat ~= "" and chat) or nil, enabled = true,
+		id = n.seq, type = type_, name = (name ~= nil and name ~= "" and name) or type_,
+		url = (url ~= nil and url ~= "" and url) or nil,
+		token = (token ~= nil and token ~= "" and token) or nil,
+		chat = (chat ~= nil and chat ~= "" and chat) or nil, enabled = true,
 	}
 	if not M.save(n) then return err("cannot write settings") end
 	return ok({ id = n.seq })
@@ -164,8 +230,25 @@ function M.setevents(events)
 	end
 	if type(events) == "table" then
 		local set = {}
-		for _, e in ipairs(events) do set[e] = true end
-		for _, e in ipairs(D.events) do n.events[e] = set[e] or false end
+		if #events > 0 then
+			for _, e in ipairs(events) do set[e] = true end
+			for _, e in ipairs(D.events or {}) do n.events[e] = set[e] or false end
+		else
+			local is_map = false
+			for k, v in pairs(events) do
+				if type(k) == "string" then
+					is_map = true
+					set[k] = (v == true or v == 1 or v == "1" or v == "true")
+				end
+			end
+			if is_map then
+				for _, e in ipairs(D.events or {}) do
+					if set[e] ~= nil then n.events[e] = set[e] end
+				end
+			else
+				for _, e in ipairs(D.events or {}) do n.events[e] = false end
+			end
+		end
 		M.save(n)
 	end
 	return ok({ events = n.events })
@@ -176,7 +259,7 @@ function M.test(id)
 	for _, c in ipairs(n.channels) do
 		if tostring(c.id) == tostring(id) then
 			local sent = M.send(c, "test", "OpenWrt test",
-				"This is a test message from luci-app-languard.")
+				"This is a test message from luci-app-zora.")
 			local res = { success = sent, running = true }
 			if not sent then res.error = "send failed (check URL/token)" end
 			return res

@@ -1,4 +1,4 @@
--- languard/devices.lua — 设备的全部状态文件
+-- zora/devices.lua — 设备的全部状态文件
 --
 -- 所有权规则:每个文件只有一个所有者函数族在这里,别处只调用不直接读写。
 -- 这样"谁改了 pending.json"这类问题永远只有一个答案。
@@ -13,7 +13,7 @@
 --   aliases.json        虚拟接口折叠到物理设备
 --   panic.json          一键隔离开关
 
-local jsonm = require "languard.json"
+local jsonm = require "zora.json"
 
 local M = {}
 
@@ -21,7 +21,7 @@ local F = {}          -- 文件名,由 setup 注入
 local cache = {}      -- 每模块只缓存自己的文件
 
 function M.setup(files)
-	F = files
+	F = files or {}
 end
 
 -- 缓存失效:只有本模块修改自己的文件时才需要调用
@@ -39,11 +39,20 @@ function M.save_state(state)
 end
 
 function M.update_state(fn)
-	local ok_ = jsonm.lock(F.state)
+	local lk = jsonm.lock(F.state)
+	if not lk then return nil, "busy" end
 	local d = M.load_state()
-	fn(d)
+	local ok_fn, res_fn = pcall(fn, d)
+	if not ok_fn then
+		jsonm.unlock(lk)
+		return nil, res_fn
+	end
+	if res_fn == false then
+		jsonm.unlock(lk)
+		return false
+	end
 	local r = M.save_state(d)
-	if ok_ then jsonm.unlock(F.state) end
+	jsonm.unlock(lk)
 	return r
 end
 
@@ -57,10 +66,15 @@ function M.save_names(names)
 end
 
 function M.remember_name(mac, name)
-	if not name or name == "" then return end
+	if name == nil then return true end
 	local names = M.load_names()
-	names[mac] = name
-	M.save_names(names)
+	if name == "" then
+		if names[mac] == nil then return true end
+		names[mac] = nil
+	else
+		names[mac] = name
+	end
+	return M.save_names(names)
 end
 
 -- ---------- whitelist.json ----------

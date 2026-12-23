@@ -1,9 +1,9 @@
 {
-	"luci-app-languard": {
-		"description": "Grant access to LAN client block management",
+	"zora-core": {
+		"description": "Grant access to Zora Core router control and telemetry",
 		"read": {
 			"ubus": {
-				"luci.languard": [
+				"zora.core": [
 					"list",
 					"status",
 					"iplist",
@@ -37,19 +37,29 @@
 					"domainhits",
 					"tickcfg",
 					"blockaudit",
-					"exportfile",
 					"wgget",
 					"trafficlive",
 					"limitlist",
 					"syshealth",
 					"alertcfgget",
-					"stuncheck"
+					"stuncheck",
+					"prefsget",
+					"capabilities",
+					"modules_snapshot",
+					"proxyledger",
+					"autodirectview",
+					"liveflows",
+					"wanpulse",
+					"ingressradar",
+					"dnsradar",
+					"proxymap",
+					"devicetimeline"
 				]
 			}
 		},
 		"write": {
 			"ubus": {
-				"luci.languard": [
+				"zora.core": [
 					"block",
 					"unblock",
 					"unblock_all",
@@ -60,7 +70,6 @@
 					"sync",
 					"scan",
 					"autoset",
-					"logevent",
 					"logclear",
 					"schedadd",
 					"scheddel",
@@ -71,7 +80,6 @@
 					"notifytoggle",
 					"notifyevents",
 					"notifytest",
-					"tick",
 					"gameqosset",
 					"expire",
 					"groupadd",
@@ -113,7 +121,6 @@
 					"tickset",
 					"importfile",
 					"fix",
-					"ensure_dnsmasq",
 					"wgadd",
 					"wgdel",
 					"wgservice",
@@ -125,21 +132,11 @@
 					"limitdel",
 					"trafficreset",
 					"alertcfgset",
-					"stuncheck"
-				]
-			},
-			"file": {
-				"/etc/nftables.d/*": [
-					"write"
-				],
-				"/etc/languard/*": [
-					"write"
-				],
-				"/bin/fw4": [
-					"exec"
-				],
-				"/www/languard-backup-*.json": [
-					"write"
+					"prefsset",
+					"appseed",
+					"probeurl",
+					"proxybudgetset",
+					"autodirectact"
 				]
 			}
 		}

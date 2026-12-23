@@ -1,18 +1,24 @@
--- languard/nft.lua — 内核侧的唯一写入口
+-- zora/nft.lua — 内核侧的唯一写入口
 --
--- 使用独立原子表 table inet languard_block (位于 /usr/share/nftables.d/ruleset-post/),
+-- 使用独立原子表 table inet zora_block (位于 /usr/share/nftables.d/ruleset-post/90-zora-block.nft),
 -- 不再往系统 table inet fw4 注入链和集合,避免干扰 fw4 reload 与 QoSmate。
 
 local sys = require "luci.sys"
 
 local M = {}
 
-local TABLE = "languard_block"
-local rule_file
+local TABLE = "zora_block"
+local rule_file = "/usr/share/nftables.d/ruleset-post/90-zora-block.nft"
 local load_ips     -- function(): 返回 blocked_ips 表
 
+local function shq(v)
+	return "'" .. tostring(v or ""):gsub("'", "'\\''") .. "'"
+end
+
 function M.setup(opts)
-	rule_file = opts.rule_file
+	if opts.rule_file and opts.rule_file ~= "" then
+		rule_file = opts.rule_file
+	end
 	load_ips = opts.load_ips
 end
 
@@ -44,7 +50,7 @@ function M.rebuild_sets()
 	local ips = load_ips()
 	local v4, v6 = {}, {}
 	for ip in pairs(ips) do
-		if ip:find(":") then v6[#v6 + 1] = ip else v4[#v4 + 1] = ip end
+		if ip:find(":", 1, true) then v6[#v6 + 1] = ip else v4[#v4 + 1] = ip end
 	end
 	sys.call("nft flush set inet " .. TABLE .. " blocked_ip4 2>/dev/null")
 	sys.call("nft flush set inet " .. TABLE .. " blocked_ip6 2>/dev/null")
@@ -67,21 +73,23 @@ end
 
 -- 运行时增删单个元素
 function M.set_element_live(ip, add)
-	local setname = ip:find(":") and "blocked_ip6" or "blocked_ip4"
+	local setname = ip:find(":", 1, true) and "blocked_ip6" or "blocked_ip4"
 	local verb = add and "add" or "delete"
 	return sys.call(string.format("nft %s element inet %s %s { %s } 2>/dev/null",
 		verb, TABLE, setname, ip)) == 0
 end
 
 function M.reload_firewall()
-	-- 仅原子重载 Lan Guard 自己的独立表,无需触发 fw4 全量重载
-	if rule_file and rule_file ~= "" then
-		local rc = sys.call("nft -f " .. rule_file .. " >/dev/null 2>&1")
-		if rc == 0 then return true end
-		M.unload()
-		return sys.call("nft -f " .. rule_file .. " >/dev/null 2>&1") == 0
+	-- 先执行 nft -c -f 干跑校验语法,失败绝不卸载正在运行的 zora_block 表
+	if not rule_file or rule_file == "" then return false end
+	local qf = shq(rule_file)
+	if sys.call("nft -c -f " .. qf .. " >/dev/null 2>&1") ~= 0 then
+		return false
 	end
-	return false
+	local rc = sys.call("nft -f " .. qf .. " >/dev/null 2>&1")
+	if rc == 0 then return true end
+	M.unload()
+	return sys.call("nft -f " .. qf .. " >/dev/null 2>&1") == 0
 end
 
 return M

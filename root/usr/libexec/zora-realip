@@ -1,30 +1,21 @@
 #!/usr/bin/lua
--- Make LuCI's login log name the real client when a trusted reverse proxy
--- (lucky, nginx, ...) sits in front of uhttpd.
---
--- uhttpd exports a fixed set of request headers to its handlers and neither
--- X-Forwarded-For nor X-Real-IP is in it, so the proxy writes the address into
--- X-HTTP-Method-Override instead. The value is only believed when that address
--- has a live conntrack entry: the proxy fills the header only when the client
--- left it empty, so a client could otherwise claim any address it likes.
---
--- Only the two syslog calls in session_setup change. Authentication, routing
--- and the UI are untouched, and the original file is kept next to it.
+-- zora-realip: Make LuCI's login log name the real client when a trusted reverse
+-- proxy (lucky, nginx, ...) sits in front of uhttpd.
+
+local nixio = require "nixio"
+
 local TARGET = "/usr/share/ucode/luci/dispatcher.uc"
-local ORIG = TARGET .. ".languard-orig"
--- the backup was named after the old package; adopt it on rename
-local LEGACY_ORIG = TARGET .. ".clientblock-orig"
-local MARKER = "real client address"
+local ORIG = TARGET .. ".zora-orig"
+local MARKER = "zora-realip: real client address"
 
 local HELPERS = [[
-// languard: real client address behind a trusted reverse proxy.
-// 只认"这个地址此刻正在和代理端口通信"的连接。原来只要地址在 conntrack
-// 里出现过就算通过——任何在线设备都能被拿来冒名。
+// zora-realip: real client address behind a trusted reverse proxy.
 function addr_has_connection(ip, proxy, port) {
 	try {
 		let ct = readfile('/proc/net/nf_conntrack') || '';
 		let want = length(ip);
-		let pport = port ? ('dport=' + port) : null;
+		let pdst = proxy ? ('dst=' + proxy + ' ') : null;
+		let pport = (port && length(port) > 0) ? ('dport=' + port + ' ') : null;
 
 		for (let line in split(ct, '\n')) {
 			let i = index(line, 'src=');
@@ -37,8 +28,7 @@ function addr_has_connection(ip, proxy, port) {
 			if (substr(after, 0, want) != ip || substr(after, want, 1) != ' ')
 				continue;
 
-			// 目标必须是发起请求的那个代理
-			if (proxy && index(line, 'dst=' + proxy) < 0)
+			if (pdst && index(line, pdst) < 0)
 				continue;
 
 			if (pport && index(line, pport) < 0)
@@ -59,12 +49,10 @@ function client_log_addr() {
 		return addr;
 
 	try {
-		let trusted = json(readfile('/etc/languard/trusted_proxies.json') || '{}');
+		let trusted = json(readfile('/etc/zora/trusted_proxies.json') || '{}');
 		if (!trusted || !trusted[addr])
 			return addr;
 
-		// X-HTTP-Method-Override carries the address because uhttpd does not
-		// export the forwarding headers; the others are kept for completeness.
 		let real = http.getenv('HTTP_X_HTTP_METHOD_OVERRIDE');
 		if (!real) {
 			let fwd = http.getenv('HTTP_X_FORWARDED_FOR') || http.getenv('HTTP_X_REAL_IP');
@@ -98,11 +86,20 @@ local function readf(p)
 	return s
 end
 
-local function writef(p, s)
-	local f = io.open(p, "w")
+local function write_atomic(p, s)
+	local tmp = p .. "." .. tostring(nixio.getpid()) .. ".tmp"
+	local f = io.open(tmp, "w")
 	if not f then return false end
-	f:write(s)
-	f:close()
+	local okw = f:write(s)
+	local okc = f:close()
+	if not okw or okc == false then
+		os.remove(tmp)
+		return false
+	end
+	if not os.rename(tmp, p) then
+		os.remove(tmp)
+		return false
+	end
 	return true
 end
 
@@ -110,31 +107,28 @@ local function already_patched(s)
 	return s:find(MARKER, 1, true) ~= nil
 end
 
-if readf(LEGACY_ORIG) then
-	os.remove(ORIG)
-	os.rename(LEGACY_ORIG, ORIG)
+local cur = readf(TARGET)
+if not cur then
+	io.stderr:write("luci dispatcher not found\n")
+	os.exit(1)
 end
 
-local src = readf(ORIG)
-if not src then
-	local cur = readf(TARGET)
-	if not cur then
-		io.stderr:write("luci dispatcher not found\n")
-		os.exit(1)
-	end
-	-- never adopt an already-patched file as the pristine copy
-	if already_patched(cur) then
+local src
+if not already_patched(cur) then
+	-- Target is unpatched (fresh install or LuCI upgrade replaced it):
+	-- always refresh .zora-orig from the pristine file so upgrades aren't downgraded.
+	write_atomic(ORIG, cur)
+	src = cur
+else
+	src = readf(ORIG)
+	if not src then
 		io.write("already patched\n")
 		os.exit(0)
 	end
-	writef(ORIG, cur)
-	src = cur
 end
 
 if not src:find(OLD_IMPORT, 1, true) then
-	if src:find("basename, readfile", 1, true) then
-		-- import already carries readfile (a different LuCI revision)
-	else
+	if not src:find("basename, readfile", 1, true) then
 		io.stderr:write("unexpected dispatcher import line, leaving it alone\n")
 		os.exit(1)
 	end
@@ -164,7 +158,7 @@ if not src:find("readfile('/proc/net/nf_conntrack')", 1, true) then
 	os.exit(1)
 end
 
-if not writef(TARGET, src) then
+if not write_atomic(TARGET, src) then
 	io.stderr:write("cannot write dispatcher\n")
 	os.exit(1)
 end

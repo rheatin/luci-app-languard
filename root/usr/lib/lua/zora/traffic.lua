@@ -1,45 +1,67 @@
--- languard/traffic.lua — 双源精确流量统计 (直连/代理 × 入站/出站 × 每日/设备)、
---                        分时限速、单机连接数保护、系统健康与 STUN 自检
+-- zora/traffic.lua — 双源精确流量统计 (直连/代理 × 入站/出站 × 每日/设备)、
+--                    分时限速、单机连接数保护、系统健康与 STUN 自检
 --
 -- 设计要点:
 --   1) 零重复双源融合 + 冷启动基线保护:
 --      - 首次采集(无基线文件或超过 120s 未采样)仅建立快照基线，不把旧连接历史累计字节灌入今日流量
 --      - 直连流量: 扫描 /proc/net/nf_conntrack (排除 LAN/组播/本机; 实测与 honk 零 4 元组重叠)
 --      - 代理流量: 复用 honk_poll 已拉取的 /api/v1/connections 响应 (limit=1000)
---        精确区分代理 vs 直连:
---          * block / reject -> 忽略
---          * direct / autodirect -> 直连
---          * d1rect -> 若 chain 非空则为代理，否则直连
---          * 其他出口组 (Google/Dev/Video/Telegram/Social/Polaris/Final 等) -> 代理
 --      - 同时记录物理 pppoe-wan rx_bytes/tx_bytes 增量作为基准对比，验证统计覆盖率
---   2) 零闪存磨损:
---      - 2 秒采样状态与速率全部保存在 /tmp (tmpfs)
---      - 仅在 tick() (约每分钟) 原子刷盘到 /etc/languard/traffic_history.json
---   3) 与 fw4 / languard_block / languard_tag / QoSmate 完全隔离:
---      - 限速与连接数保护独立写在 table inet languard_limit
---        (/usr/share/nftables.d/ruleset-post/92-languard-limit.nft)
+--   2) 零闪存磨损 + 跨 rpcd 进程无状态一致性:
+--      - 2 秒采样状态与速率、capped、flush 时间戳全部保存在 /tmp (tmpfs)
+--      - 仅在 tick() (约每分钟) 原子刷盘到 /etc/zora/traffic_history.json
+--   3) 与 fw4 / zora_block / zora_tag / QoSmate 完全隔离:
+--      - 限速与连接数保护独立写在 table inet zora_limit
+--        (/usr/share/nftables.d/ruleset-post/92-zora-limit.nft)
 
 local sys = require "luci.sys"
 local fs = require "nixio.fs"
 local nixio = require "nixio"
 local jsonc = require "luci.jsonc"
+local jsonm = require "zora.json"
 
 local M = {}
 local D = {}
 
-local LIVE_FILE    = "/tmp/languard-traffic-live.json"
-local HONK_CT_FILE = "/tmp/languard-traffic-honk.json"
-local NF_CT_FILE   = "/tmp/languard-traffic-ct.json"
-local WAN_CT_FILE  = "/tmp/languard-traffic-wan.json"
-local HIST_TMP     = "/tmp/languard-traffic-hist.json"
-local HIST_FILE    = "/etc/languard/traffic_history.json"
-local LIMIT_FILE   = "/etc/languard/limits.json"
-local LIMIT_NFT    = "/usr/share/nftables.d/ruleset-post/92-languard-limit.nft"
+local LIVE_FILE      = "/tmp/zora-traffic-live.json"
+local HONK_CT_FILE   = "/tmp/zora-traffic-honk.json"
+local NF_CT_FILE     = "/tmp/zora-traffic-ct.json"
+local CT_APP_FILE    = "/tmp/zora-ct-app.json"
+local WAN_CT_FILE    = "/tmp/zora-traffic-wan.json"
+local HIST_TMP       = "/tmp/zora-traffic-hist.json"
+local FLUSH_TS_FILE  = "/tmp/zora-traffic-flush.ts"
+local LAN_CACHE_FILE = "/tmp/zora-lan.json"
+local LOCK_FILE      = "/tmp/zora-traffic.lock"
+local HIST_FILE      = "/etc/zora/traffic_history.json"
+local LIMIT_FILE     = "/etc/zora/limits.json"
+local LIMIT_NFT      = "/usr/share/nftables.d/ruleset-post/92-zora-limit.nft"
+local ALERT_STATE    = "/etc/zora/alert_state.json"
+local ALERT_CFG_FILE = "/etc/zora/alert_cfg.json"
+local CPU_STAT_FILE  = "/tmp/zora-cpu-stat"
+local WAN_PULSE_FILE = "/tmp/zora-wan-pulse.json"
+local WAN_PULSE_ALT  = "/tmp/zora-wanpulse.json"
 
 local _hist_mem = nil
-local _last_flush = 0
-local _last_limit_sig = nil
-local _capped = {}
+local _gw_static = nil
+local _df_cache = nil
+
+local function trim(s)
+	return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function shq(v)
+	if D.shq then return D.shq(v) end
+	return jsonm.shq(v)
+end
+
+local function read_raw(path)
+	if D.read_all then return D.read_all(path) end
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local s = f:read("*a")
+	f:close()
+	return s
+end
 
 local function load_json(path, fallback)
 	local f = io.open(path, "r")
@@ -53,20 +75,31 @@ local function load_json(path, fallback)
 end
 
 local function save_json(path, tbl)
+	local dir = path:match("^(.+)/[^/]+$")
+	if dir and dir ~= "" then fs.mkdirr(dir) end
 	local tmp = path .. "." .. tostring(nixio.getpid()) .. ".tmp"
 	local f = io.open(tmp, "w")
 	if not f then return false end
 	local ok, enc = pcall(jsonc.stringify, tbl)
 	if not ok or not enc then f:close(); os.remove(tmp); return false end
-	f:write(enc)
-	f:close()
-	return os.rename(tmp, path) ~= nil
+	local okw = f:write(enc)
+	local okc = f:close()
+	if not okw or okc == false then os.remove(tmp); return false end
+	if not os.rename(tmp, path) then os.remove(tmp); return false end
+	return true
 end
 
-local function with_lock(fn)
-	local fd = nixio.open("/tmp/languard-traffic.lock", "w+")
+local function with_lock(fn, retry)
+	local fd = nixio.open(LOCK_FILE, "w+")
 	if not fd then return nil end
 	local locked = fd:lock("tlock")
+	if not locked and retry then
+		local deadline = os.time() + 2
+		while not locked and os.time() < deadline do
+			nixio.nanosleep(0, 20000000)
+			locked = fd:lock("tlock")
+		end
+	end
 	if not locked then
 		fd:close()
 		return nil
@@ -100,10 +133,33 @@ local function is_private_or_special(ip)
 	return false
 end
 
-local function router_lan_ip()
+local function get_lan_info(now)
+	now = now or os.time()
+	local c = load_json(LAN_CACHE_FILE, function() return nil end)
+	if c and c.ts and (now - (tonumber(c.ts) or 0)) < 60 and c.ip and c.prefix then
+		return c.ip, c.prefix
+	end
 	local ip = sys.exec("uci -q get network.lan.ipaddr 2>/dev/null") or ""
 	ip = ip:match("(%d+%.%d+%.%d+%.%d+)")
-	return ip or "192.168.1.1"
+	if not ip then
+		ip = (sys.exec("ip -4 addr show dev br-lan 2>/dev/null") or ""):match("inet%s+(%d+%.%d+%.%d+%.%d+)") or "192.168.1.1"
+	end
+	local p = (D.lan_prefix and D.lan_prefix()) or ip:match("^(%d+%.%d+%.%d+%.)")
+	if p and not p:match("%.$") then p = p .. "." end
+	p = p or "192.168.1."
+	save_json(LAN_CACHE_FILE, { ts = now, ip = ip, prefix = p })
+	return ip, p
+end
+
+local function valid_lan_ip(ip, r_ip)
+	local a, b, c, d = tostring(ip or ""):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return nil end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not (a and b and c and d) or a > 255 or b > 255 or c > 255 or d > 255 then return nil end
+	local norm = string.format("%d.%d.%d.%d", a, b, c, d)
+	if norm == r_ip then return nil end
+	if a == 0 or a == 127 or a >= 224 then return nil end
+	return norm
 end
 
 local function arp_mac_to_ip()
@@ -165,16 +221,9 @@ local function is_honk_proxy(c)
 	local ob = tostring(c.outbound or ""):lower()
 	if ob == "block" or ob == "reject" then return nil end -- 忽略
 	local has_chain = (type(c.chain) == "table" and #c.chain > 0)
-	if ob == "direct" or ob == "autodirect" then
+	if ob == "direct" or ob == "autodirect" or ob == "d1rect" or ob == "" then
 		return has_chain
 	end
-	if ob == "d1rect" then
-		return has_chain
-	end
-	if ob == "" then
-		return has_chain
-	end
-	-- Google / Dev / Video / Telegram / Social / Polaris / Final 等出口组均为代理
 	return true
 end
 
@@ -193,7 +242,7 @@ local function hm_to_min(s)
 	local h, m = tostring(s or ""):match("^(%d%d?):(%d%d)$")
 	if not h then return nil end
 	h, m = tonumber(h), tonumber(m)
-	if h < 0 or h > 23 or m < 0 or m > 59 then return nil end
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return nil end
 	return h * 60 + m
 end
 
@@ -206,38 +255,41 @@ local function rule_schedule_active(r, now)
 	end
 	local t = os.date("*t", now or os.time())
 	local wday_iso = (t.wday == 1) and 7 or (t.wday - 1) -- 1=Mon..7=Sun
-	if type(r.days) == "table" and #r.days > 0 then
-		local hit = false
-		for _, d in ipairs(r.days) do
-			if tonumber(d) == wday_iso then hit = true; break end
-		end
-		if not hit then return false end
-	end
+	local yday_iso = (wday_iso == 1) and 7 or (wday_iso - 1)
 	local cur_m = t.hour * 60 + t.min
+	local has_days = (type(r.days) == "table" and #r.days > 0)
+	local function day_in(target_day)
+		if not has_days then return true end
+		for _, d in ipairs(r.days) do
+			if tonumber(d) == target_day then return true end
+		end
+		return false
+	end
 	if start_m < stop_m then
-		return cur_m >= start_m and cur_m < stop_m
+		return day_in(wday_iso) and cur_m >= start_m and cur_m < stop_m
 	else
-		return cur_m >= start_m or cur_m < stop_m
+		return (cur_m >= start_m and day_in(wday_iso))
+			or (cur_m < stop_m and day_in(yday_iso))
 	end
 end
 
-local function build_limit_nft(cfg, now)
-	local r_ip = router_lan_ip()
+local function build_limit_nft(cfg, now, capped)
+	local r_ip = get_lan_info(now)
 	local fwd_lines, in_lines, out_lines = {}, {}, {}
 	local active_cnt = 0
 
 	for _, r in ipairs(cfg.rules or {}) do
-		local ip = tostring(r.ip or ""):match("^(%d+%.%d+%.%d+%.%d+)$")
+		local ip = valid_lan_ip(r.ip, r_ip)
 		if ip and rule_schedule_active(r, now) then
 			local up = tonumber(r.up_mbps) or 0
 			local dn = tonumber(r.down_mbps) or 0
 			local ct_lim = tonumber(r.ct_limit) or 0
 
-			if ct_lim > 0 and _capped[ip] then
+			if ct_lim > 0 and capped[ip] then
 				fwd_lines[#fwd_lines + 1] = string.format(
-					'\tip saddr %s ct state new counter drop comment "lg-ctcap:%s"', ip, ip)
+					'\tip saddr %s ct state new counter drop comment "zora-ctcap:%s"', ip, ip)
 				in_lines[#in_lines + 1] = string.format(
-					'\tiifname "br-lan" ip saddr %s ip daddr != %s ct state new counter drop comment "lg-ctcap:%s"',
+					'\tiifname "br-lan" ip saddr %s ip daddr != %s ct state new counter drop comment "zora-ctcap:%s"',
 					ip, r_ip, ip)
 				active_cnt = active_cnt + 1
 			end
@@ -246,10 +298,10 @@ local function build_limit_nft(cfg, now)
 				local kb = math.max(16, math.floor(up * 125))
 				local burst = math.max(64, math.floor(kb / 2))
 				fwd_lines[#fwd_lines + 1] = string.format(
-					'\tip saddr %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "lg-up:%s"',
+					'\tip saddr %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "zora-lim:up:%s"',
 					ip, kb, burst, ip)
 				in_lines[#in_lines + 1] = string.format(
-					'\tiifname "br-lan" ip saddr %s ip daddr != %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "lg-up:%s"',
+					'\tiifname "br-lan" ip saddr %s ip daddr != %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "zora-lim:up:%s"',
 					ip, r_ip, kb, burst, ip)
 				active_cnt = active_cnt + 1
 			end
@@ -258,34 +310,33 @@ local function build_limit_nft(cfg, now)
 				local kb = math.max(16, math.floor(dn * 125))
 				local burst = math.max(64, math.floor(kb / 2))
 				fwd_lines[#fwd_lines + 1] = string.format(
-					'\tip daddr %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "lg-dn:%s"',
+					'\tip daddr %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "zora-lim:dn:%s"',
 					ip, kb, burst, ip)
 				out_lines[#out_lines + 1] = string.format(
-					'\toifname "br-lan" ip daddr %s ip saddr != %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "lg-dn:%s"',
+					'\toifname "br-lan" ip daddr %s ip saddr != %s limit rate over %d kbytes/second burst %d kbytes counter drop comment "zora-lim:dn:%s"',
 					ip, r_ip, kb, burst, ip)
 				active_cnt = active_cnt + 1
 			end
 		end
 	end
 
-	if active_cnt == 0 then return nil, "" end
+	if active_cnt == 0 then return nil end
 
 	local bypass = '\tip daddr { 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 224.0.0.0/4, 255.255.255.255 } return'
 	local bypass_src = '\tip saddr { 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 224.0.0.0/4, 255.255.255.255 } return'
 	local lines = {
-		"# Generated by luci.languard (traffic.lua) - do not edit by hand",
-		"# Revert: rm " .. LIMIT_NFT .. " && nft delete table inet languard_limit",
+		"# Generated by luci.zora (traffic.lua) - do not edit by hand",
+		"# Revert: rm " .. LIMIT_NFT .. " && nft delete table inet zora_limit",
 		"",
-		"table inet languard_limit",
-		"delete table inet languard_limit",
+		"table inet zora_limit",
+		"delete table inet zora_limit",
 		"",
-		"table inet languard_limit {",
+		"table inet zora_limit {",
 		"\tchain limit_fwd {",
 		"\t\ttype filter hook forward priority -2; policy accept;",
 	}
 	if #fwd_lines > 0 then
-		lines[#lines + 1] = "\t\tip saddr 192.168.0.0/16 ip daddr 192.168.0.0/16 return"
-		lines[#lines + 1] = "\t\tip saddr 10.0.0.0/8 ip daddr 10.0.0.0/8 return"
+		lines[#lines + 1] = "\t\tip saddr { 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12 } ip daddr { 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 224.0.0.0/4, 255.255.255.255 } return"
 		for _, l in ipairs(fwd_lines) do lines[#lines + 1] = l end
 	end
 	lines[#lines + 1] = "\t}"
@@ -304,30 +355,48 @@ local function build_limit_nft(cfg, now)
 	end
 	lines[#lines + 1] = "\t}"
 	lines[#lines + 1] = "}"
-	local txt = table.concat(lines, "\n") .. "\n"
-	return txt, txt
+	return table.concat(lines, "\n") .. "\n"
 end
 
-function M.apply_limits(now, force)
+function M.apply_limits(now, force, capped_override)
+	now = now or os.time()
+	local capped = capped_override
+	if type(capped) ~= "table" then
+		local prev_live = load_json(LIVE_FILE, function() return {} end)
+		capped = type(prev_live.capped) == "table" and prev_live.capped or {}
+	end
+
 	local cfg = load_limits()
-	local txt, sig = build_limit_nft(cfg, now or os.time())
-	if not force and _last_limit_sig == sig then return true end
-	_last_limit_sig = sig
+	local txt = build_limit_nft(cfg, now, capped)
+	local disk = read_raw(LIMIT_NFT)
 
 	if not txt then
+		if not force and disk == nil then return true end
 		fs.unlink(LIMIT_NFT)
-		sys.call("nft delete table inet languard_limit 2>/dev/null || true")
+		sys.call("nft delete table inet zora_limit 2>/dev/null || true")
 		return true
 	end
 
-	local tmp = LIMIT_NFT .. ".tmp"
+	if not force and disk == txt then return true end
+
+	local dir = LIMIT_NFT:match("^(.+)/[^/]+$")
+	if dir and dir ~= "" then fs.mkdirr(dir) end
+	local tmp = LIMIT_NFT .. "." .. tostring(nixio.getpid()) .. ".tmp"
 	local f = io.open(tmp, "w")
 	if not f then return false end
-	f:write(txt)
-	f:close()
-	os.rename(tmp, LIMIT_NFT)
-	local rc = sys.call("nft -f " .. LIMIT_NFT .. " >/dev/null 2>&1")
-	return rc == 0
+	local okw = f:write(txt)
+	local okc = f:close()
+	if not okw or okc == false then os.remove(tmp); return false end
+
+	if sys.call("nft -c -f " .. shq(tmp) .. " >/dev/null 2>&1") ~= 0 then
+		os.remove(tmp)
+		return false
+	end
+	if not os.rename(tmp, LIMIT_NFT) then
+		os.remove(tmp)
+		return false
+	end
+	return sys.call("nft -f " .. shq(LIMIT_NFT) .. " >/dev/null 2>&1") == 0
 end
 
 -- ---- 双源采样主入口 (由 honkpoll 每 2 秒调用，带 flock 防并发竞争) ----
@@ -335,14 +404,14 @@ function M.poll(now, honk_doc)
 	return with_lock(function()
 	_hist_mem = nil -- 每次持锁重读最新 tmpfs，避免跨 rpcd 进程陈旧缓存
 	now = now or os.time()
-	local prefix = (D.lan_prefix and D.lan_prefix()) or "192.168.1."
-	local r_ip = router_lan_ip()
+	local r_ip, prefix = get_lan_info(now)
 	local mac2ip = arp_mac_to_ip()
 
-	local live = load_json(LIVE_FILE, function() return { ts = 0, bps = {} } end)
+	local live = load_json(LIVE_FILE, function() return { ts = 0, bps = {}, capped = {} } end)
+	local ring = (type(live) == "table" and type(live.ring) == "table") and live.ring or {}
+	local capped = type(live.capped) == "table" and live.capped or {}
 	local gap = (live.ts and live.ts > 0) and (now - live.ts) or 999999
 	local dt = (gap >= 1 and gap <= 30) and gap or 2
-	-- 冷启动后前 8 秒仅建立/补全基线，杜绝 seq_file 首轮偶发漏读把旧长连接累计字节计入今日
 	local warmup_start = tonumber(live.warmup_ts) or 0
 	if gap > 120 then warmup_start = now end
 	local in_warmup = (warmup_start > 0 and (now - warmup_start) < 8)
@@ -391,7 +460,6 @@ function M.poll(now, honk_doc)
 		end
 		for _, c in ipairs(honk_doc.tcp or {}) do take_h(c) end
 		for _, c in ipairs(honk_doc.udp or {}) do take_h(c) end
-		-- 保留 180s 内未出现在当前快照里的连接，防止 limit=1000 临时抖动导致历史字节重复计入
 		if prev_h then
 			for id, old in pairs(prev_h) do
 				if not cur_h[id] then
@@ -403,9 +471,14 @@ function M.poll(now, honk_doc)
 		save_json(HONK_CT_FILE, cur_h)
 	end
 
-	-- 2) Source B: /proc/net/nf_conntrack (冷启动仅建基线，避免把旧长连接累计字节当新增)
+	-- 2) Source B: /proc/net/nf_conntrack
 	local prev_ct = load_json(NF_CT_FILE, function() return nil end)
 	local ct_cold = (prev_ct == nil or next(prev_ct) == nil or gap > 120)
+	local ct_app, ct_app_n, ct_app_dirty = nil, 0, false
+	if not ct_cold and not in_warmup then
+		ct_app = load_json(CT_APP_FILE, function() return {} end)
+		for _ in pairs(ct_app) do ct_app_n = ct_app_n + 1 end
+	end
 	local cur_ct = {}
 	local conns = {}
 	local cf = io.open("/proc/net/nf_conntrack", "r")
@@ -449,9 +522,20 @@ function M.poll(now, honk_doc)
 							if d2 < 0 then d2 = b2 end
 							if d1 + d2 > 0 then
 								if is_in then
-									add_d(ip, d2, d1, 0, 0) -- 入站转发: reply=出站, orig=入站
+									add_d(ip, d2, d1, 0, 0)
 								else
-									add_d(ip, d1, d2, 0, 0) -- 出站 LAN->WAN: orig=出站, reply=入站
+									add_d(ip, d1, d2, 0, 0)
+								end
+								if ct_app then
+									local cak = ip .. "|" .. (is_in and os_ or od_) .. "|" .. proto .. "|" .. dp1
+									if ct_app[cak] ~= nil then
+										ct_app[cak] = ct_app[cak] + d1 + d2
+										ct_app_dirty = true
+									elseif ct_app_n < 1200 then
+										ct_app[cak] = d1 + d2
+										ct_app_n = ct_app_n + 1
+										ct_app_dirty = true
+									end
 								end
 							end
 						end
@@ -461,8 +545,6 @@ function M.poll(now, honk_doc)
 		end
 		cf:close()
 	end
-	-- Linux /proc/net/nf_conntrack 是 seq_file 非原子快照，高活跃时会偶发跳过 ESTABLISHED 条目。
-	-- 保留 180s 宽限期，彻底杜绝同一条长连接被跳过后下次重现时把历史累计字节重复计入！
 	if prev_ct then
 		for key, old in pairs(prev_ct) do
 			if not cur_ct[key] then
@@ -472,8 +554,9 @@ function M.poll(now, honk_doc)
 		end
 	end
 	save_json(NF_CT_FILE, cur_ct)
+	if ct_app_dirty then save_json(CT_APP_FILE, ct_app) end
 
-	-- 3) WAN 物理口基准计数 (用于核对统计覆盖率)
+	-- 3) WAN 物理口基准计数
 	local wan_rx = read_num("/sys/class/net/pppoe-wan/statistics/rx_bytes") or 0
 	local wan_tx = read_num("/sys/class/net/pppoe-wan/statistics/tx_bytes") or 0
 	local prev_w = load_json(WAN_CT_FILE, function() return nil end)
@@ -484,7 +567,7 @@ function M.poll(now, honk_doc)
 	end
 	save_json(WAN_CT_FILE, { rx = wan_rx, tx = wan_tx, ts = now })
 
-	-- 4) 更新内存历史桶 (小时 48 槽 + 天 30 槽)
+	-- 4) 更新内存历史桶 (小时 168 槽 + 天 30 槽)
 	local hist = load_hist()
 	local hkey = os.date("%Y-%m-%d %H", now)
 	local dkey = os.date("%Y-%m-%d", now)
@@ -499,22 +582,50 @@ function M.poll(now, honk_doc)
 	db.wtx = (db.wtx or 0) + d_wtx
 
 	local bps = {}
+	local tot_du, tot_dd, tot_pu, tot_pd = 0, 0, 0, 0
 	for ip, d in pairs(delta) do
 		add_bucket(hb, ip, d[1], d[2], d[3], d[4])
 		add_bucket(db, ip, d[1], d[2], d[3], d[4])
+		local du_r = math.floor(d[1] / dt)
+		local dd_r = math.floor(d[2] / dt)
+		local pu_r = math.floor(d[3] / dt)
+		local pd_r = math.floor(d[4] / dt)
 		bps[ip] = {
-			du = math.floor(d[1] / dt),
-			dd = math.floor(d[2] / dt),
-			pu = math.floor(d[3] / dt),
-			pd = math.floor(d[4] / dt),
+			du = du_r,
+			dd = dd_r,
+			pu = pu_r,
+			pd = pd_r,
 		}
+		tot_du = tot_du + du_r
+		tot_dd = tot_dd + dd_r
+		tot_pu = tot_pu + pu_r
+		tot_pd = tot_pd + pd_r
 	end
-	prune_ring(hist.hours, 168) -- 保留 7 天逐小时桶，支持精细自定义时段查询
+	if not in_warmup then
+		local sample = {
+			ts = now,
+			dn = tot_dd + tot_pd,
+			up = tot_du + tot_pu,
+			dd = tot_dd,
+			du = tot_du,
+			pd = tot_pd,
+			pu = tot_pu,
+		}
+		if ring[#ring] and ring[#ring].ts == now then
+			ring[#ring] = sample
+		else
+			ring[#ring + 1] = sample
+		end
+		while #ring > 90 do
+			table.remove(ring, 1)
+		end
+	end
+	prune_ring(hist.hours, 168)
 	prune_ring(hist.days, 30)
 	hist.updated = now
 	save_json(HIST_TMP, hist)
 
-	-- 5) 软连接数上限迟滞保护
+	-- 5) 软连接数上限迟滞保护 (状态持久化在 LIVE_FILE.capped)
 	local lcfg = load_limits()
 	local cap_changed = false
 	for _, r in ipairs(lcfg.rules or {}) do
@@ -522,23 +633,23 @@ function M.poll(now, honk_doc)
 		local lim = tonumber(r.ct_limit) or 0
 		if ip and lim > 0 and rule_schedule_active(r, now) then
 			local c = conns[ip] or 0
-			if not _capped[ip] and c >= lim then
-				_capped[ip] = true
+			if not capped[ip] and c >= lim then
+				capped[ip] = true
 				cap_changed = true
 				if D.notify_event then
 					pcall(D.notify_event, "ct_cap", "Conntrack cap triggered: " .. ip,
 						string.format("%s reached %d/%d connections; new connections temporarily dropped.", ip, c, lim))
 				end
-			elseif _capped[ip] and c <= math.floor(lim * 0.85) then
-				_capped[ip] = nil
+			elseif capped[ip] and c <= math.floor(lim * 0.85) then
+				capped[ip] = nil
 				cap_changed = true
 			end
-		elseif ip and _capped[ip] then
-			_capped[ip] = nil
+		elseif ip and capped[ip] then
+			capped[ip] = nil
 			cap_changed = true
 		end
 	end
-	if cap_changed then M.apply_limits(now, true) end
+	if cap_changed then M.apply_limits(now, true, capped) end
 
 	save_json(LIVE_FILE, {
 		ts = now,
@@ -546,7 +657,8 @@ function M.poll(now, honk_doc)
 		warmup_ts = warmup_start,
 		bps = bps,
 		conns = conns,
-		capped = _capped,
+		capped = capped,
+		ring = ring,
 	})
 	return true
 	end)
@@ -554,14 +666,32 @@ end
 
 function M.flush(now)
 	now = now or os.time()
-	if now - _last_flush >= 50 then
-		_hist_mem = nil
-		save_json(HIST_FILE, load_hist())
-		_last_flush = now
+	local last_flush = read_num(FLUSH_TS_FILE) or 0
+	if now - last_flush >= 50 then
+		with_lock(function()
+			_hist_mem = nil
+			if save_json(HIST_FILE, load_hist()) then
+				local tmp = FLUSH_TS_FILE .. "." .. tostring(nixio.getpid()) .. ".tmp"
+				local f = io.open(tmp, "w")
+				if f then
+					f:write(tostring(now))
+					f:close()
+					os.rename(tmp, FLUSH_TS_FILE)
+				end
+			end
+		end, true)
 	end
 	M.apply_limits(now, false)
 	if M.check_alerts then pcall(M.check_alerts, now) end
 	return true
+end
+
+function M.pop_ct_app()
+	return with_lock(function()
+		local d = load_json(CT_APP_FILE, function() return {} end)
+		os.remove(CT_APP_FILE)
+		return d
+	end, true)
 end
 
 function M.trafficreset()
@@ -571,10 +701,12 @@ function M.trafficreset()
 		save_json(HIST_FILE, _hist_mem)
 		os.remove(HONK_CT_FILE)
 		os.remove(NF_CT_FILE)
+		os.remove(CT_APP_FILE)
 		os.remove(WAN_CT_FILE)
 		os.remove(LIVE_FILE)
+		os.remove(FLUSH_TS_FILE)
 		return D.ok({ reset = true })
-	end) or D.err("busy, retry")
+	end, true) or D.err("busy, retry")
 end
 
 -- ---- RPC: 4 维精确流量 + 每日总计 + 每设备每日明细 ----
@@ -594,6 +726,7 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 	end_at = tostring(end_at or "")
 	local now = os.time()
 	local live = load_json(LIVE_FILE, function() return { ts = 0, bps = {}, conns = {}, capped = {} } end)
+	_hist_mem = nil
 	local hist = load_hist()
 	local lcfg = load_limits()
 
@@ -603,7 +736,8 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 	end
 
 	local by_ip_dev = {}
-	local dev_list = (D.collect_devices and D.collect_devices()) or {}
+	local dev_list = (D.collect_devices_lite and D.collect_devices_lite())
+		or (D.collect_devices and D.collect_devices()) or {}
 	for _, d in ipairs(dev_list) do
 		if d.ip then by_ip_dev[d.ip] = d end
 	end
@@ -674,6 +808,8 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 		end
 	end
 
+	local is_hist = (day_sel ~= "" or range == "custom" or range == "yesterday")
+
 	if day_sel ~= "" then
 		range = "day"
 		push_day_hours(day_sel)
@@ -685,12 +821,10 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 			local kt = h2 or (d2 and (d2 .. " 23")) or "9999-12-31 23"
 			if kf > kt then kf, kt = kt, kf end
 			local df, dt = kf:sub(1, 10), kt:sub(1, 10)
-			-- 收集小时桶键 (7 天内精确到小时)
 			local hkeys = {}
 			for k in pairs(hist.hours or {}) do hkeys[#hkeys + 1] = k end
 			table.sort(hkeys)
 			local oldest_h_day = hkeys[1] and hkeys[1]:sub(1, 10) or "9999-12-31"
-			-- 早于小时桶最早覆盖日的完整日期回退到日桶 (避免重复)
 			for i = #dkeys, 1, -1 do
 				local dk = dkeys[i]
 				if dk >= df and dk <= dt and dk < oldest_h_day then
@@ -713,7 +847,7 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 		push_day_hours(os.date("%Y-%m-%d", now))
 	elseif range == "this_week" then
 		local tm = os.date("*t", now)
-		local wday_iso = (tm.wday == 1) and 7 or (tm.wday - 1) -- 1=Mon..7=Sun
+		local wday_iso = (tm.wday == 1) and 7 or (tm.wday - 1)
 		local start_t = os.time({ year = tm.year, month = tm.month, day = tm.day - (wday_iso - 1), hour = 0 })
 		local today_t = os.time({ year = tm.year, month = tm.month, day = tm.day, hour = 0 })
 		push_days_span(start_t, today_t)
@@ -760,7 +894,7 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 
 	local all_ips = {}
 	for ip in pairs(agg_dev) do all_ips[ip] = true end
-	if day_sel == "" and range ~= "custom" and range ~= "yesterday" then
+	if not is_hist then
 		for ip in pairs(live.bps or {}) do all_ips[ip] = true end
 		for ip in pairs(live.conns or {}) do all_ips[ip] = true end
 	end
@@ -773,10 +907,10 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 
 	for ip in pairs(all_ips) do
 		local a = agg_dev[ip] or { 0, 0, 0, 0 }
-		local bp = (live.bps or {})[ip] or { du = 0, dd = 0, pu = 0, pd = 0 }
+		local bp = (not is_hist) and ((live.bps or {})[ip]) or { du = 0, dd = 0, pu = 0, pd = 0 }
 		local dev = by_ip_dev[ip]
 		local r = rule_by_ip[ip]
-		local c_cnt = (live.conns or {})[ip] or 0
+		local c_cnt = (not is_hist) and ((live.conns or {})[ip] or 0) or 0
 		local du_b, dd_b, pu_b, pd_b = bp.du or 0, bp.dd or 0, bp.pu or 0, bp.pd or 0
 		local up_bps = du_b + pu_b
 		local dn_bps = dd_b + pd_b
@@ -856,6 +990,7 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 		daily = daily_rows,
 		devices = rows,
 		series = series,
+		live_ring = (not is_hist and type(live.ring) == "table") and live.ring or {},
 	}
 end
 
@@ -880,13 +1015,32 @@ function M.limitlist()
 	return { success = true, rules = out }
 end
 
+local function parse_nonneg_finite(v, default)
+	if v == nil or v == "" then return default end
+	local n = tonumber(v)
+	if not n or n ~= n or n >= math.huge or n < 0 then return nil end
+	return n
+end
+
 function M.limitset(ip, mac, up_mbps, down_mbps, ct_limit, days, start, stop_, enabled, note)
-	ip = tostring(ip or ""):match("^(%d+%.%d+%.%d+%.%d+)$")
-	if not ip then return D.err("invalid IP") end
-	local up = math.max(0, tonumber(up_mbps) or 0)
-	local dn = math.max(0, tonumber(down_mbps) or 0)
-	local ct = math.max(0, math.floor(tonumber(ct_limit) or 0))
+	local now = os.time()
+	local r_ip = get_lan_info(now)
+	ip = valid_lan_ip(ip, r_ip)
+	if not ip then return D.err("invalid LAN IP") end
+
+	local up = parse_nonneg_finite(up_mbps, 0)
+	local dn = parse_nonneg_finite(down_mbps, 0)
+	local ct_raw = parse_nonneg_finite(ct_limit, 0)
+	if not up or not dn or not ct_raw then
+		return D.err("up_mbps, down_mbps and ct_limit must be finite non-negative numbers")
+	end
+	local ct = math.floor(ct_raw)
 	local en = not (enabled == false or enabled == "false" or enabled == "0" or enabled == 0)
+
+	start = tostring(start or "")
+	stop_ = tostring(stop_ or "")
+	if start ~= "" and not hm_to_min(start) then return D.err("invalid start time (HH:MM)") end
+	if stop_ ~= "" and not hm_to_min(stop_) then return D.err("invalid stop time (HH:MM)") end
 
 	local day_list = {}
 	if type(days) == "table" then
@@ -900,9 +1054,6 @@ function M.limitset(ip, mac, up_mbps, down_mbps, ct_limit, days, start, stop_, e
 			if n and n >= 1 and n <= 7 then day_list[#day_list + 1] = n end
 		end
 	end
-
-	start = tostring(start or ""):match("^%d%d?:%d%d$") or ""
-	stop_ = tostring(stop_ or ""):match("^%d%d?:%d%d$") or ""
 
 	local cfg = load_limits()
 	local entry = {
@@ -918,8 +1069,18 @@ function M.limitset(ip, mac, up_mbps, down_mbps, ct_limit, days, start, stop_, e
 	end
 	if not found then cfg.rules[#cfg.rules + 1] = entry end
 	if not save_limits(cfg) then return D.err("cannot save limits") end
-	if ct == 0 then _capped[ip] = nil end
-	M.apply_limits(os.time(), true)
+
+	if ct == 0 then
+		with_lock(function()
+			local live = load_json(LIVE_FILE, function() return nil end)
+			if live and type(live.capped) == "table" and live.capped[ip] then
+				live.capped[ip] = nil
+				save_json(LIVE_FILE, live)
+			end
+		end, true)
+	end
+
+	M.apply_limits(now, true)
 	return D.ok({ rule = entry })
 end
 
@@ -934,7 +1095,15 @@ function M.limitdel(ip)
 	if not removed then return D.err("no such rule") end
 	cfg.rules = keep
 	save_limits(cfg)
-	_capped[ip] = nil
+
+	with_lock(function()
+		local live = load_json(LIVE_FILE, function() return nil end)
+		if live and type(live.capped) == "table" and live.capped[ip] then
+			live.capped[ip] = nil
+			save_json(LIVE_FILE, live)
+		end
+	end, true)
+
 	M.apply_limits(os.time(), true)
 	return D.ok({})
 end
@@ -995,9 +1164,6 @@ local function parse_tc_dir(iface, dir)
 	table.sort(out, function(a, b) return a.id < b.id end)
 	return out
 end
-
-local ALERT_STATE    = "/etc/languard/alert_state.json"
-local ALERT_CFG_FILE = "/etc/languard/alert_cfg.json"
 
 local function default_alert_cfg()
 	return {
@@ -1069,11 +1235,12 @@ function M.check_alerts(now)
 	local st = load_json(ALERT_STATE, function() return {} end)
 	local dirty = false
 
-	-- 1) 每日流量日报 (到达设定小时后推送昨日汇总)
+	-- 1) 每日流量日报
 	local tm = os.date("*t", now)
 	local today = os.date("%Y-%m-%d", now)
 	if st.last_report_day ~= today and tm.hour >= (tonumber(cfg.report_hour) or 8) then
 		local yday = os.date("%Y-%m-%d", now - 86400)
+		_hist_mem = nil
 		local hist = load_hist()
 		local b = hist.days and hist.days[yday]
 		if b and ((b.du or 0) + (b.dd or 0) + (b.pu or 0) + (b.pd or 0) > 0) then
@@ -1084,7 +1251,9 @@ function M.check_alerts(now)
 			local p_pct = tot > 0 and (100 - d_pct) or 0
 
 			local by_ip = {}
-			for _, dv in ipairs((D.collect_devices and D.collect_devices()) or {}) do
+			local devs = (D.collect_devices_lite and D.collect_devices_lite())
+				or (D.collect_devices and D.collect_devices()) or {}
+			for _, dv in ipairs(devs) do
 				if dv.ip then by_ip[dv.ip] = dv.host or dv.vendor or dv.ip end
 			end
 			local ranked = {}
@@ -1112,7 +1281,7 @@ function M.check_alerts(now)
 		dirty = true
 	end
 
-	-- 4) 系统资源水位 & 新 OOM 告警
+	-- 2) 系统资源水位 & 新 OOM 告警
 	local ct_count = read_num("/proc/sys/net/netfilter/nf_conntrack_count") or 0
 	local ct_max = read_num("/proc/sys/net/netfilter/nf_conntrack_max") or 262144
 	local ct_pct = ct_max > 0 and (ct_count * 100 / ct_max) or 0
@@ -1148,7 +1317,7 @@ function M.check_alerts(now)
 		pcall(D.notify_event, "sys_alert", "路由器系统资源告警", table.concat(sys_issues, "\n"))
 	end
 
-	-- 5) QoSmate 异常 / 1:11 实时队列新增丢包
+	-- 3) QoSmate 异常 / 1:11 实时队列新增丢包
 	local qos_ok = (sys.exec("tc qdisc show dev pppoe-wan 2>/dev/null | grep -q hfsc && echo active || true") or ""):match("active") ~= nil
 	local rt_up_d, rt_dn_d = 0, 0
 	if qos_ok then
@@ -1182,7 +1351,267 @@ function M.check_alerts(now)
 	if dirty then save_json(ALERT_STATE, st) end
 end
 
+local function read_trimmed_file(path)
+	local s = read_raw(path)
+	if not s then return nil end
+	s = trim(s)
+	if s == "" then return nil end
+	return s
+end
+
+local function get_gw_static()
+	if _gw_static then return _gw_static end
+
+	local hostname = read_trimmed_file("/proc/sys/kernel/hostname") or "OpenWrt"
+	local kernel = read_trimmed_file("/proc/sys/kernel/osrelease")
+	if not kernel then
+		local ver = read_raw("/proc/version") or ""
+		kernel = ver:match("Linux version%s+(%S+)") or ""
+	end
+
+	local openwrt_ver, ow_rel, ow_arch = "", "", ""
+	local rel_raw = read_raw("/etc/openwrt_release")
+	if rel_raw then
+		for line in rel_raw:gmatch("[^\n]+") do
+			local k, v = line:match("^([A-Z0-9_]+)%s*=%s*(.+)$")
+			if k and v then
+				v = trim(v):gsub("^['\"]", ""):gsub("['\"]$", "")
+				if k == "DISTRIB_DESCRIPTION" and v ~= "" then openwrt_ver = v
+				elseif k == "DISTRIB_RELEASE" and v ~= "" then ow_rel = v
+				elseif k == "DISTRIB_ARCH" and v ~= "" then ow_arch = v
+				end
+			end
+		end
+	end
+	if openwrt_ver == "" then openwrt_ver = ow_rel end
+
+	local model = read_trimmed_file("/tmp/sysinfo/model") or ""
+	if model == "" then
+		local prod = read_trimmed_file("/sys/devices/virtual/dmi/id/product_name") or ""
+		local vend = read_trimmed_file("/sys/devices/virtual/dmi/id/sys_vendor") or ""
+		if prod == "Default string" or prod == "To be filled by O.E.M." then prod = "" end
+		if vend == "Default string" or vend == "To be filled by O.E.M." then vend = "" end
+		if prod ~= "" and vend ~= "" and prod:sub(1, #vend):lower() ~= vend:lower() then
+			model = vend .. " " .. prod
+		elseif prod ~= "" then
+			model = prod
+		end
+	end
+
+	local cpu_model, cpu_cores = "", 0
+	local cf = io.open("/proc/cpuinfo", "r")
+	if cf then
+		for line in cf:lines() do
+			if line:match("^processor%s*:") then
+				cpu_cores = cpu_cores + 1
+			elseif cpu_model == "" then
+				local m = line:match("^model name%s*:%s*(.+)$")
+					or line:match("^Hardware%s*:%s*(.+)$")
+					or line:match("^Processor%s*:%s*(.+)$")
+					or line:match("^cpu model%s*:%s*(.+)$")
+				if m then cpu_model = trim(m):gsub("%s+", " ") end
+			end
+		end
+		cf:close()
+	end
+	if cpu_cores < 1 then cpu_cores = 1 end
+
+	if model == "" or cpu_model == "" or openwrt_ver == "" or ow_arch == "" then
+		local bout = sys.exec("ubus call system board 2>/dev/null") or ""
+		local ok_b, b = pcall(jsonc.parse, bout)
+		if ok_b and type(b) == "table" then
+			if model == "" then
+				model = trim(b.model or b.board_name or "")
+			end
+			if cpu_model == "" and b.system then
+				cpu_model = trim(b.system):gsub("%s+", " ")
+			end
+			if openwrt_ver == "" and type(b.release) == "table" then
+				openwrt_ver = trim(b.release.description or b.release.version or "")
+			end
+			if ow_arch == "" and type(b.release) == "table" then
+				ow_arch = trim(b.release.target or "")
+			end
+		end
+	end
+
+	if ow_arch == "" then
+		ow_arch = trim(sys.exec("uname -m 2>/dev/null") or "")
+	end
+	if cpu_model == "" then cpu_model = ow_arch end
+	if model == "" then model = hostname end
+
+	_gw_static = {
+		hostname = hostname,
+		model = model,
+		arch = ow_arch,
+		cpu_model = cpu_model,
+		cpu_cores = cpu_cores,
+		openwrt_ver = openwrt_ver,
+		kernel = kernel,
+	}
+	return _gw_static
+end
+
+local function read_cpu_pct(now, load1, cpu_cores)
+	local sf = io.open("/proc/stat", "r")
+	local line = sf and sf:read("*l") or nil
+	if sf then sf:close() end
+	local pct = nil
+	if line and line:match("^cpu%s+") then
+		local nums = {}
+		for tok in line:sub(4):gmatch("%d+") do
+			nums[#nums + 1] = tonumber(tok) or 0
+		end
+		if #nums >= 4 then
+			local user = nums[1] or 0
+			local nice = nums[2] or 0
+			local sys_t = nums[3] or 0
+			local idle = nums[4] or 0
+			local iowait = nums[5] or 0
+			local irq = nums[6] or 0
+			local softirq = nums[7] or 0
+			local steal = nums[8] or 0
+			local idle_all = idle + iowait
+			local total = user + nice + sys_t + idle + iowait + irq + softirq + steal
+
+			local prev = load_json(CPU_STAT_FILE, function() return nil end)
+			if prev and prev.total and prev.idle then
+				local dt_total = total - (tonumber(prev.total) or 0)
+				local dt_idle = idle_all - (tonumber(prev.idle) or 0)
+				if dt_total > 0 then
+					if dt_idle < 0 then dt_idle = 0 end
+					if dt_idle > dt_total then dt_idle = dt_total end
+					pct = math.floor(((dt_total - dt_idle) * 1000) / dt_total + 0.5) / 10
+				elseif prev.pct ~= nil then
+					pct = tonumber(prev.pct)
+				end
+			end
+			if pct == nil then
+				local approx = ((tonumber(load1) or 0) / math.max(1, cpu_cores or 1)) * 100
+				if approx > 100 then approx = 100 end
+				if approx < 0 then approx = 0 end
+				pct = math.floor(approx * 10 + 0.5) / 10
+			end
+			save_json(CPU_STAT_FILE, { total = total, idle = idle_all, pct = pct, ts = now })
+		end
+	end
+	if pct == nil then
+		local approx = ((tonumber(load1) or 0) / math.max(1, cpu_cores or 1)) * 100
+		if approx > 100 then approx = 100 end
+		pct = math.floor(approx * 10 + 0.5) / 10
+	end
+	return pct
+end
+
+local function read_temp_c()
+	local paths = {
+		"/sys/class/thermal/thermal_zone0/temp",
+		"/sys/class/thermal/thermal_zone1/temp",
+		"/sys/class/hwmon/hwmon0/temp1_input",
+		"/sys/class/hwmon/hwmon1/temp1_input",
+		"/sys/class/hwmon/hwmon0/temp2_input",
+		"/sys/class/hwmon/hwmon1/temp2_input",
+	}
+	local best = nil
+	for _, p in ipairs(paths) do
+		local v = read_num(p)
+		if v and v >= 1000 and v <= 120000 then
+			if not best or v > best then best = v end
+		end
+	end
+	if not best then return nil end
+	return math.floor(best / 100 + 0.5) / 10
+end
+
+local function read_storage(now)
+	if _df_cache and (now - (_df_cache.ts or 0)) < 30 then
+		return _df_cache.data
+	end
+	local out = sys.exec("df -Pk /overlay / 2>/dev/null") or ""
+	local pick_overlay, pick_root = nil, nil
+	for line in out:gmatch("[^\n]+") do
+		if not line:match("^Filesystem") then
+			local tot, used, avail, pct_s, mnt = line:match("^%S+%s+(%d+)%s+(%d+)%s+(%d+)%s+(%d+)%%%s+(.+)$")
+			if tot and mnt then
+				mnt = trim(mnt)
+				tot = tonumber(tot) or 0
+				used = tonumber(used) or 0
+				avail = tonumber(avail) or 0
+				local pct = tot > 0 and (math.floor(used * 1000 / tot + 0.5) / 10) or (tonumber(pct_s) or 0)
+				local rec = { total_kb = tot, used_kb = used, avail_kb = avail, pct = pct, mount = mnt }
+				if mnt == "/overlay" then pick_overlay = rec
+				elseif mnt == "/" then pick_root = rec
+				end
+			end
+		end
+	end
+	local data = pick_overlay or pick_root
+	_df_cache = { ts = now, data = data }
+	return data
+end
+
+local function detect_wan_dev(wp)
+	if fs.access("/sys/class/net/pppoe-wan") ~= nil then
+		return "pppoe-wan"
+	end
+	local rf = io.open("/proc/net/route", "r")
+	if rf then
+		local first = true
+		for line in rf:lines() do
+			if first then first = false
+			else
+				local iface, dest = line:match("^(%S+)%s+(%S+)")
+				if iface and dest == "00000000" then
+					rf:close()
+					return iface
+				end
+			end
+		end
+		rf:close()
+	end
+	if wp and type(wp.wan_dev) == "string" and wp.wan_dev ~= "" then
+		return wp.wan_dev
+	end
+	return ""
+end
+
+local function geo_parse_wan(ip)
+	if not D.geo_lookup or not ip or ip == "" or is_private_or_special(ip) then
+		return "", nil
+	end
+	local g = D.geo_lookup(ip)
+	if not g or g == "" or g:match("^Reserved") then
+		return "", nil
+	end
+	local parts = {}
+	for v in (tostring(g) .. "|"):gmatch("([^|]*)|") do
+		parts[#parts + 1] = trim(v)
+	end
+	local ctry = parts[1] or ""
+	local prov = parts[2] or ""
+	local city = parts[3] or ""
+	local isp = parts[4] or ""
+	local iso = parts[5] or ""
+	if ctry == "0" then ctry = "" end
+	if prov == "0" then prov = "" end
+	if city == "0" then city = "" end
+	if isp == "0" then isp = "" end
+	if iso == "0" then iso = "" end
+	local cc = iso
+	if cc == "" then
+		if ctry == "中国" then cc = "CN" else cc = ctry end
+	end
+	return isp, {
+		city = city,
+		province = prov,
+		isp = isp,
+		cc = cc,
+	}
+end
+
 function M.syshealth()
+	local now = os.time()
 	local ct_count = read_num("/proc/sys/net/netfilter/nf_conntrack_count") or 0
 	local ct_max = read_num("/proc/sys/net/netfilter/nf_conntrack_max") or 262144
 	local ct_drop, ct_early, ct_insfail = 0, 0, 0
@@ -1215,9 +1644,50 @@ function M.syshealth()
 	end
 	local m_used = math.max(0, m_tot - m_avail)
 
-	local la = D.read_all("/proc/loadavg") or "0 0 0"
+	local la = read_raw("/proc/loadavg") or "0 0 0"
 	local l1, l5, l15 = la:match("^(%S+)%s+(%S+)%s+(%S+)")
-	local up_s = tonumber((D.read_all("/proc/uptime") or "0"):match("^(%d+)")) or 0
+	local up_s = tonumber((read_raw("/proc/uptime") or "0"):match("^(%d+)")) or 0
+
+	local gws = get_gw_static()
+	local cpu_pct = read_cpu_pct(now, l1, gws.cpu_cores)
+	local temp_c = read_temp_c()
+	local storage = read_storage(now)
+
+	local l_ip = get_lan_info(now) or ""
+	local l_mac = (read_trimmed_file("/sys/class/net/br-lan/address") or ""):upper()
+
+	local wp = load_json(WAN_PULSE_FILE, function()
+		return load_json(WAN_PULSE_ALT, function() return nil end)
+	end)
+	local wp_ts = wp and (tonumber(wp.ts) or 0) or 0
+	local wp_fresh = (wp ~= nil and (now - wp_ts) <= 600)
+
+	local wan_dev = detect_wan_dev(wp)
+	local wan_up = false
+	if wan_dev ~= "" then
+		local oper = read_trimmed_file("/sys/class/net/" .. wan_dev .. "/operstate") or ""
+		if oper == "up" or (wan_dev:match("^ppp") and oper == "unknown") then
+			wan_up = true
+		elseif read_trimmed_file("/sys/class/net/" .. wan_dev .. "/carrier") == "1" then
+			wan_up = true
+		end
+	end
+	if not wan_up and wp_fresh and wp.wan_up == true then
+		wan_up = true
+	end
+
+	local wan_ip = ""
+	if wp_fresh and type(wp.wan_ip) == "string" and wp.wan_ip ~= "" then
+		wan_ip = wp.wan_ip
+	elseif wan_dev ~= "" then
+		local ip_out = sys.exec("ip -4 addr show dev " .. shq(wan_dev) .. " 2>/dev/null") or ""
+		wan_ip = ip_out:match("inet%s+(%d+%.%d+%.%d+%.%d+)") or ""
+	end
+	local wan_ip6 = (wp and type(wp.wan_ip6) == "string") and wp.wan_ip6 or ""
+	local wan_isp, wan_loc = geo_parse_wan(wan_ip)
+	local latest = (wp and type(wp.latest) == "table") and wp.latest or nil
+	local wan_lat_ms = latest and (latest.cn_ms or latest.proxy_ms or latest.dns_ms) or nil
+	local wan_loss = wp and tonumber(wp.loss_pct) or nil
 
 	local oom_out = sys.exec("dmesg 2>/dev/null | grep -i 'Killed process' | tail -n 5") or ""
 	local oom_cnt, oom_last = 0, ""
@@ -1230,19 +1700,34 @@ function M.syshealth()
 		local p = (sys.exec(check_cmd .. " 2>/dev/null") or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		return { id = id, label = label, ok = (p ~= ""), detail = (p ~= "" and p or "stopped") }
 	end
+	local p_info = { engine = "none", label = "未启用" }
+	local ok_prx, prxm = pcall(require, "zora.proxy")
+	if ok_prx and prxm and prxm.detect then
+		p_info = prxm.detect(false) or p_info
+	end
+	local p_active = (p_info.engine ~= nil and p_info.engine ~= "none")
+	local honk_svc = {
+		id = "honk",
+		label = p_info.label or (p_active and p_info.engine or "未启用"),
+		engine = p_info.engine or "none",
+		ok = p_active,
+		running = p_active,
+		detail = p_active and ((p_info.label or p_info.engine) .. " active") or "未启用代理内核",
+	}
+	if not p_active then honk_svc.optional = true end
 	local qos_ok = (sys.exec("tc qdisc show dev pppoe-wan 2>/dev/null | grep -q hfsc && echo active || true") or ""):match("active") ~= nil
 	local services = {
-		svc("honk", "Honk Core", "pidof honk-core"),
+		honk_svc,
 		{ id = "qosmate", label = "QoSmate (HFSC+CAKE)", ok = qos_ok, detail = qos_ok and "active" or "inactive" },
 		svc("wghome", "WireGuard (sing-box)", "pgrep -f 'wg-home/config.json' | head -n1"),
 		svc("lucky", "Lucky", "pidof lucky"),
 		svc("dnsmasq", "Dnsmasq", "pidof dnsmasq"),
-		svc("lgwatch", "LAN Guard Watcher", "head -n1 /var/run/languard-watch.pid 2>/dev/null"),
+		svc("zorawatch", "Zora Watcher", "p=$(awk '{print $1}' /var/run/zora-watch.pid 2>/dev/null); [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null && echo \"$p\""),
 	}
 
 	return {
 		success = true,
-		ts = os.time(),
+		ts = now,
 		conntrack = {
 			count = ct_count,
 			max = ct_max,
@@ -1260,8 +1745,39 @@ function M.syshealth()
 		system = {
 			load1 = l1 or "0", load5 = l5 or "0", load15 = l15 or "0",
 			uptime_s = up_s,
+			cpu_pct = cpu_pct,
+			cpu_cores = gws.cpu_cores,
+			temp_c = temp_c,
 			oom_count = oom_cnt,
 			oom_last = oom_last,
+		},
+		gateway = {
+			hostname = gws.hostname,
+			model = gws.model,
+			arch = gws.arch,
+			cpu_model = gws.cpu_model,
+			cpu_cores = gws.cpu_cores,
+			openwrt_ver = gws.openwrt_ver,
+			kernel = gws.kernel,
+			cpu_pct = cpu_pct,
+			temp_c = temp_c,
+			uptime_s = up_s,
+			storage = storage,
+			lan_ip = l_ip,
+			lan_mac = l_mac,
+			wan_dev = wan_dev,
+			wan_up = wan_up,
+			wan_ip = wan_ip,
+			wan_ip6 = wan_ip6,
+			wan_isp = wan_isp,
+			wan_loc = wan_loc,
+			wan_latency_ms = wan_lat_ms,
+			wan_loss_pct = wan_loss,
+			wan_latency = latest and {
+				cn_ms = latest.cn_ms,
+				proxy_ms = latest.proxy_ms,
+				dns_ms = latest.dns_ms,
+			} or nil,
 		},
 		services = services,
 		qos = {
@@ -1348,14 +1864,15 @@ print(json.dumps({
     "results": results,
 }))
 ]]
-	local tmp = "/tmp/lg-stun.py"
-	local out_f = "/tmp/lg-stun.out"
+	local pid = tostring(nixio.getpid())
+	local tmp = "/tmp/zora-stun." .. pid .. ".py"
+	local out_f = "/tmp/zora-stun." .. pid .. ".out"
 	local f = io.open(tmp, "w")
 	if not f then return D.err("cannot write stun probe") end
 	f:write(py)
 	f:close()
 	os.remove(out_f)
-	os.execute("python3 " .. tmp .. " > " .. out_f .. " 2>/dev/null")
+	os.execute("python3 " .. shq(tmp) .. " > " .. shq(out_f) .. " 2>/dev/null")
 	local rf = io.open(out_f, "r")
 	local raw = rf and rf:read("*a") or ""
 	if rf then rf:close() end
