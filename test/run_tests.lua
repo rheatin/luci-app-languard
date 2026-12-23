@@ -13,6 +13,8 @@ local dnslearn = require "zora.dnslearn"
 local proxym = require "zora.proxy"
 local modm = require "zora.modules"
 local presm = require "zora.presence"
+local sysm = require "zora.system"
+local verm = require "zora.version"
 
 local pass, fail = 0, 0
 local function check(name, cond)
@@ -182,6 +184,14 @@ check("seed_presets migrates app_qos", folded_qos.rules and folded_qos.rules[1] 
 -- 4b. prefsset validation
 local p_ok = appsm.prefsset('{"poll_sec":2,"sort":"bytes","bento":[{"id":"clients","w":8,"h":2,"visible":true}]}')
 check("prefsset accepts valid object", p_ok and p_ok.success == true and p_ok.prefs and p_ok.prefs.poll_sec == 2)
+local p_lang_zh = appsm.prefsset('{"lang":"zh"}')
+check("prefsset accepts lang=zh", p_lang_zh and p_lang_zh.success == true and p_lang_zh.prefs and p_lang_zh.prefs.lang == "zh")
+local p_lang_en = appsm.prefsset('{"lang":"en"}')
+check("prefsset accepts lang=en", p_lang_en and p_lang_en.success == true and p_lang_en.prefs and p_lang_en.prefs.lang == "en")
+local p_lang_fr = appsm.prefsset('{"lang":"fr"}')
+check("prefsset rejects lang=fr", p_lang_fr and p_lang_fr.success == false)
+local p_lang_num = appsm.prefsset('{"lang":1}')
+check("prefsset rejects non-string lang", p_lang_num and p_lang_num.success == false)
 local p_arr = appsm.prefsset('[1,2,3]')
 check("prefsset rejects JSON array", p_arr and p_arr.success == false)
 local p_bad_poll = appsm.prefsset('{"poll_sec":99}')
@@ -569,6 +579,48 @@ check("presence classifies always_online & reports steady_online / flapped_devic
 	dev_map3["aa:bb:cc:dd:ee:01"] and dev_map3["aa:bb:cc:dd:ee:01"].always_online == true
 	and dev_map3["aa:bb:cc:dd:ee:02"] and dev_map3["aa:bb:cc:dd:ee:02"].always_online == false
 	and pv3.summary and pv3.summary.steady_online == 1 and pv3.summary.flapped_devices == 2)
+
+-- ---------- 8. zora.version & zora.system (semver + current_version + hot update guards) ----------
+check("zora.version returns 3.1.0", verm == "3.1.0")
+check("compare_semver equal without/with v",
+	sysm.compare_semver("3.1.0", "3.1.0") == 0
+	and sysm.compare_semver("v3.1.0", "3.1.0") == 0
+	and sysm.compare_semver("3.1.0", "v3.1.0") == 0)
+check("compare_semver less/greater across minor/patch/multi-digit",
+	sysm.compare_semver("3.1.0", "v3.2.0") == -1
+	and sysm.compare_semver("3.10.0", "3.2.0") == 1
+	and sysm.compare_semver("3.1.0", "3.1.1") == -1
+	and sysm.compare_semver("4.0.0", "3.9.9") == 1)
+
+local ver_f = tmpdir .. "/version"
+local st_f = tmpdir .. "/update-status.json"
+local chk_f = tmpdir .. "/update-check.json"
+sysm.setup({
+	version_file = ver_f,
+	update_status_file = st_f,
+	update_check_cache = chk_f,
+	deps = { read_all = deps.read_all, load_json_map = deps.load_json_map, save_json_map = deps.save_json_map },
+})
+check("current_version falls back to zora.version when version file missing",
+	sysm.current_version() == "3.1.0")
+local vf = io.open(ver_f, "w")
+if vf then vf:write("  3.2.1 \n"); vf:close() end
+check("current_version reads and trims version file",
+	sysm.current_version() == "3.2.1")
+local vf2 = io.open(ver_f, "w")
+if vf2 then vf2:write("   \n"); vf2:close() end
+check("current_version falls back to 3.1.0 when version file is blank",
+	sysm.current_version() == "3.1.0")
+
+local ust_idle = sysm.updatestatus()
+check("updatestatus returns idle + current when status file absent",
+	ust_idle and ust_idle.success == true and ust_idle.state == "idle" and ust_idle.current == "3.1.0")
+
+local bad_tag1 = sysm.updateapply("3.2.0; rm -rf /")
+local bad_tag2 = sysm.updateapply("$(id)")
+check("updateapply rejects shell injection version tags",
+	bad_tag1 and bad_tag1.success == false and bad_tag2 and bad_tag2.success == false)
+sysm.setup({})
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 

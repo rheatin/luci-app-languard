@@ -28,6 +28,7 @@ jobs:
                     "$STAGE/root/usr/sbin/zora-watch" \
                     "$STAGE/root/usr/sbin/zora-dnslearn" \
                     "$STAGE/root/usr/sbin/zora-autodirect" \
+                    "$STAGE/root/usr/sbin/zora-update" \
                     "$STAGE/root/www/cgi-bin/zora-upload" \
                     "$STAGE/root/etc/init.d/zora-watch"
           chmod 755 "$STAGE/root/usr/lib/lua/zora"

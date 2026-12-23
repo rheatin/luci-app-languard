@@ -40,7 +40,8 @@ jobs:
         run: |
           sh -n install.sh uninstall.sh postinst prerm postrm \
             root/etc/init.d/zora-watch root/usr/sbin/zora-watch \
-            root/usr/sbin/zora-autodirect root/www/cgi-bin/zora-upload
+            root/usr/sbin/zora-autodirect root/usr/sbin/zora-update \
+            root/www/cgi-bin/zora-upload
 
       - name: Check JS syntax
         run: |
@@ -355,6 +356,7 @@ jobs:
                     "$STAGE/root/usr/sbin/zora-watch" \
                     "$STAGE/root/usr/sbin/zora-dnslearn" \
                     "$STAGE/root/usr/sbin/zora-autodirect" \
+                    "$STAGE/root/usr/sbin/zora-update" \
                     "$STAGE/root/www/cgi-bin/zora-upload" \
                     "$STAGE/root/etc/init.d/zora-watch"
           chmod 755 "$STAGE/root/usr/lib/lua/zora"

@@ -46,7 +46,9 @@
 					"portpresets",
 					"domainhits",
 					"siglist",
-					"devicetimeline"
+					"devicetimeline",
+					"updatecheck",
+					"updatestatus"
 				],
 				"system": [
 					"board",
@@ -122,7 +124,8 @@
 					"porttoggle",
 					"domaintogglelog",
 					"sigadd",
-					"sigdel"
+					"sigdel",
+					"updateapply"
 				]
 			},
 			"uci": [
