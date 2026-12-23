@@ -1,13 +1,7 @@
-name: Release shell installer
+name: Manual shell installer bundle
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   bundle:
@@ -21,15 +15,27 @@ jobs:
 
       - name: Build install bundle
         run: |
-          set -e
+          set -eo pipefail
           PKG="${{ steps.v.outputs.pkg }}"
-          STAGE="luci-app-languard-${PKG}"
+          STAGE="zora-${PKG}"
           rm -rf "$STAGE" && mkdir -p "$STAGE"
-          cp -r root "$STAGE"/
-          mkdir -p "$STAGE/root/www/luci-static/resources/view"
-          cp htdocs/luci-static/resources/view/languard.js \
-             "$STAGE/root/www/luci-static/resources/view/"
-          cp install.sh uninstall.sh README.md LICENSE "$STAGE"/
+          cp -r root luci-theme-zora "$STAGE"/
+          cp install.sh uninstall.sh LICENSE "$STAGE"/
+          [ -f README.md ] && cp README.md "$STAGE"/ || true
+          chmod 755 "$STAGE/install.sh" "$STAGE/uninstall.sh" \
+                    "$STAGE/root/usr/libexec/rpcd/zora.core" \
+                    "$STAGE/root/usr/libexec/zora-realip" \
+                    "$STAGE/root/usr/sbin/zora-watch" \
+                    "$STAGE/root/usr/sbin/zora-dnslearn" \
+                    "$STAGE/root/usr/sbin/zora-autodirect" \
+                    "$STAGE/root/www/cgi-bin/zora-upload" \
+                    "$STAGE/root/etc/init.d/zora-watch"
+          chmod 755 "$STAGE/root/usr/lib/lua/zora"
+          chmod 644 "$STAGE/root/usr/lib/lua/zora"/*.lua \
+                    "$STAGE/root/usr/share/rpcd/acl.d/zora-core.json" \
+                    "$STAGE/root/etc/zora"/*
+          find "$STAGE/luci-theme-zora" -type d -exec chmod 755 {} +
+          find "$STAGE/luci-theme-zora" -type f -exec chmod 644 {} +
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
           ls -lh "${STAGE}".tar.gz*
@@ -39,13 +45,6 @@ jobs:
         with:
           name: shell-installer
           path: |
-            luci-app-languard-*.tar.gz
-            luci-app-languard-*.tar.gz.sha256
-
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            luci-app-languard-*.tar.gz
-            luci-app-languard-*.tar.gz.sha256
+            zora-*.tar.gz
+            zora-*.tar.gz.sha256
+          if-no-files-found: error

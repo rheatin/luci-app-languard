@@ -1,26 +1,385 @@
-name: Build APK
+name: Build & Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       openwrt_version:
         description: 'OpenWrt release to build against'
         required: true
         default: '25.12.0'
-      use_apk:
-        description: 'Build .apk (OpenWrt 24.10+ apk-based images)'
-        type: boolean
-        default: true
 
 permissions:
   contents: write
 
 jobs:
+  test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify LF line endings
+        run: |
+          # A CRLF shell script breaks its shebang and procd fails with 127.
+          bad=$(git ls-files -z | xargs -0 grep -lU $'\r' 2>/dev/null || true)
+          if [ -n "$bad" ]; then
+            echo "CRLF line endings found in:"; echo "$bad"; exit 1
+          fi
+          echo "all files use LF"
+
+      - name: Check shell script syntax
+        run: |
+          sh -n install.sh uninstall.sh postinst prerm postrm \
+            root/etc/init.d/zora-watch root/usr/sbin/zora-watch \
+            root/usr/sbin/zora-autodirect root/www/cgi-bin/zora-upload
+
+      - name: Check JS syntax
+        run: |
+          find luci-theme-zora/htdocs/luci-static/resources -type f -name '*.js' -print0 \
+            | xargs -0 -n1 node --check
+
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+
+      - name: Check Lua 5.1 syntax
+        run: |
+          for f in root/usr/lib/lua/zora/*.lua root/usr/libexec/rpcd/zora.core \
+                   root/usr/libexec/zora-realip root/usr/sbin/zora-dnslearn test/run_tests.lua; do
+            luac5.1 -p "$f"
+          done
+
+      - name: Run unit tests (Lua 5.1 with OpenWrt shims)
+        run: |
+          set -eo pipefail
+          SHIM=/tmp/ci-lua
+          rm -rf "$SHIM"
+          mkdir -p "$SHIM/luci" "$SHIM/nixio"
+
+          cat > "$SHIM/luci/jsonc.lua" <<'EOF'
+          local M = {}
+
+          local function utf8_char(cp)
+            if cp < 128 then return string.char(cp) end
+            if cp < 2048 then
+              return string.char(192 + math.floor(cp / 64), 128 + (cp % 64))
+            end
+            return string.char(
+              224 + math.floor(cp / 4096),
+              128 + (math.floor(cp / 64) % 64),
+              128 + (cp % 64)
+            )
+          end
+
+          local function skip_ws(s, i)
+            local _, j = s:find("^[ \t\r\n]*", i)
+            return (j or (i - 1)) + 1
+          end
+
+          local parse_val
+
+          local function parse_str(s, i)
+            i = i + 1
+            local out = {}
+            local len = #s
+            while i <= len do
+              local c = s:sub(i, i)
+              if c == '"' then
+                return table.concat(out), i + 1
+              elseif c == '\\' then
+                local n = s:sub(i + 1, i + 1)
+                if n == '"' or n == '\\' or n == '/' then
+                  out[#out + 1] = n; i = i + 2
+                elseif n == 'b' then out[#out + 1] = '\b'; i = i + 2
+                elseif n == 'f' then out[#out + 1] = '\f'; i = i + 2
+                elseif n == 'n' then out[#out + 1] = '\n'; i = i + 2
+                elseif n == 'r' then out[#out + 1] = '\r'; i = i + 2
+                elseif n == 't' then out[#out + 1] = '\t'; i = i + 2
+                elseif n == 'u' then
+                  local hex = s:sub(i + 2, i + 5)
+                  local cp = tonumber(hex, 16)
+                  if not cp then error("bad unicode escape") end
+                  out[#out + 1] = utf8_char(cp)
+                  i = i + 6
+                else
+                  error("bad escape")
+                end
+              else
+                out[#out + 1] = c
+                i = i + 1
+              end
+            end
+            error("unterminated string")
+          end
+
+          local function parse_arr(s, i)
+            local res = {}
+            i = skip_ws(s, i + 1)
+            if s:sub(i, i) == ']' then return res, i + 1 end
+            local idx = 1
+            while true do
+              local v
+              v, i = parse_val(s, i)
+              res[idx] = v
+              idx = idx + 1
+              i = skip_ws(s, i)
+              local c = s:sub(i, i)
+              if c == ']' then return res, i + 1 end
+              if c ~= ',' then error("expected ',' or ']'") end
+              i = skip_ws(s, i + 1)
+            end
+          end
+
+          local function parse_obj(s, i)
+            local res = {}
+            i = skip_ws(s, i + 1)
+            if s:sub(i, i) == '}' then return res, i + 1 end
+            while true do
+              if s:sub(i, i) ~= '"' then error("expected string key") end
+              local k
+              k, i = parse_str(s, i)
+              i = skip_ws(s, i)
+              if s:sub(i, i) ~= ':' then error("expected ':'") end
+              i = skip_ws(s, i + 1)
+              local v
+              v, i = parse_val(s, i)
+              res[k] = v
+              i = skip_ws(s, i)
+              local c = s:sub(i, i)
+              if c == '}' then return res, i + 1 end
+              if c ~= ',' then error("expected ',' or '}'") end
+              i = skip_ws(s, i + 1)
+            end
+          end
+
+          parse_val = function(s, i)
+            i = skip_ws(s, i)
+            local c = s:sub(i, i)
+            if c == '"' then return parse_str(s, i)
+            elseif c == '{' then return parse_obj(s, i)
+            elseif c == '[' then return parse_arr(s, i)
+            elseif s:sub(i, i + 3) == 'true' then return true, i + 4
+            elseif s:sub(i, i + 4) == 'false' then return false, i + 5
+            elseif s:sub(i, i + 3) == 'null' then return nil, i + 4
+            else
+              local num = s:match("^-?%d+%.%d+[eE][+-]?%d+", i)
+                or s:match("^-?%d+[eE][+-]?%d+", i)
+                or s:match("^-?%d+%.%d+", i)
+                or s:match("^-?%d+", i)
+              if not num then error("unexpected token at " .. tostring(i)) end
+              return tonumber(num), i + #num
+            end
+          end
+
+          function M.parse(s)
+            if type(s) ~= "string" then return nil, "not a string" end
+            local ok, v, pos = pcall(parse_val, s, 1)
+            if not ok then return nil, v end
+            pos = skip_ws(s, pos)
+            if pos <= #s then return nil, "trailing characters" end
+            return v
+          end
+
+          local function esc_str(s)
+            return '"' .. s:gsub('[%z\1-\31\\"]', function(ch)
+              if ch == '\\' then return '\\\\'
+              elseif ch == '"' then return '\\"'
+              elseif ch == '\b' then return '\\b'
+              elseif ch == '\f' then return '\\f'
+              elseif ch == '\n' then return '\\n'
+              elseif ch == '\r' then return '\\r'
+              elseif ch == '\t' then return '\\t'
+              else return string.format('\\u%04x', string.byte(ch)) end
+            end) .. '"'
+          end
+
+          function M.stringify(v)
+            local t = type(v)
+            if v == nil then return "null"
+            elseif t == "boolean" then return v and "true" or "false"
+            elseif t == "number" then
+              if v ~= v or v == math.huge or v == -math.huge then return "null" end
+              return tostring(v)
+            elseif t == "string" then return esc_str(v)
+            elseif t == "table" then
+              local n, is_arr = 0, true
+              for k in pairs(v) do
+                n = n + 1
+                if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then is_arr = false end
+              end
+              if is_arr and n > 0 then
+                for i = 1, n do
+                  if v[i] == nil then is_arr = false; break end
+                end
+              else
+                is_arr = false
+              end
+              local parts = {}
+              if is_arr then
+                for i = 1, n do parts[i] = M.stringify(v[i]) end
+                return "[" .. table.concat(parts, ",") .. "]"
+              else
+                for k, val in pairs(v) do
+                  parts[#parts + 1] = esc_str(tostring(k)) .. ":" .. M.stringify(val)
+                end
+                return "{" .. table.concat(parts, ",") .. "}"
+              end
+            end
+            return "null"
+          end
+
+          return M
+          EOF
+
+          cat > "$SHIM/luci/sys.lua" <<'EOF'
+          local M = {}
+          function M.exec(cmd)
+            local p = io.popen(cmd)
+            if not p then return "" end
+            local out = p:read("*a") or ""
+            p:close()
+            return out
+          end
+          function M.call(cmd)
+            return os.execute(cmd)
+          end
+          return M
+          EOF
+
+          cat > "$SHIM/nixio.lua" <<'EOF'
+          local M = {}
+          local locks = {}
+          function M.getpid()
+            local f = io.open("/proc/self/stat", "r")
+            if f then
+              local s = f:read("*l")
+              f:close()
+              local pid = s and s:match("^(%d+)")
+              if pid then return tonumber(pid) end
+            end
+            return 10000
+          end
+          function M.open(path)
+            local f = io.open(path, "a+")
+            if not f then return nil end
+            return {
+              _path = path,
+              _fh = f,
+              lock = function(self, mode)
+                if mode == "ulock" then
+                  locks[self._path] = nil
+                  return true
+                end
+                if locks[self._path] then return false end
+                locks[self._path] = true
+                return true
+              end,
+              close = function(self)
+                locks[self._path] = nil
+                if self._fh then self._fh:close(); self._fh = nil end
+                return true
+              end,
+            }
+          end
+          function M.nanosleep()
+            return 0
+          end
+          return M
+          EOF
+
+          cat > "$SHIM/nixio/fs.lua" <<'EOF'
+          local M = {}
+          local function shq(s)
+            return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+          end
+          function M.mkdirr(dir)
+            return os.execute("mkdir -p " .. shq(dir) .. " >/dev/null 2>&1") == 0
+          end
+          function M.access(path)
+            local f = io.open(path, "r")
+            if f then f:close(); return true end
+            return nil
+          end
+          function M.unlink(path)
+            return os.remove(path)
+          end
+          function M.stat(path, field)
+            local f = io.open(path, "rb")
+            if not f then return nil end
+            local sz = f:seek("end")
+            f:close()
+            if field == "size" then return sz end
+            return { size = sz }
+          end
+          return M
+          EOF
+
+          luac5.1 -p "$SHIM/luci/jsonc.lua" "$SHIM/luci/sys.lua" "$SHIM/nixio.lua" "$SHIM/nixio/fs.lua"
+          LUA_PATH="$SHIM/?.lua;$SHIM/?/init.lua;;" lua5.1 test/run_tests.lua
+
+  bundle:
+    name: Build shell installer
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: v
+        run: echo "pkg=$(sed -n 's/^PKG_VERSION:=//p' Makefile)" >> "$GITHUB_OUTPUT"
+
+      - name: Build install bundle
+        run: |
+          set -eo pipefail
+          PKG="${{ steps.v.outputs.pkg }}"
+          STAGE="zora-${PKG}"
+          rm -rf "$STAGE" && mkdir -p "$STAGE"
+          cp -r root luci-theme-zora "$STAGE"/
+          cp install.sh uninstall.sh LICENSE "$STAGE"/
+          [ -f README.md ] && cp README.md "$STAGE"/ || true
+          chmod 755 "$STAGE/install.sh" "$STAGE/uninstall.sh" \
+                    "$STAGE/root/usr/libexec/rpcd/zora.core" \
+                    "$STAGE/root/usr/libexec/zora-realip" \
+                    "$STAGE/root/usr/sbin/zora-watch" \
+                    "$STAGE/root/usr/sbin/zora-dnslearn" \
+                    "$STAGE/root/usr/sbin/zora-autodirect" \
+                    "$STAGE/root/www/cgi-bin/zora-upload" \
+                    "$STAGE/root/etc/init.d/zora-watch"
+          chmod 755 "$STAGE/root/usr/lib/lua/zora"
+          chmod 644 "$STAGE/root/usr/lib/lua/zora"/*.lua \
+                    "$STAGE/root/usr/share/rpcd/acl.d/zora-core.json" \
+                    "$STAGE/root/etc/zora"/*
+          find "$STAGE/luci-theme-zora" -type d -exec chmod 755 {} +
+          find "$STAGE/luci-theme-zora" -type f -exec chmod 644 {} +
+          tar -czf "${STAGE}.tar.gz" "$STAGE"
+          sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
+          ls -lh "${STAGE}".tar.gz*
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: shell-installer
+          path: |
+            zora-*.tar.gz
+            zora-*.tar.gz.sha256
+          if-no-files-found: error
+
   build:
-    name: Build ${{ matrix.arch }}
+    name: Build APK (${{ matrix.arch }})
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -46,38 +405,26 @@ jobs:
           echo "pkg=$(sed -n 's/^PKG_VERSION:=//p' Makefile)" >> "$GITHUB_OUTPUT"
           echo "rel=$(sed -n 's/^PKG_RELEASE:=//p' Makefile)" >> "$GITHUB_OUTPUT"
 
-      - name: Verify LF line endings
-        run: |
-          # A CRLF shell script breaks its shebang and procd fails with 127.
-          bad=$(git ls-files -z | xargs -0 grep -lU $'\r' 2>/dev/null || true)
-          if [ -n "$bad" ]; then
-            echo "CRLF line endings found in:"; echo "$bad"; exit 1
-          fi
-          echo "all files use LF"
-
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          # gcc-multilib is unavailable on noble runners; the SDK only needs a
-          # working host compiler for the tools build.
           sudo apt-get install -y -qq build-essential clang flex bison g++ gawk \
             gettext git libncurses-dev libssl-dev python3 rsync unzip \
             zlib1g-dev file wget libelf-dev zstd
 
       - name: Download SDK
         run: |
+          set -eo pipefail
           REL="${{ steps.ver.outputs.release }}"
           BASE="https://downloads.openwrt.org/releases/${REL}/targets"
           case "${{ matrix.arch }}" in
             x86_64) TARGET="x86/64"; SDKA="x86-64" ;;
             aarch64_cortex-a53) TARGET="armsr/armv8"; SDKA="armsr-armv8" ;;
           esac
-          # exact name, no HTML scraping: the listing wraps names in quotes
           NAME="openwrt-sdk-${REL}-${SDKA}_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
           URL="${BASE}/${TARGET}/${NAME}"
           echo "SDK: $URL"
           if ! curl -fsSL "$URL" -o sdk.tar.zst; then
-            # fall back to whatever gcc version this release shipped
             NAME=$(curl -fsSL "${BASE}/${TARGET}/" \
               | grep -oE "openwrt-sdk-${REL}-${SDKA}_gcc-[0-9.]+_musl\.Linux-x86_64\.tar\.zst" | head -1)
             echo "fallback SDK: $NAME"
@@ -91,22 +438,27 @@ jobs:
 
       - name: Install LuCI feed
         run: |
+          set -eo pipefail
           cd sdk
-          # the SDK ships without feeds; luci.mk comes from the luci feed
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
       - name: Prepare package feed
         run: |
-          mkdir -p sdk/package/languard
-          cp -r Makefile root htdocs po postinst prerm postrm sdk/package/languard/
-          [ -f LICENSE ] && cp LICENSE sdk/package/languard/ || true
+          set -eo pipefail
+          mkdir -p sdk/package/zora-core sdk/package/luci-theme-zora
+          cp -r Makefile root postinst prerm postrm sdk/package/zora-core/
+          cp -r luci-theme-zora/Makefile luci-theme-zora/root luci-theme-zora/htdocs luci-theme-zora/ucode sdk/package/luci-theme-zora/
+          if [ -f LICENSE ]; then
+            cp LICENSE sdk/package/zora-core/
+            cp LICENSE sdk/package/luci-theme-zora/
+          fi
 
       - name: Configure (apk output)
         run: |
+          set -eo pipefail
           cd sdk
-          # apk packaging is selected by CONFIG_USE_APK in 24.10+
-          printf 'CONFIG_USE_APK=y\n' >> .config
+          printf 'CONFIG_USE_APK=y\nCONFIG_PACKAGE_zora-core=m\nCONFIG_PACKAGE_luci-theme-zora=m\n' >> .config
           make defconfig
           grep -E '^CONFIG_USE_APK=y' .config || {
             echo "ERROR: this SDK cannot emit .apk (CONFIG_USE_APK unavailable)." >&2
@@ -114,38 +466,42 @@ jobs:
             exit 1
           }
 
-      - name: Build package
+      - name: Build packages
         run: |
+          set -eo pipefail
           cd sdk
-          make package/languard/compile V=s -j$(nproc) 2>&1 | tail -60
+          make package/zora-core/compile V=s -j$(nproc)
+          make package/luci-theme-zora/compile V=s -j$(nproc)
 
       - name: Collect artifacts
         run: |
+          set -eo pipefail
           mkdir -p out
-          # only our package, and only the .apk form. The filename carries no
-          # arch (PKGARCH=all), so tag it or the two matrix jobs collide.
-          # the app itself plus its translation package
-          for f in $(find sdk/bin -type f \( -name 'luci-app-languard*.apk' -o -name 'luci-i18n-languard*.apk' \)); do
-            base=$(basename "$f" .apk)
-            cp "$f" "out/${base}_${{ matrix.arch }}.apk"
+          for pkg in zora-core luci-theme-zora; do
+            found=0
+            for f in $(find sdk/bin -type f -name "${pkg}*.apk"); do
+              base=$(basename "$f" .apk)
+              cp "$f" "out/${base}_${{ matrix.arch }}.apk"
+              found=1
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "ERROR: no .apk produced for ${pkg}" >&2
+              find sdk/bin -type f -name "${pkg}*" -exec ls -lh {} \;
+              exit 1
+            fi
           done
-          if [ -z "$(ls -A out 2>/dev/null)" ]; then
-            echo "ERROR: no .apk produced -- USE_APK may not be active in this SDK" >&2
-            find sdk/bin -type f -name 'luci-app-languard*' -exec ls -lh {} \;
-            exit 1
-          fi
           ls -lh out/
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: luci-app-languard-${{ matrix.arch }}
+          name: zora-${{ matrix.arch }}
           path: out/*
           if-no-files-found: error
 
   release:
     name: Publish release
-    needs: build
+    needs: [build, bundle]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -166,22 +522,23 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            ## luci-app-languard ${{ github.ref_name }}
+            ## Zora ${{ github.ref_name }}
 
-            Client access control for OpenWrt: device and external-IP blocking,
-            realtime login-attack protection, offline IP region lookup.
+            Router access control, 4-way traffic accounting, AppID/QoSmate DSCP tagging,
+            and WireGuard management for OpenWrt (`zora-core` + `luci-theme-zora`).
 
-            ### Install
+            ### Install (OpenWrt 25.12+ `.apk`)
 
-            Download the `.apk` matching your architecture and run:
+            Download the `.apk` files matching your architecture and run:
 
             ```sh
-            apk add --allow-untrusted luci-app-languard_*.apk
+            apk add --allow-untrusted zora-core-*.apk luci-theme-zora-*.apk
             ```
 
-            Or use the shell installer (works on any OpenWrt):
+            ### Install (Shell installer — any OpenWrt)
 
             ```sh
-            tar -xzf luci-app-languard-*.tar.gz
-            cd luci-app-languard && sh install.sh
+            sha256sum -c zora-*.tar.gz.sha256
+            tar -xzf zora-*.tar.gz
+            cd zora-* && sh install.sh
             ```
