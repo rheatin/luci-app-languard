@@ -192,6 +192,14 @@ local p_lang_fr = appsm.prefsset('{"lang":"fr"}')
 check("prefsset rejects lang=fr", p_lang_fr and p_lang_fr.success == false)
 local p_lang_num = appsm.prefsset('{"lang":1}')
 check("prefsset rejects non-string lang", p_lang_num and p_lang_num.success == false)
+local p_wp_bing = appsm.prefsset('{"wallpaper":"bing"}')
+check("prefsset accepts wallpaper=bing", p_wp_bing and p_wp_bing.success == true and p_wp_bing.prefs and p_wp_bing.prefs.wallpaper == "bing")
+local p_wp_solid = appsm.prefsset('{"wallpaper":"solid"}')
+check("prefsset accepts wallpaper=solid", p_wp_solid and p_wp_solid.success == true and p_wp_solid.prefs and p_wp_solid.prefs.wallpaper == "solid")
+local p_wp_other = appsm.prefsset('{"wallpaper":"other"}')
+check("prefsset rejects wallpaper=other", p_wp_other and p_wp_other.success == false)
+local p_wp_num = appsm.prefsset('{"wallpaper":123}')
+check("prefsset rejects non-string wallpaper", p_wp_num and p_wp_num.success == false)
 local p_arr = appsm.prefsset('[1,2,3]')
 check("prefsset rejects JSON array", p_arr and p_arr.success == false)
 local p_bad_poll = appsm.prefsset('{"poll_sec":99}')
@@ -457,6 +465,8 @@ local mock_devs = {
 }
 local mock_neigh_str = ""
 local mock_now = t0
+local mock_l2_alive = {}
+local mock_l2_probed = {}
 
 presm.setup({
 	STATE_DIR = tmpdir,
@@ -468,6 +478,14 @@ presm.setup({
 	KNOWN_FILE = pres_known,
 	collect_devices_lite = function() return mock_devs end,
 	read_neigh = function() return mock_neigh_str end,
+	probe_l2_batch = function(ips)
+		local out = {}
+		for _, ip in ipairs(ips or {}) do
+			mock_l2_probed[ip] = (mock_l2_probed[ip] or 0) + 1
+			if mock_l2_alive[ip] then out[ip] = true end
+		end
+		return out
+	end,
 	load_json_map = deps.load_json_map,
 	save_json_map = deps.save_json_map,
 	read_all = deps.read_all,
@@ -533,7 +551,7 @@ check("presence 90s hysteresis holds .20 online at +60s",
 	dev_map1["aa:bb:cc:dd:ee:02"] and dev_map1["aa:bb:cc:dd:ee:02"].online == true
 	and live_ev_cnt1 == 0)
 
--- Advance to +95s (>= 90s hysteresis): .20 goes offline (ts=last_seen=t0) & .30 comes online -> 2 live events
+-- Advance to +95s (>= 90s hysteresis): 1st L2 probe failure holds .20 online (miss_count=1); .30 comes online
 mock_now = t0 + 95
 mock_neigh_str = "192.168.1.10 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n"
 	.. "192.168.1.20 lladdr aa:bb:cc:dd:ee:02 STALE\n"
@@ -544,6 +562,16 @@ presm.sample(t0 + 98)
 local guarded_doc = jsonm.load(pres_tmp, function() return {} end)
 check("presence 10s min interval guard skips rapid sample at +98s",
 	guarded_doc and guarded_doc.last_sample == mock_now)
+local pv1b = presm.view(mock_now)
+local dev_map1b = {}
+for _, dv in ipairs(pv1b.devices or {}) do dev_map1b[dv.mac] = dv end
+check("presence holds .20 online after 1st L2 probe miss",
+	dev_map1b["aa:bb:cc:dd:ee:02"] and dev_map1b["aa:bb:cc:dd:ee:02"].online == true
+	and (mock_l2_probed["192.168.1.20"] or 0) == 1)
+
+-- Advance to +110s: 2nd consecutive L2 probe failure cleanly marks .20 offline (ts=last_seen=t0)
+mock_now = t0 + 110
+presm.sample(mock_now)
 local pv2 = presm.view(mock_now)
 local dev_map2 = {}
 for _, dv in ipairs(pv2.devices or {}) do dev_map2[dv.mac] = dv end
@@ -552,10 +580,10 @@ for _, ev in ipairs(pv2.events or {}) do
 	if ev.inferred ~= true and ev.mac == "aa:bb:cc:dd:ee:03" and ev.kind == "online" then ev_on30 = ev end
 	if ev.inferred ~= true and ev.mac == "aa:bb:cc:dd:ee:02" and ev.kind == "offline" then ev_off20 = ev end
 end
-check("presence marks .20 offline after >=90s (ts=last_seen) & emits online/offline events",
+check("presence marks .20 offline after 2 L2 probe misses (ts=last_seen) & emits online/offline events",
 	dev_map2["aa:bb:cc:dd:ee:02"] and dev_map2["aa:bb:cc:dd:ee:02"].online == false
 	and dev_map2["aa:bb:cc:dd:ee:03"] and dev_map2["aa:bb:cc:dd:ee:03"].online == true
-	and ev_on30 ~= nil and ev_on30.ts == mock_now and ev_on30.vendor == "Apple"
+	and ev_on30 ~= nil and ev_on30.ts == (t0 + 95) and ev_on30.vendor == "Apple"
 	and ev_off20 ~= nil and ev_off20.ts == t0 and ev_off20.vendor == "Amazon")
 
 -- Advance to +900s: .20 reconnects -> online event carries duration_s = 900 (offline_since=t0)
@@ -579,6 +607,74 @@ check("presence classifies always_online & reports steady_online / flapped_devic
 	dev_map3["aa:bb:cc:dd:ee:01"] and dev_map3["aa:bb:cc:dd:ee:01"].always_online == true
 	and dev_map3["aa:bb:cc:dd:ee:02"] and dev_map3["aa:bb:cc:dd:ee:02"].always_online == false
 	and pv3.summary and pv3.summary.steady_online == 1 and pv3.summary.flapped_devices == 2)
+
+-- 7b. Quiet STALE wired server answering L2 probe stays online with 0 false offline flaps;
+--     genuinely disconnected device failing L2 probe twice transitions offline cleanly.
+local pres_tmp2 = tmpdir .. "/zora-presence-l2.json"
+local pres_file2 = tmpdir .. "/presence-l2.json"
+local wired_devs = {
+	{ mac = "aa:bb:cc:dd:ee:10", ip = "192.168.1.10", host = "PVE", vendor = "Proxmox", blocked = false },
+	{ mac = "aa:bb:cc:dd:ee:20", ip = "192.168.1.20", host = "QNAP", vendor = "QNAP", blocked = false },
+}
+local wired_now = t0 + 3600
+local wired_l2_alive = { ["192.168.1.10"] = true }
+local wired_l2_probed = {}
+local wired_neigh = "192.168.1.10 lladdr aa:bb:cc:dd:ee:10 REACHABLE\n"
+	.. "192.168.1.20 lladdr aa:bb:cc:dd:ee:20 REACHABLE\n"
+presm.setup({
+	STATE_DIR = tmpdir,
+	PRESENCE_TMP = pres_tmp2,
+	PRESENCE_FILE = pres_file2,
+	LIVE_FILE = tmpdir .. "/no-live.json",
+	HIST_TMP = tmpdir .. "/no-hist.json",
+	HIST_FILE = tmpdir .. "/no-hist.json",
+	KNOWN_FILE = pres_known,
+	collect_devices_lite = function() return wired_devs end,
+	read_neigh = function() return wired_neigh end,
+	probe_l2_batch = function(ips)
+		local out = {}
+		for _, ip in ipairs(ips or {}) do
+			wired_l2_probed[ip] = (wired_l2_probed[ip] or 0) + 1
+			if wired_l2_alive[ip] then out[ip] = true end
+		end
+		return out
+	end,
+	load_json_map = deps.load_json_map,
+	save_json_map = deps.save_json_map,
+	read_all = deps.read_all,
+	trim = deps.trim,
+	ok = deps.ok,
+	err = deps.err,
+	now_fn = function() return wired_now end,
+})
+presm.sample(wired_now)
+-- Both hosts age to STALE and stay quiet past 90s grace; PVE replies to L2 ARP, QNAP does not
+wired_neigh = "192.168.1.10 lladdr aa:bb:cc:dd:ee:10 STALE\n"
+	.. "192.168.1.20 lladdr aa:bb:cc:dd:ee:20 STALE\n"
+wired_now = wired_now + 100
+presm.sample(wired_now)
+wired_now = wired_now + 15
+presm.sample(wired_now)
+wired_now = wired_now + 100
+presm.sample(wired_now)
+local pv_l2 = presm.view(wired_now)
+local l2_map = {}
+for _, dv in ipairs(pv_l2.devices or {}) do l2_map[dv.mac] = dv end
+local pve_ev, qnap_off = 0, 0
+for _, ev in ipairs(pv_l2.events or {}) do
+	if ev.mac == "aa:bb:cc:dd:ee:10" then pve_ev = pve_ev + 1 end
+	if ev.mac == "aa:bb:cc:dd:ee:20" and ev.kind == "offline" then qnap_off = qnap_off + 1 end
+end
+check("presence keeps quiet STALE wired PVE online via L2 probe with 0 false offline events",
+	l2_map["aa:bb:cc:dd:ee:10"] and l2_map["aa:bb:cc:dd:ee:10"].online == true
+	and l2_map["aa:bb:cc:dd:ee:10"].last_seen == wired_now
+	and l2_map["aa:bb:cc:dd:ee:10"].slots[96] >= 1
+	and (wired_l2_probed["192.168.1.10"] or 0) >= 2
+	and pve_ev == 0)
+check("presence marks disconnected QNAP offline cleanly after 2 consecutive L2 probe misses",
+	l2_map["aa:bb:cc:dd:ee:20"] and l2_map["aa:bb:cc:dd:ee:20"].online == false
+	and (wired_l2_probed["192.168.1.20"] or 0) == 2
+	and qnap_off == 1)
 
 -- ---------- 8. zora.version & zora.system (semver + current_version + hot update guards) ----------
 check("zora.version returns 3.1.0", verm == "3.1.0")
@@ -660,6 +756,69 @@ check("updatecheck 403 redirect to /releases reports no_release",
 	ok_u3 and u3 and u3.status == "no_release" and u3.has_update == false)
 check("updatecheck 403 with unreachable redirect reports offline HTTP 403",
 	ok_u4 and u4 and u4.status == "offline" and u4.error == "HTTP 403")
+
+-- 8c. Bing daily wallpaper get & refresh (JPEG magic, size > 20KB, 6h cache, safe error handling)
+local bing_img_f = tmpdir .. "/bing-daily.jpg"
+local bing_meta_f = tmpdir .. "/bing.json"
+local bing_cache_f = tmpdir .. "/zora-bing.json"
+local today_ymd = os.date("%Y%m%d")
+local mock_bing_api = jsonc.stringify({
+	images = {
+		{
+			startdate = today_ymd,
+			url = "/th?id=OHR.Test_ZH-CN1234_1920x1080.jpg",
+			title = "Alpine Dawn",
+			copyright = "Alpine Dawn (© Test)",
+		},
+	},
+})
+local mock_bing_bytes = "\255\216\255\224" .. string.rep("A", 24000)
+local bing_exec_cnt = 0
+sysm.setup({
+	bing_img = bing_img_f,
+	bing_meta = bing_meta_f,
+	bing_cache = bing_cache_f,
+	deps = {
+		read_all = function(p)
+			if p:find("zora-bing-api.", 1, true) then return mock_bing_api end
+			return deps.read_all(p)
+		end,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+	},
+})
+local wp0 = sysm.wallpaper_get()
+check("wallpaper_get reports ready=false when image missing",
+	wp0 and wp0.success == true and wp0.ready == false and wp0.url == "")
+
+os.execute = function(cmd)
+	if type(cmd) == "string" and cmd:find("curl ", 1, true) and cmd:find("bing-daily.jpg.tmp.", 1, true) then
+		bing_exec_cnt = bing_exec_cnt + 1
+		local outp = cmd:match("%-o%s+'([^']+)'")
+		if outp and mock_bing_bytes then
+			local fh = io.open(outp, "wb")
+			if fh then fh:write(mock_bing_bytes); fh:close() end
+		end
+	end
+	return 0
+end
+local ok_wp1, wp1 = pcall(sysm.wallpaper_refresh, false)
+local ok_wp2, wp2 = pcall(sysm.wallpaper_refresh, false)
+local bing_cnt_cached = bing_exec_cnt
+local wp_get1 = sysm.wallpaper_get()
+-- Corrupt image on forced refresh must fail WITHOUT deleting existing good image
+mock_bing_bytes = "NOTAJPEG"
+local ok_wp3, wp3 = pcall(sysm.wallpaper_refresh, true)
+local wp_get2 = sysm.wallpaper_get()
+os.execute = orig_exec
+check("wallpaper_refresh installs valid JPEG, writes meta, and caches for 6h",
+	ok_wp1 and wp1 and wp1.success == true and wp1.ready == true and wp1.cached == false
+	and wp1.title == "Alpine Dawn" and wp1.startdate == today_ymd
+	and ok_wp2 and wp2 and wp2.success == true and wp2.cached == true and bing_cnt_cached == 1
+	and wp_get1 and wp_get1.ready == true and wp_get1.url == ("/luci-static/zora/bing-daily.jpg?d=" .. today_ymd))
+check("wallpaper_refresh rejects invalid JPEG and preserves existing good wallpaper",
+	ok_wp3 and wp3 and wp3.success == false
+	and wp_get2 and wp_get2.ready == true and wp_get2.title == "Alpine Dawn")
 sysm.setup({})
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

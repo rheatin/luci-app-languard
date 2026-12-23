@@ -48,7 +48,8 @@
 					"siglist",
 					"devicetimeline",
 					"updatecheck",
-					"updatestatus"
+					"updatestatus",
+					"wallpaperget"
 				],
 				"system": [
 					"board",
@@ -125,7 +126,8 @@
 					"domaintogglelog",
 					"sigadd",
 					"sigdel",
-					"updateapply"
+					"updateapply",
+					"wallpaperrefresh"
 				]
 			},
 			"uci": [

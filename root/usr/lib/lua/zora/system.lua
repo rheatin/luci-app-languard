@@ -23,6 +23,12 @@ local UPDATE_BIN = "/usr/sbin/zora-update"
 local UPDATE_TTL = 900
 local GITHUB_RELEASE_API = "https://api.github.com/repos/rheatin/zora/releases/latest"
 local GITHUB_RELEASE_WEB = "https://github.com/rheatin/zora/releases/latest"
+local BING_IMG = "/www/luci-static/zora/bing-daily.jpg"
+local BING_META = "/etc/zora/bing.json"
+local BING_CACHE = "/tmp/zora-bing.json"
+local BING_API_URL = "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt=zh-CN"
+local BING_TTL = 6 * 3600
+local BING_MIN_BYTES = 20000
 
 local VALID_DSCP = {
 	cs5 = true, ef = true, cs4 = true, af41 = true,
@@ -336,6 +342,111 @@ local function utf8_trunc(s, maxb)
 	return s:sub(1, n)
 end
 
+local HTML_ENTITIES = {
+	["&amp;"] = "&",
+	["&lt;"] = "<",
+	["&gt;"] = ">",
+	["&quot;"] = '"',
+	["&#39;"] = "'",
+	["&#x27;"] = "'",
+	["&apos;"] = "'",
+	["&nbsp;"] = " ",
+}
+
+local function extract_markdown_body(html)
+	if type(html) ~= "string" or html == "" then return "" end
+	local _, body_start = html:find('<div[^>]*class="[^"]*markdown%-body[^"]*"[^>]*>')
+	if not body_start then return "" end
+
+	-- Walk balanced <div> pairs so nested blocks (e.g. GitHub's markdown-heading) do not truncate early
+	local depth = 1
+	local pos = body_start + 1
+	local body_end = nil
+	while pos <= #html do
+		local s, e, slash = html:find("<(/?)[dD][iI][vV][%s>/]", pos)
+		if not s then break end
+		if slash == "/" then
+			depth = depth - 1
+			if depth == 0 then
+				body_end = s - 1
+				break
+			end
+		else
+			local close_gt = html:find(">", e, true)
+			if not close_gt then break end
+			if html:sub(close_gt - 1, close_gt - 1) ~= "/" then
+				depth = depth + 1
+			end
+			e = close_gt
+		end
+		pos = e + 1
+	end
+
+	local block
+	if body_end then
+		block = html:sub(body_start + 1, body_end)
+	else
+		block = html:match('<div[^>]*class="[^"]*markdown%-body[^"]*"[^>]*>(.-)</div>')
+	end
+	if not block or block == "" then return "" end
+
+	block = block:gsub("\r\n", "\n"):gsub("\r", "\n")
+	block = block:gsub("<!%-%-.-%-%->", "")
+	block = block:gsub("<[bB][rR]%s*/?>", "\n")
+	block = block:gsub("</[pP]%s*>", "\n")
+	block = block:gsub("</[lL][iI]%s*>", "\n")
+	block = block:gsub("</[hH][1-6]%s*>", "\n")
+	block = block:gsub("</[dD][iI][vV]%s*>", "\n")
+	block = block:gsub("<[lL][iI]>[ \t\n]*", "\n- ")
+	block = block:gsub("<[lL][iI]%s[^>]*>[ \t\n]*", "\n- ")
+	block = block:gsub("<[^>]+>", "")
+	block = block:gsub("&[#%w]+;", function(e)
+		return HTML_ENTITIES[e] or HTML_ENTITIES[e:lower()] or e
+	end)
+
+	local lines = {}
+	local prev_blank = false
+	for line in (block .. "\n"):gmatch("([^\n]*)\n") do
+		local l = line:gsub("^[ \t]+", ""):gsub("[ \t]+$", "")
+		if l == "" then
+			if #lines > 0 and not prev_blank then
+				lines[#lines + 1] = ""
+				prev_blank = true
+			end
+		else
+			if prev_blank and l:sub(1, 2) == "- " and #lines >= 2 and lines[#lines - 1]:sub(1, 2) == "- " then
+				lines[#lines] = nil
+			end
+			lines[#lines + 1] = l
+			prev_blank = false
+		end
+	end
+	while #lines > 0 and lines[#lines] == "" do
+		lines[#lines] = nil
+	end
+
+	return utf8_trunc(table.concat(lines, "\n"), 1500)
+end
+
+local function fetch_release_notes(html_url, pid)
+	if type(html_url) ~= "string" or html_url == "" or not html_url:match("^https?://") or html_url:find("[%s%c]") then
+		return ""
+	end
+	local ntmp = "/tmp/zora-upd-notes." .. pid .. ".html"
+	os.remove(ntmp)
+	local ncmd = string.format(
+		"curl -fsSL --connect-timeout 5 --max-time 10 -H %s -o %s %s >/dev/null 2>&1",
+		jsonm.shq("User-Agent: Mozilla/5.0"),
+		jsonm.shq(ntmp),
+		jsonm.shq(html_url)
+	)
+	local rc = os.execute(ncmd)
+	local html = (rc == 0 or rc == true) and (read_file(ntmp) or "") or ""
+	os.remove(ntmp)
+	if html == "" then return "" end
+	return extract_markdown_body(html)
+end
+
 function M.updatecheck(force)
 	local cur = M.current_version()
 	local now = os.time()
@@ -420,6 +531,7 @@ function M.updatecheck(force)
 			local tarball_url = "https://github.com/rheatin/zora/releases/download/" .. tag .. "/zora-" .. ver .. ".tar.gz"
 			local sha_url = tarball_url .. ".sha256"
 			local has_update = (M.compare_semver(cur, ver) < 0)
+			local body = fetch_release_notes(rurl, pid)
 			local res = {
 				success = true,
 				running = true,
@@ -429,7 +541,7 @@ function M.updatecheck(force)
 				has_update = has_update,
 				published_at = "",
 				html_url = rurl,
-				body = "",
+				body = body,
 				tarball_url = tarball_url,
 				sha_url = sha_url,
 				checked_at = now,
@@ -590,6 +702,165 @@ function M.updateapply(tag)
 	local log_path = cfg.update_log_file or UPDATE_LOG_FILE
 	os.execute(bin .. " " .. jsonm.shq(ver) .. " </dev/null >" .. jsonm.shq(log_path) .. " 2>&1 &")
 	return ok({ started = true, target = ver, current = cur })
+end
+
+-- ---- Bing daily wallpaper ----------------------------------------------
+local function chmod_644(path)
+	-- nixio.fs.chmod interprets numeric/string modes as octal (420 would set 0420!)
+	local okc, r = pcall(fs.chmod, path, "644")
+	if not okc or not r then
+		os.execute("chmod 644 " .. jsonm.shq(path) .. " >/dev/null 2>&1")
+	end
+end
+
+local function bing_file_ready(path)
+	local f = io.open(path, "rb")
+	if not f then return false end
+	local sz = f:seek("end") or 0
+	f:close()
+	return sz > 0
+end
+
+local function bing_paths()
+	return cfg.bing_img or BING_IMG,
+		cfg.bing_meta or BING_META,
+		cfg.bing_cache or BING_CACHE
+end
+
+function M.wallpaper_get()
+	local img_path, meta_path, cache_path = bing_paths()
+	local meta = load_json(cache_path, function() return nil end)
+	if type(meta) ~= "table" then
+		meta = load_json(meta_path, function() return {} end)
+	end
+	if type(meta) ~= "table" then meta = {} end
+	local ready = bing_file_ready(img_path)
+	local sd = (type(meta.startdate) == "string" and meta.startdate ~= "") and meta.startdate or ""
+	return ok({
+		ready = ready,
+		url = ready and ("/luci-static/zora/bing-daily.jpg?d=" .. (sd ~= "" and sd or "1")) or "",
+		title = type(meta.title) == "string" and meta.title or "",
+		copyright = type(meta.copyright) == "string" and meta.copyright or "",
+		startdate = sd,
+		ts = tonumber(meta.ts) or 0,
+	})
+end
+
+function M.wallpaper_refresh(force)
+	local img_path, meta_path, cache_path = bing_paths()
+	local is_force = (force == true or force == 1 or force == "1" or force == "true")
+	local now = os.time()
+	local today = os.date("%Y%m%d", now)
+
+	if not is_force and bing_file_ready(img_path) then
+		local meta = load_json(meta_path, function() return nil end)
+		if type(meta) == "table" and tonumber(meta.ts)
+			and (now - tonumber(meta.ts)) < BING_TTL
+			and meta.startdate == today then
+			return ok({
+				ready = true,
+				cached = true,
+				url = "/luci-static/zora/bing-daily.jpg?d=" .. today,
+				title = type(meta.title) == "string" and meta.title or "",
+				copyright = type(meta.copyright) == "string" and meta.copyright or "",
+				startdate = today,
+				ts = tonumber(meta.ts) or now,
+			})
+		end
+	end
+
+	local pid = tostring(nixio.getpid())
+	local api_tmp = "/tmp/zora-bing-api." .. pid .. ".json"
+	local api_url = cfg.bing_api_url or BING_API_URL
+	os.execute(string.format(
+		"curl -fsSL --connect-timeout 6 --max-time 12 -H %s -o %s %s >/dev/null 2>&1",
+		jsonm.shq("User-Agent: Mozilla/5.0"),
+		jsonm.shq(api_tmp),
+		jsonm.shq(api_url)
+	))
+	local raw = read_file(api_tmp) or ""
+	os.remove(api_tmp)
+	if raw == "" then
+		return err("bing api fetch failed")
+	end
+
+	local okp, doc = pcall(jsonc.parse, raw)
+	local img = (okp and type(doc) == "table" and type(doc.images) == "table") and doc.images[1] or nil
+	if type(img) ~= "table" or type(img.url) ~= "string" or trim(img.url) == "" then
+		return err("invalid bing metadata")
+	end
+
+	local img_url = trim(img.url)
+	if not img_url:match("^https?://") then
+		if img_url:sub(1, 1) == "/" then
+			img_url = "https://www.bing.com" .. img_url
+		else
+			img_url = "https://www.bing.com/" .. img_url
+		end
+	end
+	if img_url:find("[%s%c]") then
+		return err("invalid bing image url")
+	end
+
+	local title = type(img.title) == "string" and trim(img.title) or ""
+	local copyright = type(img.copyright) == "string" and trim(img.copyright) or ""
+	local startdate = (type(img.startdate) == "string" and img.startdate:match("^[0-9]+$")) and img.startdate or today
+
+	local img_dir = img_path:match("^(.+)/[^/]+$")
+	if img_dir and img_dir ~= "" and fs.mkdirr then
+		pcall(fs.mkdirr, img_dir)
+	end
+
+	local img_tmp = img_path .. ".tmp." .. pid
+	os.remove(img_tmp)
+	os.execute(string.format(
+		"curl -fsSL --connect-timeout 8 --max-time 25 -H %s -o %s %s >/dev/null 2>&1",
+		jsonm.shq("User-Agent: Mozilla/5.0"),
+		jsonm.shq(img_tmp),
+		jsonm.shq(img_url)
+	))
+
+	local f = io.open(img_tmp, "rb")
+	if not f then
+		os.remove(img_tmp)
+		return err("bing image download failed")
+	end
+	local magic = f:read(2)
+	local size = f:seek("end") or 0
+	f:close()
+	if size <= BING_MIN_BYTES or magic ~= "\255\216" then
+		os.remove(img_tmp)
+		return err("invalid bing image")
+	end
+
+	chmod_644(img_tmp)
+	if not os.rename(img_tmp, img_path) then
+		os.remove(img_tmp)
+		return err("cannot install bing image")
+	end
+	chmod_644(img_path)
+
+	local meta = {
+		startdate = startdate,
+		title = title,
+		copyright = copyright,
+		url = "/luci-static/zora/bing-daily.jpg?d=" .. startdate,
+		ts = now,
+	}
+	save_json(meta_path, meta)
+	chmod_644(meta_path)
+	save_json(cache_path, meta)
+	chmod_644(cache_path)
+
+	return ok({
+		ready = true,
+		cached = false,
+		url = meta.url,
+		title = meta.title,
+		copyright = meta.copyright,
+		startdate = meta.startdate,
+		ts = meta.ts,
+	})
 end
 
 return M

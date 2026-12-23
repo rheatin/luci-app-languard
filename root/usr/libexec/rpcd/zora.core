@@ -151,6 +151,8 @@ if arg[1] == "list" then
 		updatecheck      = { force = "" },
 		updateapply      = { version = "" },
 		updatestatus     = {},
+		wallpaperget     = {},
+		wallpaperrefresh = { force = "" },
 	})
 	s2 = s2:gsub(':%[%]', ':{}')
 	io.write(s2)
@@ -3056,6 +3058,8 @@ methods.importfile = sysm.importfile
 methods.updatecheck = sysm.updatecheck
 methods.updateapply = sysm.updateapply
 methods.updatestatus = sysm.updatestatus
+methods.wallpaperget = sysm.wallpaper_get
+methods.wallpaperrefresh = sysm.wallpaper_refresh
 
 -- 通知通道
 ntfm = require "zora.notify"
@@ -5696,6 +5700,8 @@ local HANDLERS = {
 	updatecheck        = { f = function() return methods.updatecheck(req.force) end },
 	updateapply        = { f = function() return methods.updateapply(req.version) end },
 	updatestatus       = { f = function() return methods.updatestatus() end },
+	wallpaperget       = { f = function() return methods.wallpaperget() end },
+	wallpaperrefresh   = { f = function() return methods.wallpaperrefresh(req.force) end },
 }
 
 

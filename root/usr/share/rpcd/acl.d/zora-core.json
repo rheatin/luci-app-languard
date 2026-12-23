@@ -55,7 +55,8 @@
 					"proxymap",
 					"devicetimeline",
 					"updatecheck",
-					"updatestatus"
+					"updatestatus",
+					"wallpaperget"
 				]
 			}
 		},
@@ -139,7 +140,8 @@
 					"probeurl",
 					"proxybudgetset",
 					"autodirectact",
-					"updateapply"
+					"updateapply",
+					"wallpaperrefresh"
 				]
 			}
 		}

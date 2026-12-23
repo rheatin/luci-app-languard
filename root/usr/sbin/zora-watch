@@ -167,10 +167,18 @@ main() {
 	) &
 	QOSPID=$!
 
+	# Startup Bing daily wallpaper warm-up (non-blocking, 10s after boot)
+	(
+		echo 800 > /proc/$$/oom_score_adj 2>/dev/null || true
+		sleep 10
+		run_lowprio ubus -S call zora.core wallpaperrefresh '{}' >/dev/null 2>&1
+	) &
+
 	# 55s periodic maintenance (sleep first so boot sync runs before first tick)
 	(
 		echo 800 > /proc/$$/oom_score_adj 2>/dev/null || true
 		TICKFAIL=0
+		WP_LAST=$(date +%s)
 		sleep 55
 		while :; do
 			if run_lowprio ubus -S call zora.core tick 2>/dev/null | grep -q '"success":true'; then
@@ -178,6 +186,13 @@ main() {
 			else
 				TICKFAIL=$((TICKFAIL + 1))
 				[ "$TICKFAIL" = 3 ] && logger -t "$LOG_TAG" "warning: tick has failed $TICKFAIL times in a row; check selfcheck"
+			fi
+			_wp_now=$(date +%s)
+			if [ "$_wp_now" -lt "$WP_LAST" ]; then
+				WP_LAST=$_wp_now
+			elif [ $((_wp_now - WP_LAST)) -ge 21600 ]; then
+				WP_LAST=$_wp_now
+				run_lowprio ubus -S call zora.core wallpaperrefresh '{}' >/dev/null 2>&1
 			fi
 			sleep 55
 		done
