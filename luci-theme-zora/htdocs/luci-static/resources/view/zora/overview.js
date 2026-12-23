@@ -173,6 +173,7 @@ return view.extend({
 		this.appList = [];
 		this.updateInfo = null;
 		this._updateCheckScheduled = false;
+		this._wallpaperLoaded = false;
 		this.zwidgets = zwidgets.create(this);
 		this.zlivechart = zlivechart.create(this);
 		this.zproxymap = zproxymap.create(this);
@@ -209,6 +210,14 @@ return view.extend({
 			try { hasLocalLang = !!localStorage.getItem(zi18n.STORAGE_KEY); } catch (e) {}
 			if (!hasLocalLang && zi18n.getLang() !== remotePrefs.lang) {
 				zi18n.setLang(remotePrefs.lang);
+			}
+		}
+
+		if (remotePrefs.wallpaper === 'bing' || remotePrefs.wallpaper === 'solid') {
+			var hasLocalWp = false;
+			try { hasLocalWp = !!localStorage.getItem('zora_wallpaper'); } catch (e) {}
+			if (!hasLocalWp) {
+				zrpc.setWallpaperMode(remotePrefs.wallpaper, true);
 			}
 		}
 
@@ -504,6 +513,15 @@ return view.extend({
 					}
 				});
 			}, 1500);
+		}
+
+		if (!this._wallpaperLoaded) {
+			this._wallpaperLoaded = true;
+			zrpc.safeCall(zrpc.callWallpaperGet()).then(function(res) {
+				if (res && res.ready && res.url) {
+					document.documentElement.style.setProperty('--zora-wallpaper-url', "url('" + res.url + "')");
+				}
+			});
 		}
 
 		return root;

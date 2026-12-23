@@ -67,12 +67,14 @@ return baseclass.extend({
 		this._updLastStatus = null;
 		this._updTargetVer = '';
 		this._updChecking = false;
+		this._autoUpdScheduled = false;
 
 		this.bindTopbar();
 		this.mountOverlays();
 		this.mountDock();
 		this.syncShellLocale();
 		this.bindGlobalShortcuts();
+		this.scheduleAutoUpdateCheck();
 
 		var self = this;
 		ui.menu.load().then(function(tree) {
@@ -466,6 +468,9 @@ return baseclass.extend({
 		window.addEventListener('zora:lang-changed', function() {
 			self.syncShellLocale();
 		});
+		window.addEventListener('zora:wallpaper-changed', function() {
+			self.syncStudioUI();
+		});
 
 		if (window.matchMedia) {
 			var mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -784,6 +789,13 @@ return baseclass.extend({
 						'</div>' +
 					'</div>' +
 					'<div>' +
+						'<div id="zora-studio-lbl-wallpaper" style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--ink-secondary);">' + escHtml(T('wallpaper.label')) + '</div>' +
+						'<div class="seg-control">' +
+							'<button type="button" class="seg-btn" data-zora-set-wallpaper="bing">' + escHtml(T('wallpaper.bing')) + '</button>' +
+							'<button type="button" class="seg-btn" data-zora-set-wallpaper="solid">' + escHtml(T('wallpaper.solid')) + '</button>' +
+						'</div>' +
+					'</div>' +
+					'<div>' +
 						'<div id="zora-studio-lbl-poll" style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--ink-secondary);">' + escHtml(T('studio.poll_interval')) + '</div>' +
 						'<div class="seg-control">' +
 							'<button type="button" class="seg-btn" data-zora-set-poll="1">1s</button>' +
@@ -825,6 +837,16 @@ return baseclass.extend({
 		root.querySelectorAll('[data-zora-set-pref]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
 				self.setThemePref(btn.getAttribute('data-zora-set-pref'));
+			});
+		});
+
+		root.querySelectorAll('[data-zora-set-wallpaper]').forEach(function(btn) {
+			btn.addEventListener('click', function() {
+				var m = btn.getAttribute('data-zora-set-wallpaper');
+				self.setWallpaperPref(m);
+				self.showToast(m === 'solid'
+					? Ltxt('已切换至纯净画布', 'Switched to Solid canvas')
+					: Ltxt('已切换至必应每日壁纸', 'Switched to Bing Daily wallpaper'), 'ok');
 			});
 		});
 
@@ -882,6 +904,8 @@ return baseclass.extend({
 			showToast: function(msg, tone) { self.showToast(msg, tone); },
 			getThemePref: function() { return self.getThemePref(); },
 			setThemePref: function(p) { self.setThemePref(p); },
+			getWallpaperPref: function() { return self.getWallpaperPref(); },
+			setWallpaperPref: function(m) { self.setWallpaperPref(m); },
 			setMode: function(m) { self.setThemePref(m); },
 			syncStudioUI: function() { self.syncStudioUI(); },
 			syncThemeButton: function() { self.syncThemeButton(); }
@@ -1187,6 +1211,7 @@ return baseclass.extend({
 		setText('zora-studio-sub', 'Zora v' + (this.zoraVersion || '3.1.0') + ' · Light / Dark / Auto');
 		setText('zora-studio-close', T('common.close'));
 		setText('zora-studio-lbl-theme', T('studio.theme_mode'));
+		setText('zora-studio-lbl-wallpaper', T('wallpaper.label'));
 		setText('zora-studio-lbl-poll', T('studio.poll_interval'));
 		setText('zora-studio-lbl-bento-title', Ltxt('Bento 布局', 'Bento Layout'));
 		setText('zora-studio-lbl-bento-desc', Ltxt('重置所有卡片列宽、行高与显隐状态', 'Reset card widths, heights, and visibility'));
@@ -1206,6 +1231,10 @@ return baseclass.extend({
 		if (prefDark) prefDark.textContent = T('nav.theme_dark');
 		var prefAuto = document.querySelector('[data-zora-set-pref="auto"]');
 		if (prefAuto) prefAuto.textContent = T('nav.theme_auto');
+		var wpBing = document.querySelector('[data-zora-set-wallpaper="bing"]');
+		if (wpBing) wpBing.textContent = T('wallpaper.bing');
+		var wpSolid = document.querySelector('[data-zora-set-wallpaper="solid"]');
+		if (wpSolid) wpSolid.textContent = T('wallpaper.solid');
 
 		if (document.getElementById('zora-update-modal')) {
 			this.renderUpdateModal();
@@ -1233,8 +1262,49 @@ return baseclass.extend({
 		this.setThemePref(mode);
 	},
 
+	getWallpaperPref: function() {
+		var attr = document.documentElement.getAttribute('data-zora-wallpaper');
+		if (attr === 'bing' || attr === 'solid') return attr;
+		try {
+			var ls = localStorage.getItem('zora_wallpaper');
+			if (ls === 'bing' || ls === 'solid') return ls;
+		} catch (e) {}
+		return 'bing';
+	},
+
+	setWallpaperPref: function(mode) {
+		var m = (mode === 'solid') ? 'solid' : 'bing';
+		try { localStorage.setItem('zora_wallpaper', m); } catch (e) {}
+		document.documentElement.setAttribute('data-zora-wallpaper', m);
+		try { callZoraPrefsSet(JSON.stringify({ wallpaper: m })).catch(function() {}); } catch (e) {}
+		this.syncStudioUI();
+		window.dispatchEvent(new CustomEvent('zora:wallpaper-changed', { detail: { wallpaper: m } }));
+	},
+
+	scheduleAutoUpdateCheck: function() {
+		var self = this;
+		if (this._autoUpdScheduled) return;
+		this._autoUpdScheduled = true;
+		setTimeout(function() {
+			if (self.isZoraRoute() || self.updateInfo || self._updChecking || self._updApplying) return;
+			self._updChecking = true;
+			callZoraUpdateCheck('').then(function(res) {
+				self._updChecking = false;
+				if (res && typeof res === 'object' && res.current) {
+					self.syncUpdateBadge(res);
+					if (document.getElementById('zora-update-modal')) {
+						self.renderUpdateModal();
+					}
+				}
+			}).catch(function() {
+				self._updChecking = false;
+			});
+		}, 2000);
+	},
+
 	syncStudioUI: function() {
 		var pref = this.getThemePref();
+		var wp = this.getWallpaperPref();
 		var pollSec = 2;
 		try {
 			var pv = Number(localStorage.getItem('zora_poll_sec') || '2');
@@ -1243,6 +1313,9 @@ return baseclass.extend({
 
 		document.querySelectorAll('[data-zora-set-pref]').forEach(function(btn) {
 			btn.classList.toggle('is-active', btn.getAttribute('data-zora-set-pref') === pref);
+		});
+		document.querySelectorAll('[data-zora-set-wallpaper]').forEach(function(btn) {
+			btn.classList.toggle('is-active', btn.getAttribute('data-zora-set-wallpaper') === wp);
 		});
 		document.querySelectorAll('[data-zora-set-poll]').forEach(function(btn) {
 			btn.classList.toggle('is-active', Number(btn.getAttribute('data-zora-set-poll')) === pollSec);
@@ -1383,26 +1456,56 @@ return baseclass.extend({
 					'</div>' +
 				'</div>';
 		} else {
-			var notesText = '';
+			var bodyStr = (typeof info.body === 'string') ? info.body.trim() : '';
+			var releaseUrl = (typeof info.html_url === 'string' && /^https?:\/\//i.test(info.html_url.trim()))
+				? info.html_url.trim()
+				: (latestVer
+					? ('https://github.com/rheatin/zora/releases/tag/v' + String(latestVer).replace(/^[vV]/, ''))
+					: 'https://github.com/rheatin/zora/releases');
+			var linkIconSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg>';
+			var notesInner = '';
+			var showNotesHead = false;
+
 			if (this._updChecking) {
-				notesText = T('update.checking');
-			} else if (info.body) {
-				notesText = info.body;
+				notesInner = escHtml(T('update.checking'));
+			} else if (bodyStr) {
+				showNotesHead = true;
+				notesInner = escHtml(bodyStr);
 			} else if (info.status === 'offline') {
-				notesText = Ltxt('无法连接 GitHub 发布服务：', 'Unable to reach release service: ') + (info.error || 'offline');
+				notesInner = escHtml(Ltxt('无法连接 GitHub 发布服务：', 'Unable to reach release service: ') + (info.error || 'offline'));
 			} else if (info.status === 'no_release') {
-				notesText = Ltxt('当前仓库暂无已发布的 Release 包。', 'No published releases found.');
+				notesInner = escHtml(Ltxt('当前仓库暂无已发布的 Release 包。', 'No published releases found.'));
 			} else if (hasUpd) {
-				notesText = Ltxt('已检测到新版本，点击下方「立即更新」即可执行校验安装。', 'A new release is available for installation.');
+				showNotesHead = true;
+				notesInner =
+					'<div>' + escHtml(Ltxt('已检测到新版本，点击下方「立即更新」即可执行校验安装。', 'A new release is available for installation.')) + '</div>' +
+					'<div style="white-space:normal;margin-top:8px;">' +
+						'<a class="btn-ghost" href="' + escHtml(releaseUrl) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:5px;">' +
+							escHtml(Ltxt('在 GitHub 查看更新说明', 'View Release Notes on GitHub')) + ' ' + linkIconSvg +
+						'</a>' +
+					'</div>';
 			} else if (info.checked_at) {
-				notesText = T('update.uptodate') + ' (v' + curVer + ')';
+				notesInner =
+					'<div>' + escHtml(T('update.uptodate') + ' (v' + curVer + ')') + '</div>' +
+					'<div style="white-space:normal;margin-top:8px;">' +
+						'<a class="btn-ghost" href="' + escHtml(releaseUrl) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:5px;">' +
+							escHtml(Ltxt('查看 GitHub Release 页面', 'View GitHub Release')) + ' ' + linkIconSvg +
+						'</a>' +
+					'</div>';
 			} else {
-				notesText = T('update.checking');
+				notesInner = escHtml(T('update.checking'));
 			}
 
+			var notesHeadHtml = showNotesHead
+				? ('<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:-6px;">' +
+					'<span style="font-size:11.5px;font-weight:600;color:var(--ink-secondary);">' + escHtml(T('update.release_notes')) + '</span>' +
+					(bodyStr ? ('<a href="' + escHtml(releaseUrl) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--accent);text-decoration:none;">GitHub ' + linkIconSvg + '</a>') : '') +
+				'</div>')
+				: '';
+
 			bodyHtml =
-				(info.body ? '<div style="font-size:11.5px;font-weight:600;color:var(--ink-secondary);margin-bottom:-6px;">' + escHtml(T('update.release_notes')) + '</div>' : '') +
-				'<div class="zora-upd-notes">' + escHtml(notesText) + '</div>' +
+				notesHeadHtml +
+				'<div class="zora-upd-notes">' + notesInner + '</div>' +
 				(hasUpd ? '<div style="font-size:11.5px;color:var(--ink-muted);">' + escHtml(T('update.confirm_hint')) + '</div>' : '');
 		}
 

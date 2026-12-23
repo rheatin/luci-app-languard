@@ -164,6 +164,14 @@ var DICT = {
 		'studio.poll_interval': '轮询间隔',
 		'studio.sync_prefs': '同步偏好',
 
+		// Wallpaper
+		'wallpaper.label': '背景壁纸',
+		'wallpaper.bing': '必应每日',
+		'wallpaper.solid': '纯净画布',
+		'wallpaper.refresh': '刷新壁纸',
+		'wallpaper.updated': '必应壁纸已更新',
+		'wallpaper.failed': '壁纸拉取失败',
+
 		// Update Modal & Progress States
 		'update.check': '检查更新',
 		'update.checking': '正在检查更新...',
@@ -366,6 +374,14 @@ var DICT = {
 		'studio.language': 'Language',
 		'studio.poll_interval': 'Poll Interval',
 		'studio.sync_prefs': 'Sync Preferences',
+
+		// Wallpaper
+		'wallpaper.label': 'Wallpaper',
+		'wallpaper.bing': 'Bing Daily',
+		'wallpaper.solid': 'Solid',
+		'wallpaper.refresh': 'Refresh',
+		'wallpaper.updated': 'Wallpaper updated',
+		'wallpaper.failed': 'Wallpaper refresh failed',
 
 		// Update Modal & Progress States
 		'update.check': 'Check Updates',

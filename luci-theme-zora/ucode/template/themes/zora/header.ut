@@ -14,7 +14,7 @@
 -%}
 
 <!DOCTYPE html>
-<html lang="{{ dispatcher.lang }}" data-zora-pref="auto" data-zora-mode="light" data-darkmode="false" data-zora-lang="zh">
+<html lang="{{ dispatcher.lang }}" data-zora-pref="auto" data-zora-mode="light" data-darkmode="false" data-zora-lang="zh" data-zora-wallpaper="bing">
 	<head>
 		<meta charset="utf-8">
 		<title>{{ entityencode(striptags(`${boardinfo.hostname ?? '?'}${dispatched?.title ? ` | ${_(dispatched.title)}` : ''}`), true) }}</title>
@@ -28,6 +28,10 @@
 					}
 					r.setAttribute('data-zora-lang', lang);
 					r.lang = (lang === 'en' ? 'en' : 'zh-CN');
+
+					var wp = localStorage.getItem('zora_wallpaper');
+					if (wp !== 'bing' && wp !== 'solid') wp = 'bing';
+					r.setAttribute('data-zora-wallpaper', wp);
 
 					var pref = localStorage.getItem('zora_theme_pref') || localStorage.getItem('zora_mode') || 'auto';
 					if (pref !== 'light' && pref !== 'dark' && pref !== 'auto') pref = 'auto';
@@ -51,7 +55,7 @@
 		</script>
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 		<meta name="darkreader-lock">
-		<link rel="stylesheet" href="{{ media }}/cascade.css?v=3.1.0">
+		<link rel="stylesheet" href="{{ media }}/cascade.css?v=3.1.1">
 		<link rel="icon" href="{{ media }}/logo.svg" sizes="any">
 		{% if (node?.css): %}
 		<link rel="stylesheet" href="{{ resource }}/{{ node.css }}">
@@ -60,7 +64,7 @@
 		<style title="text/css">{{ css }}</style>
 		{% endif %}
 		<script src="{{ dispatcher.build_url('admin/translations', dispatcher.lang) }}"></script>
-		<script src="{{ resource }}/cbi.js?v=3.1.0"></script>
+		<script src="{{ resource }}/cbi.js?v=3.1.1"></script>
 	</head>
 
 	<body class="lang_{{ dispatcher.lang }} {{ entityencode(striptags(node?.title ?? ''), true) }}{{ blank_page ? ' zora-blank-page' : '' }}" data-page="{{ entityencode(req_key, true) }}">

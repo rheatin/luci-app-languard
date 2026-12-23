@@ -36,6 +36,73 @@ body.zora-overlay-lock {
 	overflow: hidden;
 }
 
+/* Bing Daily Wallpaper Backdrop (Dashboard blurred + optical scrim; Login crisp + edge vignette) */
+html[data-zora-wallpaper="bing"] body:not(.zora-blank-page)::before {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: -2;
+	pointer-events: none;
+	background-image: var(--zora-wallpaper-url, url('/luci-static/zora/bing-daily.jpg'));
+	background-size: cover;
+	background-position: center;
+	background-repeat: no-repeat;
+	filter: blur(18px) saturate(1.15);
+	transform: scale(1.04);
+}
+html[data-zora-wallpaper="bing"] body:not(.zora-blank-page)::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: linear-gradient(180deg, rgba(238, 242, 248, 0.56) 0%, rgba(238, 242, 248, 0.64) 100%);
+}
+html[data-zora-mode="dark"][data-zora-wallpaper="bing"] body:not(.zora-blank-page)::after,
+html[data-darkmode="true"][data-zora-wallpaper="bing"] body:not(.zora-blank-page)::after {
+	background: linear-gradient(180deg, rgba(10, 13, 20, 0.58) 0%, rgba(10, 13, 20, 0.72) 100%);
+}
+
+html[data-zora-wallpaper="bing"] body.zora-blank-page::before {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: -2;
+	pointer-events: none;
+	background-image: var(--zora-wallpaper-url, url('/luci-static/zora/bing-daily.jpg'));
+	background-size: cover;
+	background-position: center;
+	background-repeat: no-repeat;
+}
+html[data-zora-wallpaper="bing"] body.zora-blank-page::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	pointer-events: none;
+	background: radial-gradient(ellipse at center, rgba(10, 14, 22, 0.08) 0%, rgba(10, 14, 22, 0.42) 100%);
+}
+html[data-zora-mode="dark"][data-zora-wallpaper="bing"] body.zora-blank-page::after,
+html[data-darkmode="true"][data-zora-wallpaper="bing"] body.zora-blank-page::after {
+	background: radial-gradient(ellipse at center, rgba(8, 11, 18, 0.22) 0%, rgba(6, 8, 14, 0.62) 100%);
+}
+
+/* Solid Mode: Subtle Neutral Radial Studio Canvas (no wallpaper pseudo-layer) */
+html[data-zora-wallpaper="solid"] body {
+	background:
+		radial-gradient(120% 80% at 50% 0%, rgba(255, 255, 255, 0.72) 0%, rgba(236, 239, 245, 0) 68%),
+		var(--canvas-bg);
+}
+html[data-zora-mode="dark"][data-zora-wallpaper="solid"] body,
+html[data-darkmode="true"][data-zora-wallpaper="solid"] body {
+	background:
+		radial-gradient(120% 80% at 50% 0%, rgba(30, 38, 54, 0.42) 0%, rgba(11, 13, 18, 0) 70%),
+		var(--canvas-bg);
+}
+html[data-zora-wallpaper="solid"] .zora-login-credit {
+	display: none;
+}
+
 a:not(:where(.oc *)) {
 	color: var(--accent);
 	text-decoration: none;
@@ -101,14 +168,14 @@ svg {
 	--ink-secondary: #434C5E;
 	--ink-muted: #6A7487;
 
-	--rail-bg: rgba(255, 255, 255, 0.90);
-	--rail-border: rgba(15, 23, 42, 0.08);
-	--rail-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
-	--dock-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.05);
+	--rail-bg: rgba(255, 255, 255, 0.74);
+	--rail-border: rgba(255, 255, 255, 0.78);
+	--rail-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 24px -8px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
+	--dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.05);
 
-	--card-bg: #FFFFFF;
-	--card-border: rgba(15, 23, 42, 0.08);
-	--card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+	--card-bg: rgba(255, 255, 255, 0.72);
+	--card-border: rgba(255, 255, 255, 0.78);
+	--card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 10px 30px -10px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.05);
 
 	--surface-pure: #FFFFFF;
 	--surface-recessed: #F3F5F9;
@@ -124,7 +191,7 @@ svg {
 	--pill-flat-border: rgba(20, 30, 50, 0.07);
 	--pill-flat-hover: #FFFFFF;
 
-	--overlay-bg: rgba(255, 255, 255, 0.97);
+	--overlay-bg: rgba(250, 252, 255, 0.80);
 	--overlay-border: rgba(15, 23, 42, 0.09);
 	--overlay-shadow: 0 20px 48px -12px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.05);
 
@@ -179,19 +246,19 @@ html[data-darkmode="true"] {
 	--ink-secondary: #B2BCCB;
 	--ink-muted: #707C91;
 
-	--rail-bg: rgba(20, 23, 29, 0.88);
-	--rail-border: rgba(255, 255, 255, 0.08);
-	--rail-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-	--dock-shadow: 0 16px 40px -8px rgba(0, 0, 0, 0.65);
+	--rail-bg: rgba(20, 25, 35, 0.72);
+	--rail-border: rgba(255, 255, 255, 0.11);
+	--rail-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 10px 28px -8px rgba(0, 0, 0, 0.48);
+	--dock-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 16px 40px -8px rgba(0, 0, 0, 0.65);
 
-	--card-bg: #14171D;
-	--card-border: rgba(255, 255, 255, 0.08);
-	--card-shadow: none;
+	--card-bg: rgba(20, 25, 35, 0.66);
+	--card-border: rgba(255, 255, 255, 0.11);
+	--card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 36px -12px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.30);
 
 	--surface-pure: #1C2130;
-	--surface-recessed: #181D27;
+	--surface-recessed: rgba(255, 255, 255, 0.05);
 	--surface-recessed-hover: #212736;
-	--surface-well: #0E1118;
+	--surface-well: rgba(8, 11, 17, 0.44);
 	--surface-tile-foot: #161B24;
 	--hatch-bg: rgba(255, 255, 255, 0.055);
 
@@ -203,7 +270,7 @@ html[data-darkmode="true"] {
 	--pill-flat-border: rgba(255, 255, 255, 0.08);
 	--pill-flat-hover: rgba(255, 255, 255, 0.10);
 
-	--overlay-bg: rgba(20, 23, 29, 0.96);
+	--overlay-bg: rgba(18, 22, 31, 0.78);
 	--overlay-border: rgba(255, 255, 255, 0.10);
 	--overlay-shadow: 0 20px 48px -12px rgba(0, 0, 0, 0.72);
 
@@ -261,8 +328,8 @@ html[data-darkmode="true"] {
 	margin: 0;
 	padding: 8px 12px;
 	background: var(--rail-bg);
-	backdrop-filter: blur(26px) saturate(180%);
-	-webkit-backdrop-filter: blur(26px) saturate(180%);
+	backdrop-filter: blur(22px) saturate(165%);
+	-webkit-backdrop-filter: blur(22px) saturate(165%);
 	border: 1px solid var(--rail-border);
 	box-shadow: var(--rail-shadow);
 	display: flex;
@@ -617,8 +684,8 @@ html[data-darkmode="true"] {
 		border-radius: 999px;
 		padding: 6px 10px;
 		background: var(--rail-bg);
-		backdrop-filter: blur(26px) saturate(180%);
-		-webkit-backdrop-filter: blur(26px) saturate(180%);
+		backdrop-filter: blur(22px) saturate(165%);
+		-webkit-backdrop-filter: blur(22px) saturate(165%);
 		border: 1px solid var(--rail-border);
 		box-shadow: var(--dock-shadow);
 		display: inline-flex;
@@ -819,6 +886,8 @@ html[data-darkmode="true"] {
 		border-radius: 24px;
 		padding: 22px 24px;
 		background: var(--card-bg);
+		backdrop-filter: blur(22px) saturate(165%);
+		-webkit-backdrop-filter: blur(22px) saturate(165%);
 		border: 1px solid var(--card-border);
 		box-shadow: var(--card-shadow);
 		transition: transform 220ms var(--ease-out), box-shadow 220ms var(--ease-out), border-color 220ms var(--ease-out);
@@ -1416,7 +1485,7 @@ html[data-darkmode="true"] {
 		background: var(--surface-recessed);
 		border: 1px solid var(--hairline-strong);
 		color: var(--ink-primary);
-		box-shadow: none;
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 		display: grid;
 		place-items: center;
 		overflow: visible;
@@ -1483,6 +1552,7 @@ html[data-darkmode="true"] {
 		border-radius: 11px;
 		background: var(--surface-recessed);
 		border: 1px solid var(--hairline);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
@@ -1720,7 +1790,7 @@ html[data-darkmode="true"] {
 	html[data-darkmode="true"] .orb-net-row {
 		background: var(--surface-well);
 		border-color: rgba(255, 255, 255, 0.06);
-		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 	}
 	html[data-zora-mode="dark"] .orb-mini-bar,
 	html[data-darkmode="true"] .orb-mini-bar {
@@ -4349,7 +4419,7 @@ html[data-darkmode="true"] {
 
 	/* Login Page (bootstrap.sysauth renders inside #modal_overlay > .modal) */
 	body.zora-blank-page #modal_overlay {
-		background: var(--canvas-bg);
+		background: transparent;
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 		align-items: center;
@@ -4361,11 +4431,49 @@ html[data-darkmode="true"] {
 		max-width: 420px;
 		border-radius: 20px;
 		padding: 28px;
-		background: var(--card-bg);
-		backdrop-filter: none;
-		-webkit-backdrop-filter: none;
-		border: 1px solid var(--card-border);
-		box-shadow: var(--card-shadow);
+		background: rgba(255, 255, 255, 0.68);
+		backdrop-filter: blur(28px) saturate(185%);
+		-webkit-backdrop-filter: blur(28px) saturate(185%);
+		border: 1px solid rgba(255, 255, 255, 0.56);
+		border-top: 1px solid rgba(255, 255, 255, 0.88);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 24px 60px -16px rgba(10, 15, 28, 0.34), 0 4px 14px rgba(10, 15, 28, 0.14);
+	}
+	html[data-zora-mode="dark"] body.zora-blank-page #modal_overlay > .modal,
+	html[data-darkmode="true"] body.zora-blank-page #modal_overlay > .modal {
+		background: rgba(18, 22, 31, 0.62);
+		border-color: rgba(255, 255, 255, 0.14);
+		border-top-color: rgba(255, 255, 255, 0.24);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 28px 68px -16px rgba(0, 0, 0, 0.66), 0 4px 16px rgba(0, 0, 0, 0.38);
+	}
+	.zora-login-credit {
+		position: fixed;
+		right: 18px;
+		bottom: max(14px, env(safe-area-inset-bottom, 0px));
+		z-index: 990;
+		max-width: min(460px, calc(100vw - 36px));
+		padding: 6px 12px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1.35;
+		letter-spacing: -0.005em;
+		color: rgba(255, 255, 255, 0.90);
+		background: rgba(12, 16, 24, 0.44);
+		backdrop-filter: blur(14px) saturate(150%);
+		-webkit-backdrop-filter: blur(14px) saturate(150%);
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 18px rgba(0, 0, 0, 0.24);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		pointer-events: none;
+	}
+	@media (max-width: 760px) {
+		.zora-login-credit {
+			right: 12px;
+			max-width: calc(100vw - 24px);
+			font-size: 10.5px;
+		}
 	}
 	body.zora-blank-page #modal_overlay > .modal > h4 {
 		font-size: 17px;
@@ -4532,8 +4640,8 @@ html[data-darkmode="true"] {
 
 	.glass-overlay-panel {
 		background: var(--overlay-bg);
-		backdrop-filter: blur(26px) saturate(180%);
-		-webkit-backdrop-filter: blur(26px) saturate(180%);
+		backdrop-filter: blur(22px) saturate(165%);
+		-webkit-backdrop-filter: blur(22px) saturate(165%);
 		border: 1px solid var(--overlay-border);
 		box-shadow: var(--overlay-shadow);
 	}
@@ -5239,7 +5347,8 @@ html[data-darkmode="true"] {
 		*, *::before, *::after { transition-duration: 0.01ms !important; }
 	}
 	@media (prefers-reduced-transparency: reduce) {
-		.zora-shell-window, .zora-topbar, .zora-bottom-dock, .glass-overlay-panel {
+		.zora-shell-window, .zora-topbar, .zora-bottom-dock, .bento-card, .glass-overlay-panel,
+		body.zora-blank-page #modal_overlay > .modal, .zora-login-credit {
 			backdrop-filter: none !important;
 			-webkit-backdrop-filter: none !important;
 		}
@@ -5437,6 +5546,7 @@ html[data-darkmode="true"] {
 		border-radius: 13px;
 		background: var(--surface-recessed);
 		border: 1px solid var(--hairline);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
@@ -6186,7 +6296,7 @@ html[data-darkmode="true"] {
 	html[data-zora-mode="dark"] .traffic-split-bar,
 	html[data-darkmode="true"] .traffic-split-bar {
 		border-color: rgba(255, 255, 255, 0.06);
-		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 	}
 
 	/* Dark Mode KPI Letter-Spacing to Prevent Halation */
@@ -6439,6 +6549,7 @@ html[data-darkmode="true"] {
 		border-radius: 12px;
 		background: var(--surface-recessed);
 		border: 1px solid var(--hairline);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
@@ -6662,7 +6773,7 @@ html[data-darkmode="true"] {
 	html[data-zora-mode="dark"] .zora-lc-kpi,
 	html[data-darkmode="true"] .zora-lc-kpi {
 		border-color: rgba(255, 255, 255, 0.06);
-		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 	}
 	html[data-zora-mode="dark"] .zora-lc-detail,
 	html[data-darkmode="true"] .zora-lc-detail {
@@ -6931,6 +7042,7 @@ html[data-darkmode="true"] {
 		border-radius: 12px;
 		background: var(--surface-recessed);
 		border: 1px solid var(--hairline);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
@@ -7196,7 +7308,7 @@ html[data-darkmode="true"] {
 	html[data-darkmode="true"] .zora-pm-drawer-kpi {
 		background: var(--surface-well);
 		border-color: rgba(255, 255, 255, 0.06);
-		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 	}
 	html[data-zora-mode="dark"] .zora-pm-chip,
 	html[data-darkmode="true"] .zora-pm-chip {

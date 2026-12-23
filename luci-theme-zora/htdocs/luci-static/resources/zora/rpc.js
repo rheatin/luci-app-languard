@@ -155,11 +155,14 @@ var callSigDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigdel'
 var callUpdateCheck = rpc.declare({ object: 'zora.core', method: 'updatecheck', params: ['force'] });
 var callUpdateStatus = rpc.declare({ object: 'zora.core', method: 'updatestatus' });
 var callUpdateApply = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'updateapply', params: ['version'] }));
+var callWallpaperGet = rpc.declare({ object: 'zora.core', method: 'wallpaperget' });
+var callWallpaperRefresh = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'wallpaperrefresh', params: ['force'] }));
 
 var BENTO_STORAGE_KEY = 'zora_bento_v5';
 var BENTO_PREV_STORAGE_KEY = 'zora_bento_v4';
 var RETIRED_WIDGET_IDS = { caps: true, ingress_radar: true, proxy_ledger: true, wg: true };
 var POLL_STORAGE_KEY = 'zora_poll_sec';
+var WALLPAPER_STORAGE_KEY = 'zora_wallpaper';
 
 var WIDGET_DEFS = [
 	{ id: 'clients',         defW: 8, defH: 2, defVisible: true },
@@ -590,6 +593,29 @@ function setPollIntervalSec(sec, skipRemote) {
 	return v;
 }
 
+function getWallpaperMode() {
+	try {
+		var m = localStorage.getItem(WALLPAPER_STORAGE_KEY);
+		if (m === 'solid' || m === 'bing') return m;
+	} catch (e) {}
+	return 'bing';
+}
+
+function setWallpaperMode(mode, skipRemote) {
+	var m = (mode === 'solid') ? 'solid' : 'bing';
+	try { localStorage.setItem(WALLPAPER_STORAGE_KEY, m); } catch (e) {}
+	if (typeof document !== 'undefined' && document.documentElement) {
+		document.documentElement.setAttribute('data-zora-wallpaper', m);
+	}
+	if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+		try {
+			window.dispatchEvent(new CustomEvent('zora:wallpaper-changed', { detail: { wallpaper: m } }));
+		} catch (e) {}
+	}
+	if (!skipRemote) syncRemotePrefs({ wallpaper: m });
+	return m;
+}
+
 return baseclass.extend({
 	callList: callList,
 	callKnownList: callKnownList,
@@ -700,6 +726,8 @@ return baseclass.extend({
 	callUpdateCheck: callUpdateCheck,
 	callUpdateStatus: callUpdateStatus,
 	callUpdateApply: callUpdateApply,
+	callWallpaperGet: callWallpaperGet,
+	callWallpaperRefresh: callWallpaperRefresh,
 
 	i18n: zi18n,
 	t: zi18n.t,
@@ -743,5 +771,7 @@ return baseclass.extend({
 	saveBentoLayout: saveBentoLayout,
 	resetBentoLayout: resetBentoLayout,
 	getPollIntervalSec: getPollIntervalSec,
-	setPollIntervalSec: setPollIntervalSec
+	setPollIntervalSec: setPollIntervalSec,
+	getWallpaperMode: getWallpaperMode,
+	setWallpaperMode: setWallpaperMode
 });

@@ -137,6 +137,8 @@ return baseclass.extend({
 		};
 		self._ipCatSeq = 0;
 		self._updPollTimer = null;
+		self.wallpaperMeta = null;
+		self._wpFetched = false;
 		self.rootEl = null;
 		self.bodyEl = null;
 		self.pillsEl = null;
@@ -154,6 +156,10 @@ return baseclass.extend({
 					self.renderAppearance();
 			});
 			window.addEventListener('zora:poll-changed', function() {
+				if (self.section === 'appearance' && self.bodyEl && self.hostEl && !self.hostEl.hidden)
+					self.renderAppearance();
+			});
+			window.addEventListener('zora:wallpaper-changed', function() {
 				if (self.section === 'appearance' && self.bodyEl && self.hostEl && !self.hostEl.hidden)
 					self.renderAppearance();
 			});
@@ -266,6 +272,16 @@ return baseclass.extend({
 		else if (sec === 'system') this.renderSystem();
 	},
 
+	formatWallpaperMeta: function(meta) {
+		if (!meta || typeof meta !== 'object') return '';
+		var title = String(meta.title || '').trim();
+		var copy = String(meta.copyright || '').trim();
+		if (title && copy) {
+			return copy.indexOf(title) !== -1 ? copy : (title + ' · ' + copy);
+		}
+		return copy || title;
+	},
+
 	/* ======================================================================
 	   SECTION 1: APPEARANCE & LAYOUT
 	   ====================================================================== */
@@ -275,11 +291,15 @@ return baseclass.extend({
 		if (curPref !== 'light' && curPref !== 'dark' && curPref !== 'auto') curPref = 'auto';
 		var curPoll = zrpc.getPollIntervalSec();
 		var curLang = zi18n.getLang();
+		var curWp = (typeof zrpc.getWallpaperMode === 'function')
+			? zrpc.getWallpaperMode()
+			: ((document.documentElement.getAttribute('data-zora-wallpaper') === 'solid') ? 'solid' : 'bing');
+		var wpCaption = this.formatWallpaperMeta(this.wallpaperMeta);
 
 		this.bodyEl.innerHTML =
 			'<div class="zora-settings-grid">' +
 				'<article class="bento-card zora-set-card">' +
-					'<div class="card-head"><div><h2 class="card-title">' + esc(L('外观与语言', 'Appearance')) + '</h2><p class="zora-card-desc">' + esc(L('界面主题、显示语言与数据轮询频率', 'Theme mode, display language, and polling interval')) + '</p></div></div>' +
+					'<div class="card-head"><div><h2 class="card-title">' + esc(L('外观与语言', 'Appearance')) + '</h2><p class="zora-card-desc">' + esc(L('界面主题、背景壁纸、显示语言与数据轮询频率', 'Theme mode, wallpaper, display language, and polling interval')) + '</p></div></div>' +
 					'<div class="zora-set-stack">' +
 						'<div>' +
 							'<div class="zora-field-label">' + esc(L('主题模式', 'Theme Mode')) + '</div>' +
@@ -288,6 +308,17 @@ return baseclass.extend({
 								'<button type="button" class="seg-btn ' + (curPref === 'dark' ? 'is-active' : '') + '" data-set-pref="dark">' + esc(L('深色', 'Dark')) + '</button>' +
 								'<button type="button" class="seg-btn ' + (curPref === 'auto' ? 'is-active' : '') + '" data-set-pref="auto">' + esc(L('自动', 'Auto')) + '</button>' +
 							'</div>' +
+						'</div>' +
+						'<div>' +
+							'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
+								'<div class="zora-field-label" style="margin-bottom:0;">' + esc(zi18n.t('wallpaper.label')) + '</div>' +
+								'<button type="button" class="btn-ghost" id="zora-set-wp-refresh" style="padding:3px 9px;font-size:11.5px;">' + esc(zi18n.t('wallpaper.refresh')) + '</button>' +
+							'</div>' +
+							'<div class="seg-control">' +
+								'<button type="button" class="seg-btn ' + (curWp === 'bing' ? 'is-active' : '') + '" data-set-wallpaper="bing">' + esc(zi18n.t('wallpaper.bing')) + '</button>' +
+								'<button type="button" class="seg-btn ' + (curWp === 'solid' ? 'is-active' : '') + '" data-set-wallpaper="solid">' + esc(zi18n.t('wallpaper.solid')) + '</button>' +
+							'</div>' +
+							'<div class="zora-field-hint" id="zora-set-wp-meta"' + (wpCaption ? '' : ' hidden') + '>' + esc(wpCaption) + '</div>' +
 						'</div>' +
 						'<div>' +
 							'<div class="zora-field-label">' + esc(L('界面语言', 'Language')) + '</div>' +
@@ -350,6 +381,70 @@ return baseclass.extend({
 				self.renderAppearance();
 			});
 		});
+
+		this.bodyEl.querySelectorAll('[data-set-wallpaper]').forEach(function(btn) {
+			btn.addEventListener('click', function() {
+				var mode = btn.getAttribute('data-set-wallpaper');
+				if (typeof zrpc.setWallpaperMode === 'function') {
+					zrpc.setWallpaperMode(mode);
+				} else {
+					var m = (mode === 'solid') ? 'solid' : 'bing';
+					try { localStorage.setItem('zora_wallpaper', m); } catch (e) {}
+					document.documentElement.setAttribute('data-zora-wallpaper', m);
+					window.dispatchEvent(new CustomEvent('zora:wallpaper-changed', { detail: { wallpaper: m } }));
+				}
+				self.renderAppearance();
+			});
+		});
+
+		var wpRefreshBtn = this.byId('zora-set-wp-refresh');
+		if (wpRefreshBtn) {
+			wpRefreshBtn.addEventListener('click', function() {
+				if (typeof zrpc.callWallpaperRefresh !== 'function') return;
+				wpRefreshBtn.disabled = true;
+				wpRefreshBtn.textContent = zi18n.t('common.loading');
+				zrpc.callWallpaperRefresh('1').then(function(res) {
+					wpRefreshBtn.disabled = false;
+					wpRefreshBtn.textContent = zi18n.t('wallpaper.refresh');
+					if (res && res.ready && res.url) {
+						self.wallpaperMeta = res;
+						var sep = res.url.indexOf('?') !== -1 ? '&' : '?';
+						var bustUrl = res.url + sep + 't=' + Date.now();
+						document.documentElement.style.setProperty('--zora-wallpaper-url', "url('" + bustUrl + "')");
+						var metaEl = self.byId('zora-set-wp-meta');
+						var cap = self.formatWallpaperMeta(res);
+						if (metaEl) {
+							metaEl.textContent = cap;
+							metaEl.hidden = !cap;
+						}
+					}
+					toast(zi18n.t('wallpaper.updated'), 'ok');
+				}).catch(function(err) {
+					wpRefreshBtn.disabled = false;
+					wpRefreshBtn.textContent = zi18n.t('wallpaper.refresh');
+					toast((err && err.message) ? (zi18n.t('wallpaper.failed') + ': ' + err.message) : zi18n.t('wallpaper.failed'), 'danger');
+				});
+			});
+		}
+
+		if (!this._wpFetched && typeof zrpc.callWallpaperGet === 'function') {
+			this._wpFetched = true;
+			safeCall(zrpc.callWallpaperGet()).then(function(res) {
+				if (!res || typeof res !== 'object') return;
+				if (res.ready && res.url) {
+					self.wallpaperMeta = res;
+					document.documentElement.style.setProperty('--zora-wallpaper-url', "url('" + res.url + "')");
+					if (self.section === 'appearance' && self.bodyEl) {
+						var metaEl = self.byId('zora-set-wp-meta');
+						var cap = self.formatWallpaperMeta(res);
+						if (metaEl) {
+							metaEl.textContent = cap;
+							metaEl.hidden = !cap;
+						}
+					}
+				}
+			});
+		}
 
 		this.bodyEl.querySelectorAll('[data-set-lang]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
