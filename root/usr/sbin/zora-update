@@ -111,11 +111,14 @@ if [ -s "$CHECK_CACHE" ] && command -v lua >/dev/null 2>&1; then
 	_urls=$(ZORA_CACHE="$CHECK_CACHE" ZORA_VER="$VER" lua -e '
 		local ok, j = pcall(require, "luci.jsonc")
 		if not ok then return end
-		local f = io.open(os.getenv("ZORA_CACHE") or "", "r")
+		local cache = os.getenv("ZORA_CACHE")
+		local ver = os.getenv("ZORA_VER")
+		if not cache or cache == "" then return end
+		local f = io.open(cache, "r")
 		if not f then return end
 		local d = j.parse(f:read("*a") or "")
 		f:close()
-		if type(d) == "table" and d.latest == os.getenv("ZORA_VER") then
+		if type(d) == "table" and d.latest == ver then
 			if type(d.tarball_url) == "string" and d.tarball_url:match("^https://") then
 				print("T:" .. d.tarball_url)
 			end
@@ -176,12 +179,18 @@ if [ "$(head -n 1 "$STAGE_DIR/root/usr/libexec/rpcd/zora.core" | tr -cd '\r' | w
 fi
 
 if command -v lua >/dev/null 2>&1; then
-	ZORA_CHK="$STAGE_DIR/root/usr/libexec/rpcd/zora.core" lua -e 'assert(loadfile(os.getenv("ZORA_CHK")))' < /dev/null >/dev/null 2>&1 \
-		|| fail "Lua syntax check failed for zora.core"
+	_lua_err=$(ZORA_CHK="$STAGE_DIR/root/usr/libexec/rpcd/zora.core" \
+		lua -e 'assert(loadfile(os.getenv("ZORA_CHK")))' < /dev/null 2>&1) || {
+		[ -n "$_lua_err" ] && printf '%s\n' "$_lua_err" >&2
+		fail "Lua syntax check failed for zora.core"
+	}
 	for lf in "$STAGE_DIR/root/usr/lib/lua/zora/"*.lua; do
 		[ -f "$lf" ] || continue
-		ZORA_CHK="$lf" lua -e 'assert(loadfile(os.getenv("ZORA_CHK")))' < /dev/null >/dev/null 2>&1 \
-			|| fail "Lua syntax check failed for $(basename "$lf")"
+		_lua_err=$(ZORA_CHK="$lf" \
+			lua -e 'assert(loadfile(os.getenv("ZORA_CHK")))' < /dev/null 2>&1) || {
+			[ -n "$_lua_err" ] && printf '%s\n' "$_lua_err" >&2
+			fail "Lua syntax check failed for $(basename "$lf")"
+		}
 	done
 fi
 
