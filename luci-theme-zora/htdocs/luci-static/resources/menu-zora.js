@@ -4,6 +4,7 @@
 'require rpc';
 'require uci';
 'require zora.i18n as zi18n';
+'require zora.rpc as zrpc';
 
 var callZoraPrefsSet = rpc.declare({ object: 'zora.core', method: 'prefsset', params: ['payload'] });
 var callZoraUpdateCheck = rpc.declare({ object: 'zora.core', method: 'updatecheck', params: ['force'] });
@@ -454,8 +455,14 @@ return baseclass.extend({
 		}
 		if (btnLang) {
 			btnLang.addEventListener('click', function() {
-				var next = (zi18n && zi18n.toggleLang) ? zi18n.toggleLang() : (isEn() ? 'zh' : 'en');
-				try { callZoraPrefsSet(JSON.stringify({ lang: next })).catch(function() {}); } catch (e) {}
+				var cur = (zi18n && zi18n.getLang) ? zi18n.getLang() : (isEn() ? 'en' : 'zh');
+				var next = (cur === 'zh') ? 'en' : 'zh';
+				if (zrpc && typeof zrpc.setLang === 'function') {
+					zrpc.setLang(next);
+				} else if (zi18n && zi18n.setLang) {
+					zi18n.setLang(next);
+					try { callZoraPrefsSet(JSON.stringify({ lang: next })).catch(function() {}); } catch (e) {}
+				}
 				self.showToast(next === 'en' ? 'Language switched to English' : '界面语言已切换为中文');
 			});
 		}
@@ -1773,8 +1780,14 @@ return baseclass.extend({
 				kbd: 'Lang',
 				search: 'language lang zh en english chinese 语言 切换',
 				run: function() {
-					var next = (zi18n && zi18n.toggleLang) ? zi18n.toggleLang() : (isEn() ? 'zh' : 'en');
-					try { callZoraPrefsSet(JSON.stringify({ lang: next })).catch(function() {}); } catch (e) {}
+					var cur = (zi18n && zi18n.getLang) ? zi18n.getLang() : (isEn() ? 'en' : 'zh');
+					var next = (cur === 'zh') ? 'en' : 'zh';
+					if (zrpc && typeof zrpc.setLang === 'function') {
+						zrpc.setLang(next);
+					} else if (zi18n && zi18n.setLang) {
+						zi18n.setLang(next);
+						try { callZoraPrefsSet(JSON.stringify({ lang: next })).catch(function() {}); } catch (e) {}
+					}
 					self.showToast(next === 'en' ? 'Language switched to English' : '界面语言已切换为中文');
 				}
 			},

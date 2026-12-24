@@ -151,7 +151,7 @@ var callPortAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'portad
 var callPortDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'portdel', params: ['id'] }));
 var callPortToggle = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'porttoggle', params: ['id', 'enabled'] }));
 var callDomainToggleLog = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domaintogglelog', params: ['on_'] }));
-var callSigAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigadd', params: ['name', 'proto', 'dport', 'host'] }));
+var callSigAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigadd', params: ['name', 'proto', 'dport', 'host', 'ip'] }));
 var callSigDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigdel', params: ['name', 'idx'] }));
 
 var callUpdateCheck = rpc.declare({ object: 'zora.core', method: 'updatecheck', params: ['force'] });
@@ -737,10 +737,14 @@ return baseclass.extend({
 	t: zi18n.t,
 	isEn: zi18n.isEn,
 	getLang: zi18n.getLang,
-	setLang: function(lang, skipRemote) {
-		var norm = zi18n.setLang(lang);
-		if (!skipRemote) syncRemotePrefs({ lang: norm });
-		return norm;
+	getLangPref: zi18n.getLangPref,
+	setLang: function(v, skipRemote) {
+		var pref = (typeof zi18n.normalizeLangPref === 'function')
+			? zi18n.normalizeLangPref(v)
+			: ((v === 'zh' || v === 'en' || v === 'auto') ? v : 'auto');
+		var resolved = zi18n.setLang(pref);
+		if (!skipRemote) syncRemotePrefs({ lang: pref });
+		return resolved;
 	},
 
 	BENTO_STORAGE_KEY: BENTO_STORAGE_KEY,

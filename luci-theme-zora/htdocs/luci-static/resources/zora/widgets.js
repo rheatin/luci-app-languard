@@ -26,6 +26,22 @@ function fmtClockShort(ts) {
 	return p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
+function isIpOrCidr(s) {
+	var v = String(s || '').trim();
+	if (!/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(v)) return false;
+	var parts = v.split('/');
+	var octets = parts[0].split('.');
+	for (var i = 0; i < 4; i++) {
+		var n = Number(octets[i]);
+		if (isNaN(n) || n < 0 || n > 255) return false;
+	}
+	if (parts.length === 2) {
+		var p = Number(parts[1]);
+		if (isNaN(p) || p < 1 || p > 32) return false;
+	}
+	return true;
+}
+
 return baseclass.extend({
 	create: function(ov) {
 		var inst = Object.create(this);
@@ -871,10 +887,14 @@ return baseclass.extend({
 		var sub = document.getElementById('zora-cls-sub');
 		var body = document.getElementById('zora-cls-body');
 		var dom = flow.domain || '';
+		var dstIp = flow.dst_ip || '';
 		var proto = String(flow.network || 'tcp').toLowerCase();
 		var dport = flow.dst_port ? String(flow.dst_port) : '';
+		var prefillTarget = dom || dstIp || '';
+		var genericPorts = { '80': true, '443': true, '8080': true, '8443': true, '53': true };
+		var prefillPort = (dom || (isIpOrCidr(prefillTarget) && genericPorts[dport])) ? '' : dport;
 
-		sub.textContent = (dom || (flow.dst_ip + ':' + dport)) + ' (' + proto.toUpperCase() + ')';
+		sub.textContent = (dom || (dstIp + ':' + dport)) + ' (' + proto.toUpperCase() + ')';
 		body.innerHTML = '<div class="clients-empty">' + esc(zi18n.t('common.loading')) + '</div>';
 
 		var scrim = document.getElementById('zora-scrim');
@@ -906,9 +926,18 @@ return baseclass.extend({
 						}).join('') +
 					'</div>'
 				) : '') +
-				'<div class="zora-form-grid-3">' +
-					'<label class="zora-field" style="grid-column:span 2;"><span>' + (en ? 'Domain Pattern (e.g. api.example.com)' : '域名特征 (推荐，如 api.example.com)') + '</span><input type="text" class="zora-input mono" id="zora-cls-host" value="' + esc(dom) + '" placeholder="example.com"></label>' +
-					'<label class="zora-field"><span>' + (en ? 'Port (optional)' : '端口 (游戏可用)') + '</span><input type="text" class="zora-input mono" id="zora-cls-port" value="' + esc(dom ? '' : dport) + '" placeholder="' + (en ? 'Blank = domain only' : '留空仅匹配域名') + '"></label>' +
+				'<div class="zora-form-grid-2-1" style="align-items:end;">' +
+					'<label class="zora-field">' +
+						'<span style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:22px;">' +
+							'<span>' + (en ? 'Target (Domain or IP / CIDR)' : '匹配目标 (域名或 IP / CIDR)') + '</span>' +
+							'<span class="badge-pill" id="zora-cls-kind"></span>' +
+						'</span>' +
+						'<input type="text" class="zora-input mono" id="zora-cls-target" value="' + esc(prefillTarget) + '" placeholder="e.g. apple.com / 114.94.64.6 / 114.94.64.0/24">' +
+					'</label>' +
+					'<label class="zora-field">' +
+						'<span style="display:flex;align-items:center;min-height:22px;">' + (en ? 'Port (optional)' : '端口 (可选)') + '</span>' +
+						'<input type="text" class="zora-input mono" id="zora-cls-port" value="' + esc(prefillPort) + '" placeholder="' + (en ? 'Any port' : '留空全端口') + '">' +
+					'</label>' +
 				'</div>' +
 				'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
 					'<span class="zora-muted-note">' + (en ? 'Tip: Initialize or import presets in QoS settings if an app is missing' : '提示：若应用未在列表中，请先在 QoS 设置中导入或初始化') + '</span>' +
@@ -916,9 +945,31 @@ return baseclass.extend({
 				'</div>';
 
 			var sel = document.getElementById('zora-cls-app-sel');
-			var hostInp = document.getElementById('zora-cls-host');
+			var targetInp = document.getElementById('zora-cls-target');
+			var kindEl = document.getElementById('zora-cls-kind');
 			var portInp = document.getElementById('zora-cls-port');
 			var saveBtn = document.getElementById('zora-cls-save');
+
+			function updateKindBadge(val) {
+				if (!kindEl) return;
+				var v = String(val || '').trim();
+				if (!v) {
+					kindEl.className = 'badge-pill';
+					kindEl.textContent = en ? 'Auto-detect' : '自动识别';
+				} else if (isIpOrCidr(v)) {
+					kindEl.className = 'badge-pill is-accent';
+					kindEl.textContent = en ? 'IP / CIDR' : '纯 IP / CIDR';
+				} else {
+					kindEl.className = 'badge-pill is-ok';
+					kindEl.textContent = en ? 'Domain' : '域名匹配';
+				}
+			}
+			updateKindBadge(prefillTarget);
+			if (targetInp) {
+				targetInp.addEventListener('input', function() {
+					updateKindBadge(targetInp.value);
+				});
+			}
 
 			body.querySelectorAll('[data-cls-pick]').forEach(function(b) {
 				b.addEventListener('click', function() {
@@ -932,18 +983,21 @@ return baseclass.extend({
 			if (saveBtn) {
 				saveBtn.addEventListener('click', function() {
 					var appName = sel ? sel.value : '';
-					var hVal = hostInp ? hostInp.value.trim() : '';
+					var targetVal = targetInp ? targetInp.value.trim() : '';
 					var pVal = portInp ? portInp.value.trim() : '';
 					if (!appName) {
 						toast(en ? 'Select a target application' : '请选择目标应用', 'warn');
 						return;
 					}
-					if (!hVal && !pVal) {
-						toast(en ? 'Enter a domain pattern or port' : '请至少填写域名特征或端口', 'warn');
+					if (!targetVal && !pVal) {
+						toast(en ? 'Enter a domain, IP/CIDR, or port' : '请至少填写域名、IP/CIDR 或端口', 'warn');
 						return;
 					}
+					var targetIsIp = targetVal ? isIpOrCidr(targetVal) : false;
+					var hostArg = (!targetIsIp && targetVal) ? targetVal : '';
+					var ipArg = targetIsIp ? targetVal : '';
 					saveBtn.disabled = true;
-					zrpc.callSigAdd(appName, pVal ? proto : '', pVal, hVal).then(function() {
+					zrpc.callSigAdd(appName, pVal ? proto : '', pVal, hostArg, ipArg).then(function() {
 						var disp = stripEmoji(appName) || appName;
 						toast(en ? ('Added signature to ' + disp) : ('已将特征收录至 ' + disp), 'ok');
 						self.closeAllOverlays(true);

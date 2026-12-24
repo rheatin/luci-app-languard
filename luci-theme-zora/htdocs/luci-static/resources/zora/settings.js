@@ -309,7 +309,7 @@ return baseclass.extend({
 		var curPref = document.documentElement.getAttribute('data-zora-pref') || 'auto';
 		if (curPref !== 'light' && curPref !== 'dark' && curPref !== 'auto') curPref = 'auto';
 		var curPoll = zrpc.getPollIntervalSec();
-		var curLang = zi18n.getLang();
+		var curLangPref = (typeof zi18n.getLangPref === 'function') ? zi18n.getLangPref() : zi18n.getLang();
 		var curWp = (typeof zrpc.getWallpaperMode === 'function')
 			? zrpc.getWallpaperMode()
 			: ((document.documentElement.getAttribute('data-zora-wallpaper') === 'solid') ? 'solid' : 'bing');
@@ -342,8 +342,9 @@ return baseclass.extend({
 						'<div>' +
 							'<div class="zora-field-label">' + esc(L('界面语言', 'Language')) + '</div>' +
 							'<div class="seg-control">' +
-								'<button type="button" class="seg-btn ' + (curLang === 'zh' ? 'is-active' : '') + '" data-set-lang="zh">中文</button>' +
-								'<button type="button" class="seg-btn ' + (curLang === 'en' ? 'is-active' : '') + '" data-set-lang="en">English</button>' +
+								'<button type="button" class="seg-btn ' + (curLangPref === 'auto' ? 'is-active' : '') + '" data-set-lang="auto">' + esc(L('跟随系统', 'Auto')) + '</button>' +
+								'<button type="button" class="seg-btn ' + (curLangPref === 'zh' ? 'is-active' : '') + '" data-set-lang="zh">中文</button>' +
+								'<button type="button" class="seg-btn ' + (curLangPref === 'en' ? 'is-active' : '') + '" data-set-lang="en">English</button>' +
 							'</div>' +
 						'</div>' +
 						'<div>' +
@@ -468,16 +469,21 @@ return baseclass.extend({
 
 		this.bodyEl.querySelectorAll('[data-set-lang]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
-				var lang = btn.getAttribute('data-set-lang');
-				if (lang === zi18n.getLang()) return;
+				var pref = btn.getAttribute('data-set-lang');
+				var cur = (typeof zi18n.getLangPref === 'function') ? zi18n.getLangPref() : zi18n.getLang();
+				if (pref === cur) return;
 				if (typeof zrpc.setLang === 'function') {
-					zrpc.setLang(lang);
+					zrpc.setLang(pref);
 				} else {
-					zi18n.setLang(lang);
+					zi18n.setLang(pref);
 					if (typeof zrpc.syncRemotePrefs === 'function')
-						zrpc.syncRemotePrefs({ lang: lang });
+						zrpc.syncRemotePrefs({ lang: pref });
 				}
-				toast(lang === 'en' ? 'Language switched to English' : '已切换为中文', 'ok');
+				if (pref === 'auto') {
+					toast(L('界面语言已设为跟随系统', 'Language set to Auto (System)'), 'ok');
+				} else {
+					toast(pref === 'en' ? 'Language switched to English' : '已切换为中文', 'ok');
+				}
 			});
 		});
 

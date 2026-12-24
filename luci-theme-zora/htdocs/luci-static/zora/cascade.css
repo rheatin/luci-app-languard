@@ -3892,7 +3892,6 @@ html[data-darkmode="true"] {
 	.cbi-input-text:not(:where(.oc *)),
 	.cbi-input-password:not(:where(.oc *)),
 	.cbi-input-select:not(:where(.oc *)) {
-		width: auto;
 		max-width: 100%;
 		min-height: 36px;
 		padding: 6px 11px;
@@ -3905,6 +3904,19 @@ html[data-darkmode="true"] {
 		outline: none;
 		transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
 	}
+	#maincontent input[type="text"]:not(.orb-cmd-input):not(.zora-bare-input):not(.cmd-input):not(.zora-menu-filter-input):not(.zora-input):not(:where(.oc *)):not(:where(.lucky-page *)),
+	#maincontent input[type="password"]:not(.zora-input):not(:where(.oc *)):not(:where(.lucky-page *)),
+	#maincontent input[type="number"]:not(.zora-input):not(:where(.oc *)):not(:where(.lucky-page *)),
+	#maincontent select:not(.zora-select):not(.zora-sort-select):not(:where(.oc *)):not(:where(.lucky-page *)),
+	.modal input[type="text"]:not(.orb-cmd-input):not(.zora-bare-input):not(.cmd-input):not(.zora-menu-filter-input):not(:where(.oc *)),
+	.modal input[type="password"]:not(:where(.oc *)),
+	.modal input[type="number"]:not(:where(.oc *)),
+	.modal select:not(:where(.oc *)),
+	.cbi-input-text:not(:where(.oc *)),
+	.cbi-input-password:not(:where(.oc *)),
+	.cbi-input-select:not(:where(.oc *)) {
+		width: auto;
+	}
 	#maincontent select:not(.zora-select):not(.zora-sort-select):not(:where(.oc *)),
 	.modal select:not(:where(.oc *)),
 	.cbi-input-select:not(:where(.oc *)) {
@@ -3915,6 +3927,9 @@ html[data-darkmode="true"] {
 		background-repeat: no-repeat;
 		background-position: right 10px center;
 		background-size: 12px 12px;
+	}
+	#maincontent select:not(.zora-select):not(.zora-sort-select):not([multiple]):not([size]):not(:where(.oc *)) {
+		padding-right: 28px !important;
 	}
 	html[data-zora-mode="dark"] #maincontent select:not(.zora-select):not(.zora-sort-select):not(:where(.oc *)),
 	html[data-darkmode="true"] #maincontent select:not(.zora-select):not(.zora-sort-select):not(:where(.oc *)),
@@ -3928,7 +3943,7 @@ html[data-darkmode="true"] {
 	#maincontent .cbi-value-field input[type="password"]:not(.zora-input):not(:where(.oc *)),
 	#maincontent .cbi-value-field input[type="number"]:not(.zora-input):not(:where(.oc *)),
 	#maincontent .cbi-value-field select:not(.zora-select):not(.zora-sort-select):not(:where(.oc *)),
-	#maincontent .cbi-value-field textarea:not(.zora-textarea):not(:where(.oc *)),
+	#maincontent .cbi-value-field textarea:not(.zora-textarea):not(:where(.oc *)):not(:where(.du-editor *)),
 	#maincontent .cbi-value-field .cbi-dropdown:not(.btn):not(.cbi-button):not(:where(.oc *)),
 	#maincontent .cbi-value-field .cbi-input-text:not(:where(.oc *)),
 	#maincontent .cbi-value-field .cbi-input-password:not(:where(.oc *)),
@@ -3945,8 +3960,8 @@ html[data-darkmode="true"] {
 	.lucky-layout-control > label {
 		white-space: nowrap;
 	}
-	#maincontent textarea:not(.zora-textarea):not(:where(.oc *)),
-	.modal textarea:not(:where(.oc *)) {
+	#maincontent textarea:not(.zora-textarea):not(:where(.oc *)):not(:where(.du-editor *)),
+	.modal textarea:not(:where(.oc *)):not(:where(.du-editor *)) {
 		width: 100%;
 		max-width: 100%;
 		min-height: 110px;
@@ -3962,13 +3977,13 @@ html[data-darkmode="true"] {
 		outline: none;
 		transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
 	}
-	#maincontent .cbi-value:not(:has(> .cbi-value-title)) .cbi-value-field textarea:not(.zora-textarea):not(:where(.oc *)) {
+	#maincontent .cbi-value:not(:has(> .cbi-value-title)) .cbi-value-field textarea:not(.zora-textarea):not(:where(.oc *)):not(:where(.du-editor *)) {
 		max-width: 100%;
 		min-height: 280px;
 	}
-	#syslog,
-	textarea#syslog,
-	#maincontent textarea[readonly]:not(.zora-textarea):not(:where(.oc *)) {
+	#maincontent #syslog,
+	#maincontent textarea#syslog,
+	#maincontent textarea#dmesg {
 		width: 100%;
 		max-width: 100%;
 		min-height: 400px;
@@ -3982,10 +3997,12 @@ html[data-darkmode="true"] {
 		line-height: 1.6;
 		box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
 	}
-	html[data-zora-mode="dark"] #syslog,
-	html[data-darkmode="true"] #syslog,
-	html[data-zora-mode="dark"] textarea#syslog,
-	html[data-darkmode="true"] textarea#syslog {
+	html[data-zora-mode="dark"] #maincontent #syslog,
+	html[data-darkmode="true"] #maincontent #syslog,
+	html[data-zora-mode="dark"] #maincontent textarea#syslog,
+	html[data-darkmode="true"] #maincontent textarea#syslog,
+	html[data-zora-mode="dark"] #maincontent textarea#dmesg,
+	html[data-darkmode="true"] #maincontent textarea#dmesg {
 		background-color: rgba(10, 11, 14, 0.56);
 		border-color: rgba(255, 255, 255, 0.08);
 		box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.36);
@@ -4008,8 +4025,8 @@ html[data-darkmode="true"] {
 	#maincontent #scrollUpButton {
 		margin-left: auto;
 	}
-	#maincontent pre:not(:where(.oc *)),
-	.modal pre:not(:where(.oc *)) {
+	#maincontent pre:not(.du-log):not(:where(.oc *)):not(:where(.du-editor *)),
+	.modal pre:not(.du-log):not(:where(.oc *)):not(:where(.du-editor *)) {
 		overflow-x: auto;
 		max-width: 100%;
 		padding: 12px 14px;
@@ -4019,6 +4036,21 @@ html[data-darkmode="true"] {
 		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.55;
+	}
+	/* daeuniverse / honk code editor overlay & log compatibility */
+	#maincontent .du-editor {
+		border: 1px solid var(--hairline-strong);
+		border-radius: 14px;
+		background: var(--surface-well);
+		overflow: hidden;
+	}
+	#maincontent .du-editor textarea {
+		caret-color: var(--ink-primary);
+	}
+	#maincontent pre.du-log {
+		border: 1px solid var(--hairline);
+		border-radius: 14px;
+		background: var(--surface-recessed);
 	}
 	#maincontent code:not(pre code):not(:where(.oc *)),
 	.modal code:not(pre code):not(:where(.oc *)) {
@@ -4031,10 +4063,10 @@ html[data-darkmode="true"] {
 	}
 	#maincontent input:not(.orb-cmd-input):not(.zora-bare-input):not(.cmd-input):not(.zora-menu-filter-input):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not(:where(.oc *)):focus,
 	#maincontent select:not(:where(.oc *)):focus,
-	#maincontent textarea:not(:where(.oc *)):focus,
+	#maincontent textarea:not(:where(.oc *)):not(:where(.du-editor *)):focus,
 	.modal input:not(.orb-cmd-input):not(.zora-bare-input):not(.cmd-input):not(.zora-menu-filter-input):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not(:where(.oc *)):focus,
 	.modal select:not(:where(.oc *)):focus,
-	.modal textarea:not(:where(.oc *)):focus {
+	.modal textarea:not(:where(.oc *)):not(:where(.du-editor *)):focus {
 		border-color: var(--accent);
 		box-shadow: 0 0 0 3px var(--accent-soft);
 	}
@@ -4359,18 +4391,26 @@ html[data-darkmode="true"] {
 		text-align: right;
 		white-space: nowrap;
 	}
-	#maincontent .table .tr .td:last-child:has(.cbi-button, button),
-	#maincontent table.table tr td:last-child:has(.cbi-button, button) {
+	#maincontent .table .tr .td:last-child:not([colspan]):not(.left):not(:has(table, .table, input, select)):has(.cbi-button, button),
+	#maincontent table.table tr td:last-child:not([colspan]):not(.left):not(:has(table, .table, input, select)):has(.cbi-button, button) {
 		text-align: right;
 		white-space: nowrap;
 	}
-	#maincontent .table .tr .td:last-child:has(.cbi-button, button) > div,
-	#maincontent table.table tr td:last-child:has(.cbi-button, button) > div {
+	#maincontent .table .tr .td:last-child:not([colspan]):not(.left):not(:has(table, .table, input, select)):has(.cbi-button, button) > div:not(.qm-detail-container):not(:has(table, .table, input, select)),
+	#maincontent table.table tr td:last-child:not([colspan]):not(.left):not(:has(table, .table, input, select)):has(.cbi-button, button) > div:not(.qm-detail-container):not(:has(table, .table, input, select)) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: flex-end;
 		gap: 6px;
 		flex-wrap: nowrap;
+	}
+	#maincontent tr.qm-detail-row > td {
+		text-align: left;
+		white-space: normal;
+	}
+	#maincontent .qm-detail-container {
+		display: block;
+		width: 100%;
 	}
 	.cbi-section-actions > div:not(:where(.oc *)),
 	.td.cbi-section-actions > div:not(:where(.oc *)) {
@@ -5219,14 +5259,16 @@ html[data-darkmode="true"] {
 		#maincontent input[type="password"]:not(:where(.oc *)),
 		#maincontent input[type="number"]:not(:where(.oc *)),
 		#maincontent select:not(:where(.oc *)),
-		#maincontent textarea:not(.zora-textarea):not(:where(.oc *)),
+		#maincontent textarea:not(.zora-textarea):not(:where(.oc *)):not(:where(.du-editor *)),
 		#modal_overlay input:not(:where(.oc *)),
 		#modal_overlay select:not(:where(.oc *)),
-		#modal_overlay textarea:not(:where(.oc *)) {
+		#modal_overlay textarea:not(:where(.oc *)):not(:where(.du-editor *)) {
 			font-size: 16px !important;
 		}
 		#syslog,
-		#maincontent textarea[readonly]:not(.zora-textarea):not(:where(.oc *)) {
+		#maincontent textarea#syslog,
+		#maincontent textarea#dmesg,
+		#maincontent textarea[readonly]:not(.zora-textarea):not(:where(.oc *)):not(:where(.du-editor *)) {
 			font-size: 12px !important;
 		}
 	}

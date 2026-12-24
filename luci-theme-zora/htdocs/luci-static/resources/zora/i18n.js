@@ -435,43 +435,80 @@ function normalizeLang(lang) {
 	return null;
 }
 
-function getLang() {
-	try {
-		var saved = normalizeLang(localStorage.getItem(STORAGE_KEY));
-		if (saved) return saved;
-	} catch (e) {}
+function normalizeLangPref(v) {
+	if (!v) return 'auto';
+	var s = String(v).trim().toLowerCase();
+	if (s === 'auto') return 'auto';
+	return normalizeLang(s) || 'auto';
+}
 
-	if (typeof document !== 'undefined' && document.documentElement) {
-		var attr = normalizeLang(document.documentElement.getAttribute('data-zora-lang'));
-		if (attr) return attr;
+function resolveSystemLang() {
+	var raw = '';
+	if (typeof document !== 'undefined') {
+		if (document.documentElement) {
+			raw = String(document.documentElement.getAttribute('data-luci-lang') || '').trim();
+		}
+		if ((!raw || raw.toLowerCase() === 'auto') && document.body && document.body.className) {
+			var m = String(document.body.className).match(/\blang_([a-z0-9_-]+)/i);
+			if (m && m[1]) raw = m[1].trim();
+		}
 	}
-
+	if ((!raw || raw.toLowerCase() === 'auto') && typeof window !== 'undefined' && window.L && window.L.env && window.L.env.lang) {
+		raw = String(window.L.env.lang).trim();
+	}
+	if (raw && raw.toLowerCase() !== 'auto') {
+		return /^zh/i.test(raw) ? 'zh' : 'en';
+	}
 	if (typeof navigator !== 'undefined') {
-		var nav = String(navigator.language || navigator.userLanguage || '').toLowerCase();
-		return nav.indexOf('zh') === 0 ? 'zh' : 'en';
+		var nav = String(navigator.language || navigator.userLanguage || '').trim();
+		if (nav) return /^zh/i.test(nav) ? 'zh' : 'en';
 	}
 	return 'zh';
 }
 
-function applyDomLang(lang) {
+function getLangPref() {
+	try {
+		var saved = localStorage.getItem(STORAGE_KEY);
+		if (saved != null && saved !== '') return normalizeLangPref(saved);
+	} catch (e) {}
+
 	if (typeof document !== 'undefined' && document.documentElement) {
-		document.documentElement.setAttribute('data-zora-lang', lang);
-		document.documentElement.lang = (lang === 'en' ? 'en' : 'zh-CN');
+		var attr = document.documentElement.getAttribute('data-zora-lang-pref');
+		if (attr) return normalizeLangPref(attr);
+	}
+
+	return 'auto';
+}
+
+function getLang() {
+	var pref = getLangPref();
+	if (pref === 'zh' || pref === 'en') return pref;
+	return resolveSystemLang();
+}
+
+function applyDomLang(resolved, pref) {
+	var r = (resolved === 'en') ? 'en' : 'zh';
+	var p = normalizeLangPref(pref != null ? pref : getLangPref());
+	if (typeof document !== 'undefined' && document.documentElement) {
+		document.documentElement.setAttribute('data-zora-lang-pref', p);
+		document.documentElement.setAttribute('data-zora-lang', r);
+		document.documentElement.lang = (r === 'en' ? 'en' : 'zh-CN');
 	}
 }
 
-function setLang(lang, skipEvent) {
-	var norm = normalizeLang(lang) || 'zh';
+function setLang(v, skipEvent) {
+	var pref = normalizeLangPref(v);
+	var resolved = (pref === 'auto') ? resolveSystemLang() : pref;
 	try {
-		localStorage.setItem(STORAGE_KEY, norm);
+		localStorage.setItem(STORAGE_KEY, pref);
 	} catch (e) {}
-	applyDomLang(norm);
+	applyDomLang(resolved, pref);
 	if (!skipEvent && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
 		try {
-			window.dispatchEvent(new CustomEvent('zora:lang-changed', { detail: { lang: norm } }));
+			window.dispatchEvent(new CustomEvent('zora:lang-changed', { detail: { lang: resolved, pref: pref } }));
 		} catch (e) {}
 	}
-	return norm;
+	return resolved;
 }
 
 function toggleLang() {
@@ -498,11 +535,15 @@ function t(key, vars) {
 	return str;
 }
 
-applyDomLang(getLang());
+applyDomLang(getLang(), getLangPref());
 
 var api = {
 	STORAGE_KEY: STORAGE_KEY,
 	DICT: DICT,
+	normalizeLangPref: normalizeLangPref,
+	resolveSystemLang: resolveSystemLang,
+	getLangPref: getLangPref,
+	setLangPref: setLang,
 	getLang: getLang,
 	setLang: setLang,
 	toggleLang: toggleLang,

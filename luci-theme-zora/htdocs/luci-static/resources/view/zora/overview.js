@@ -317,11 +317,15 @@ return view.extend({
 		if (!remotePrefs || typeof remotePrefs !== 'object')
 			remotePrefs = {};
 
-		if (remotePrefs.lang === 'zh' || remotePrefs.lang === 'en') {
+		if (remotePrefs.lang === 'auto' || remotePrefs.lang === 'zh' || remotePrefs.lang === 'en') {
 			var hasLocalLang = false;
 			try { hasLocalLang = !!localStorage.getItem(zi18n.STORAGE_KEY); } catch (e) {}
-			if (!hasLocalLang && zi18n.getLang() !== remotePrefs.lang) {
-				zi18n.setLang(remotePrefs.lang);
+			if (!hasLocalLang) {
+				if (remotePrefs.lang === 'auto') {
+					zi18n.setLang('auto');
+				} else if (zi18n.getLangPref() !== remotePrefs.lang || zi18n.getLang() !== remotePrefs.lang) {
+					zi18n.setLang(remotePrefs.lang);
+				}
 			}
 		}
 
