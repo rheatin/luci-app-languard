@@ -101,6 +101,63 @@ function getFeedIntervals() {
 	];
 }
 
+var FEED_GUIDE = {
+	ip: {
+		placeholder: 'https://www.spamhaus.org/drop/drop.txt',
+		suffixes: '.txt / .list / .cidr / .ipset',
+		linksZh: '<code>http://</code> / <code>https://</code>（≤32 MB，禁止私网/本地地址）或本地上传（≤16 MB）',
+		linksEn: '<code>http://</code> / <code>https://</code> (≤32 MB, private/loopback blocked) or local upload (≤16 MB)',
+		guideZh: '每行 IPv4/IPv6 或 CIDR（空格/逗号/分号分隔，自动跳过 <code>#</code> 与 <code>//</code> 注释）；单条上限 <code>20,000</code>（带防腰斩保护），增量对账进 <code>inet zora_block</code>。',
+		guideEn: 'One IPv4/IPv6 or CIDR per line (space/comma/semicolon separated; <code>#</code> &amp; <code>//</code> comments skipped); up to <code>20,000</code> per feed with drop-protection, reconciled in-place into <code>inet zora_block</code>.'
+	},
+	domain: {
+		placeholder: 'https://adaway.org/hosts.txt',
+		suffixes: '.txt / .list / .hosts',
+		linksZh: '<code>http://</code> / <code>https://</code>（≤32 MB）或本地上传（≤16 MB）',
+		linksEn: '<code>http://</code> / <code>https://</code> (≤32 MB) or local upload (≤16 MB)',
+		guideZh: '支持<strong>纯域名</strong>（<code>ad.example.com</code>）或 <strong>Hosts 格式</strong>（<code>0.0.0.0 ad.example.com</code>，自动忽略 IP 与 <code>#</code>/<code>//</code> 注释）；<strong class="zora-fd-warn">不支持</strong> Adblock（<code>||...^</code>）或 Dnsmasq（<code>address=/.../</code>）语法；全局上限 <code>20,000</code> 条，写入 <code>/tmp/hosts/</code> 后 <code>SIGHUP</code> 热加载。',
+		guideEn: 'Supports <strong>plain domains</strong> (<code>ad.example.com</code>) or <strong>Hosts format</strong> (<code>0.0.0.0 ad.example.com</code>, ignoring IP &amp; <code>#</code>/<code>//</code> comments); <strong class="zora-fd-warn">does not support</strong> Adblock (<code>||...^</code>) or Dnsmasq (<code>address=/.../</code>) syntax; global cap <code>20,000</code>, written to <code>/tmp/hosts/</code> and reloaded via <code>SIGHUP</code>.'
+	},
+	app: {
+		placeholder: 'https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/bilibili',
+		suffixes: '.txt / .list',
+		linksZh: '<code>http://</code> / <code>https://</code>（≤32 MB）或本地上传（≤16 MB）',
+		linksEn: '<code>http://</code> / <code>https://</code> (≤32 MB) or local upload (≤16 MB)',
+		guideZh: '每行一条域名，支持 <code>domain:</code> / <code>full:</code> 前缀与 <code>@cn</code> 属性标签，自动忽略 <code>#</code> 注释与 <code>include:</code>/<code>regexp:</code>；以「订阅名称」作为归类应用名（不限条目数）。',
+		guideEn: 'One domain per line; supports <code>domain:</code> / <code>full:</code> prefixes and <code>@cn</code> tags, skipping <code>#</code> comments and <code>include:</code>/<code>regexp:</code>; entries are grouped under the Feed Name (no entry cap).'
+	},
+	geosite: {
+		placeholder: 'https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat',
+		suffixes: '.dat (V2Ray Protobuf)',
+		linksZh: '<code>http://</code> / <code>https://</code>（≤32 MB，超时 120s）或本地上传（≤16 MB，超过请用远程 URL）',
+		linksEn: '<code>http://</code> / <code>https://</code> (≤32 MB, 120s timeout) or local upload (≤16 MB; use remote URL if larger)',
+		guideZh: '标准 V2Ray <code>GeoSiteList</code> 二进制 <code>.dat</code> 包；自动剔除路由/TLD 污染类与无点裸词，且保留全部 101 项内置预设与手工归类规则。',
+		guideEn: 'Standard V2Ray <code>GeoSiteList</code> binary <code>.dat</code> pack; filters routing/TLD noise and dotless bare words while preserving all 101 built-in presets and manual rules.'
+	}
+};
+
+function renderFeedGuideHtml(kind) {
+	var g = FEED_GUIDE[kind] || FEED_GUIDE.ip;
+	var en = zi18n.isEn();
+	return '<div class="zora-fd-guide-row">' +
+			'<span class="zora-fd-guide-k">' + esc(en ? 'Links' : '支持链接') + '</span>' +
+			'<span class="zora-fd-guide-v">' + (en ? g.linksEn : g.linksZh) + '</span>' +
+		'</div>' +
+		'<div class="zora-fd-guide-row">' +
+			'<span class="zora-fd-guide-k">' + esc(en ? 'Suffixes' : '常见后缀') + '</span>' +
+			'<span class="zora-fd-guide-v"><code class="mono">' + esc(g.suffixes) + '</code></span>' +
+		'</div>' +
+		'<div class="zora-fd-guide-row">' +
+			'<span class="zora-fd-guide-k">' + esc(en ? 'Syntax & Limits' : '语法与限制') + '</span>' +
+			'<span class="zora-fd-guide-v">' + (en ? g.guideEn : g.guideZh) + '</span>' +
+		'</div>';
+}
+
+function getFeedEmptyChipText(kind) {
+	var g = FEED_GUIDE[kind] || FEED_GUIDE.ip;
+	return L('未选择文件 (' + g.suffixes + ')', 'No file selected (' + g.suffixes + ')');
+}
+
 function getDscpOptions() {
 	return [
 		{ v: 'ef',   l: L('EF (46) · 最高实时 / 1:11 语音游戏', 'EF (46) · Realtime Voice/Game (1:11)') },
@@ -1340,6 +1397,9 @@ return baseclass.extend({
 		var self = this;
 		var feeds = this.feedsList || [];
 		var intervals = getFeedIntervals();
+		var initKind = 'ip';
+		var initGuide = FEED_GUIDE[initKind];
+		var initFileTip = L('支持格式：', 'Supported: ') + initGuide.suffixes;
 
 		this.bodyEl.innerHTML =
 			'<div class="zora-settings-stack">' +
@@ -1348,19 +1408,20 @@ return baseclass.extend({
 					'<div class="zora-feed-form-grid">' +
 						'<label class="zora-field"><span>' + esc(L('订阅名称', 'Name')) + '</span><input type="text" class="zora-input" id="zora-fd-name" placeholder="' + esc(L('例如：Spamhaus DROP', 'e.g. Spamhaus DROP')) + '"></label>' +
 						'<label class="zora-field"><span>' + esc(L('规则类型', 'Type')) + '</span><select class="zora-select" id="zora-fd-kind"><option value="ip">' + esc(L('IP 列表 (nftables)', 'IP List (nftables)')) + '</option><option value="domain">' + esc(L('域名列表 (Dnsmasq)', 'Domain List (Dnsmasq)')) + '</option><option value="app">' + esc(L('应用特征列表', 'App Signatures')) + '</option><option value="geosite">' + esc(L('Geosite 域名包', 'Geosite Pack')) + '</option></select></label>' +
-						'<label class="zora-field zora-feed-url-col"><span>' + esc(L('订阅 URL', 'Feed URL')) + '</span><input type="text" class="zora-input mono" id="zora-fd-url" placeholder="https://... / file:///etc/zora/uploads/..."></label>' +
+						'<label class="zora-field zora-feed-url-col"><span>' + esc(L('订阅 URL', 'Feed URL')) + '</span><input type="text" class="zora-input mono" id="zora-fd-url" placeholder="' + esc(initGuide.placeholder) + '"></label>' +
 						'<div class="zora-field zora-feed-act-col"><span>&nbsp;</span><button type="button" class="btn-tactile is-primary" id="zora-fd-add">+ ' + esc(L('添加订阅', 'Add Feed')) + '</button></div>' +
 					'</div>' +
 					'<div class="zora-divider" style="margin:12px 0;"></div>' +
 					'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
-						'<label class="btn-tactile zora-file-label">' +
+						'<label class="btn-tactile zora-file-label" id="zora-fd-file-label" title="' + esc(initFileTip) + '">' +
 							'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>' +
 							'<span>' + esc(L('选择本地文件…', 'Choose local file...')) + '</span>' +
-							'<input type="file" id="zora-fd-file" hidden>' +
+							'<input type="file" id="zora-fd-file" title="' + esc(initFileTip) + '" hidden>' +
 						'</label>' +
-						'<span class="zora-file-chip mono" id="zora-fd-file-chip">' + esc(L('未选择文件 (.txt / .list / .cidr)', 'No file selected (.txt / .list / .cidr)')) + '</span>' +
+						'<span class="zora-file-chip mono" id="zora-fd-file-chip">' + esc(getFeedEmptyChipText(initKind)) + '</span>' +
 						'<button type="button" class="btn-tactile" id="zora-fd-upload" disabled style="flex-shrink:0;">' + esc(L('上传并导入', 'Upload & Import')) + '</button>' +
 					'</div>' +
+					'<div class="zora-fd-guide" id="zora-fd-guide">' + renderFeedGuideHtml(initKind) + '</div>' +
 				'</article>' +
 				'<article class="bento-card zora-set-card">' +
 					'<div class="card-head">' +
@@ -1398,9 +1459,30 @@ return baseclass.extend({
 				'</article>' +
 			'</div>';
 
+		var kindSel = document.getElementById('zora-fd-kind');
+		var urlInp = document.getElementById('zora-fd-url');
+		var guideEl = document.getElementById('zora-fd-guide');
+		var fileLbl = document.getElementById('zora-fd-file-label');
 		var fileInp = document.getElementById('zora-fd-file');
 		var fileChip = document.getElementById('zora-fd-file-chip');
 		var uploadBtn = document.getElementById('zora-fd-upload');
+
+		var syncFeedGuide = function() {
+			var kind = (kindSel && kindSel.value) || 'ip';
+			var g = FEED_GUIDE[kind] || FEED_GUIDE.ip;
+			var tip = L('支持格式：', 'Supported: ') + g.suffixes;
+			if (urlInp) urlInp.placeholder = g.placeholder;
+			if (fileInp) fileInp.title = tip;
+			if (fileLbl) fileLbl.title = tip;
+			if (fileChip && !(fileInp && fileInp.files && fileInp.files[0])) {
+				fileChip.textContent = getFeedEmptyChipText(kind);
+			}
+			if (guideEl) guideEl.innerHTML = renderFeedGuideHtml(kind);
+		};
+		if (kindSel) {
+			kindSel.addEventListener('change', syncFeedGuide);
+		}
+
 		if (fileInp && fileChip && uploadBtn) {
 			fileInp.addEventListener('change', function() {
 				var f = fileInp.files && fileInp.files[0];
@@ -1409,7 +1491,7 @@ return baseclass.extend({
 					fileChip.classList.add('has-file');
 					uploadBtn.disabled = false;
 				} else {
-					fileChip.textContent = L('未选择文件 (.txt / .list / .cidr)', 'No file selected (.txt / .list / .cidr)');
+					fileChip.textContent = getFeedEmptyChipText(kindSel ? kindSel.value : 'ip');
 					fileChip.classList.remove('has-file');
 					uploadBtn.disabled = true;
 				}
@@ -1417,7 +1499,7 @@ return baseclass.extend({
 			uploadBtn.addEventListener('click', function() {
 				var f = fileInp.files && fileInp.files[0];
 				if (!f) return;
-				var kind = document.getElementById('zora-fd-kind').value || 'ip';
+				var kind = (kindSel && kindSel.value) || 'ip';
 				var name = (document.getElementById('zora-fd-name').value || '').trim() || f.name;
 				var ext = (f.name.match(/\.[A-Za-z0-9]{1,8}$/) || ['.txt'])[0];
 				var stem = f.name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^_+/, '').slice(0, 44) || ('feed_' + Date.now());
@@ -1446,7 +1528,7 @@ return baseclass.extend({
 					self.renderFeeds();
 				}).catch(function(e) {
 					fileInp.value = '';
-					fileChip.textContent = L('未选择文件 (.txt / .list / .cidr)', 'No file selected (.txt / .list / .cidr)');
+					fileChip.textContent = getFeedEmptyChipText(kindSel ? kindSel.value : 'ip');
 					fileChip.classList.remove('has-file');
 					uploadBtn.disabled = true;
 					uploadBtn.textContent = L('上传并导入', 'Upload & Import');
