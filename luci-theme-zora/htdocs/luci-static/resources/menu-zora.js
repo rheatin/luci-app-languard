@@ -425,24 +425,11 @@ return baseclass.extend({
 
 	bindTopbar: function() {
 		var self = this;
-		var btnEdit = document.getElementById('zora-btn-edit-bento');
-		var btnAllMenu = document.getElementById('zora-btn-allmenu');
 		var btnCmd = document.getElementById('zora-btn-cmd');
 		var btnMode = document.getElementById('zora-btn-mode-toggle');
 		var btnLang = document.getElementById('zora-btn-lang-toggle');
 		var btnUpd = document.getElementById('zora-btn-update');
 
-		if (btnEdit) {
-			btnEdit.addEventListener('click', function() {
-				if (self.isZoraRoute()) {
-					window.dispatchEvent(new CustomEvent('zora:toggle-bento-edit'));
-				} else {
-					window.location.href = L.url('admin/zora') + '#edit';
-				}
-			});
-		}
-		if (btnAllMenu)
-			btnAllMenu.addEventListener('click', function() { self.openMenuDrawer(); });
 		if (btnCmd)
 			btnCmd.addEventListener('click', function() { self.openCommandPalette(); });
 		if (btnMode) {
@@ -569,12 +556,6 @@ return baseclass.extend({
 			document.querySelectorAll('[data-zora-nav]').forEach(function(el) {
 				el.classList.toggle('is-active', isZora && !isSettings);
 			});
-		}
-
-		var btnEdit = document.getElementById('zora-btn-edit-bento');
-		if (btnEdit) {
-			btnEdit.hidden = !(isZora && !isSettings);
-			btnEdit.classList.toggle('is-active', isZora && !isSettings && isEdit);
 		}
 
 		var menuDrawer = document.getElementById('zora-menu-drawer');
@@ -1230,20 +1211,6 @@ return baseclass.extend({
 	},
 
 	syncShellLocale: function() {
-		var btnEdit = document.getElementById('zora-btn-edit-bento');
-		if (btnEdit) {
-			btnEdit.title = T('nav.layout_title');
-			btnEdit.setAttribute('aria-label', T('nav.layout'));
-			var editSpan = btnEdit.querySelector('span');
-			if (editSpan) editSpan.textContent = T('nav.layout');
-		}
-		var btnAllMenu = document.getElementById('zora-btn-allmenu');
-		if (btnAllMenu) {
-			btnAllMenu.title = T('nav.menu_title');
-			btnAllMenu.setAttribute('aria-label', T('nav.menu'));
-			var menuSpan = btnAllMenu.querySelector('span');
-			if (menuSpan) menuSpan.textContent = T('nav.menu');
-		}
 		var btnCmd = document.getElementById('zora-btn-cmd');
 		if (btnCmd) {
 			btnCmd.title = T('nav.cmd_title');
