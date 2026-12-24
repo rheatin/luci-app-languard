@@ -457,7 +457,7 @@ return baseclass.extend({
 		var hasProxyDist = !!(d.proxy_active && proxyStats);
 		var thirdLbl = hasProxyDist ? zi18n.t('wp.dist_proxy') : zi18n.t('wp.dist_drops');
 		var thirdVal = hasProxyDist
-			? (fmtMsNum(proxyStats.avg) + ' / ' + fmtMsNum(proxyStats.p95) + ' ms')
+			? (fmtMsNum(proxyStats.avg) + ' / ' + fmtMsNum(proxyStats.max) + ' ms')
 			: ('+' + deltaDrops);
 		var thirdValCls = (!hasProxyDist && deltaDrops > 0) ? ' is-warn' : '';
 		var thirdTitle = hasProxyDist
@@ -533,10 +533,10 @@ return baseclass.extend({
 
 		box.innerHTML =
 			'<div class="zora-wp-kpis tabular">' +
-				'<div class="zora-wp-kpi">' +
-					'<span class="zora-kpi-lbl">' + (en ? 'Domestic RTT' : '国内 RTT') + '</span>' +
+				'<div class="zora-wp-kpi" title="' + esc('223.5.5.5 · ' + jitterSub) + '">' +
+					'<span class="zora-kpi-lbl">' + (en ? 'WAN Ping' : '宽带延迟') + '</span>' +
 					'<span class="zora-kpi-val">' + esc(cnVal) + '</span>' +
-					'<span class="zora-kpi-sub" title="' + esc(jitterSub) + '">' + esc(jitterSub) + '</span>' +
+					'<span class="zora-kpi-sub" title="' + esc('223.5.5.5 · ' + jitterSub) + '">' + esc(jitterSub) + '</span>' +
 				'</div>' +
 				'<div class="zora-wp-kpi">' +
 					'<span class="zora-kpi-lbl">' + (en ? 'DNS Latency' : 'DNS 耗时') + '</span>' +
