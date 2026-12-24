@@ -1827,6 +1827,109 @@ end)()
 		and after_clr.entries[1].msg == "event log cleared")
 end)()
 
+-- ---------- 13. tagview conntrack marked-flow parsing ----------
+;(function()
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	check("HANDLERS.tagview declares marked_flows in arrays",
+		core_src:find('tagview%s*=.-arrays%s*=%s*{[^}]*"marked_flows"') ~= nil)
+
+	local dscp_s = core_src:find("local DSCP_NAMES = {", 1, true)
+	local dscp_e = core_src:find("local DSCP_ROLE = {", 1, true)
+	local fn_s = core_src:find("function IDX.parse_tagview_conntrack(", 1, true)
+	local fn_e = core_src:find("function methods.tagview()", 1, true)
+	check("zora.core parse_tagview_conntrack block located for harness",
+		dscp_s ~= nil and dscp_e ~= nil and fn_s ~= nil and fn_e ~= nil and fn_e > fn_s)
+
+	if dscp_s and dscp_e and fn_s and fn_e then
+		local chunk = [[
+			local IDX = {}
+			function IDX.ip_alias(apps, ip)
+				return (apps and apps.aliases and apps.aliases[ip]) or ""
+			end
+		]] .. core_src:sub(dscp_s, dscp_e - 1) .. "\n" .. core_src:sub(fn_s, fn_e - 1) .. "\nreturn IDX.parse_tagview_conntrack\n"
+		local loader, lerr = loadstring(chunk, "zora_tagview_harness")
+		check("zora.core parse_tagview_conntrack harness compiles", loader ~= nil and lerr == nil)
+		if loader then
+			local parse_ct = loader()
+			local dns_ips = {
+				["1.1.1.1"] = { h = "one.one.one.one", t = 1700000000 },
+				["159.223.2.137"] = { h = "", t = 1700000000 },
+			}
+			local mock_apps = {
+				aliases = {
+					["8.8.8.8"] = "dns.google",
+					["159.223.2.137"] = "peer.example.net",
+				},
+			}
+
+			-- 13a. Basic ef/cs5/af11/cs0/unmapped/ipv6/direction/byte-sum/tie-break verification
+			local sample = table.concat({
+				-- cs0 (mark=128 -> dscp 0) and mark=0 must be skipped from marked_flows
+				"ipv4     2 tcp      6 432000 ESTABLISHED src=192.168.1.20 dst=93.184.216.34 sport=51000 dport=443 packets=10 bytes=99999 src=93.184.216.34 dst=192.168.1.20 sport=443 dport=51000 packets=10 bytes=99999 [ASSURED] mark=128 zone=0 use=2",
+				"ipv4     2 udp      17 30 src=192.168.1.21 dst=9.9.9.9 sport=52000 dport=53 packets=1 bytes=60 src=9.9.9.9 dst=192.168.1.21 sport=53 dport=52000 packets=1 bytes=120 mark=0 zone=0 use=2",
+				-- ef (mark=174 -> dscp 46), outbound LAN -> WAN, bytes=1000+2500=3500, dns_ips hit
+				"ipv4     2 udp      17 120 src=192.168.1.50 dst=1.1.1.1 sport=55555 dport=443 packets=5 bytes=1000 src=1.1.1.1 dst=192.168.1.50 sport=443 dport=55555 packets=8 bytes=2500 [ASSURED] mark=174 zone=0 use=2",
+				-- af11 (mark=138 -> dscp 10), bytes=516+1296=1812, empty dns_ips falls back to ip_alias
+				"ipv4     2 udp      17 150 src=192.168.1.90 dst=159.223.2.137 sport=34567 dport=6881 packets=4 bytes=516 src=159.223.2.137 dst=192.168.1.90 sport=6881 dport=34567 packets=4 bytes=1296 [ASSURED] mark=138 zone=0 use=2",
+				-- cs5 (mark=168 -> dscp 40), inbound WAN -> LAN (dst is LAN -> client_ip=192.168.1.88, rem_ip=8.8.8.8), bytes=400+600=1000
+				"ipv4     2 udp      17 40 src=8.8.8.8 dst=192.168.1.88 sport=53 dport=53000 packets=2 bytes=400 src=192.168.1.88 dst=8.8.8.8 sport=53000 dport=53 packets=2 bytes=600 mark=168 zone=0 use=2",
+				-- tie-break on equal bytes=500: cs5 (40) vs ef (46) -> ef must sort before cs5
+				"ipv4     2 icmp     1 6 src=192.168.1.176 dst=119.29.29.29 type=8 code=0 id=1 packets=2 bytes=250 src=119.29.29.29 dst=116.147.152.53 type=0 code=0 id=1 packets=2 bytes=250 mark=168 zone=0 use=2",
+				"ipv4     2 udp      17 16 src=116.147.152.53 dst=223.5.5.5 sport=44471 dport=53 packets=2 bytes=200 src=223.5.5.5 dst=116.147.152.53 sport=53 dport=44471 packets=2 bytes=300 mark=174 zone=0 use=2",
+				-- unmapped dscp (mark=131 -> dscp 3 -> "0x03")
+				"ipv4     2 tcp      6 60 ESTABLISHED src=192.168.1.99 dst=4.2.2.1 sport=40000 dport=80 packets=1 bytes=100 src=4.2.2.1 dst=192.168.1.99 sport=80 dport=40000 packets=1 bytes=150 mark=131 zone=0 use=2",
+				-- ipv6 marked flow counts in total/dscp but not IPv4 marked_flows
+				"ipv6     10 tcp     6 13 TIME_WAIT src=2408:823c::1 dst=2406:da18::1 sport=443 dport=55555 packets=1 bytes=9000 src=2406:da18::1 dst=2408:823c::1 sport=55555 dport=443 packets=1 bytes=9000 mark=174 zone=0 use=2",
+			}, "\n")
+
+			local mlist, total, top_flows, marked_total = parse_ct(sample:gmatch("[^\n]+"), "192.168.1.", dns_ips, mock_apps)
+			check("tagview parser counts all conntrack lines in total and skips cs0/ipv6 in marked_total",
+				total == 9 and marked_total == 6 and #top_flows == 6 and #mlist == 5)
+			check("tagview parser sums both directions and enriches ef flow from dns_ips",
+				top_flows[1].dscp == 46 and top_flows[1].dscp_name == "ef"
+				and top_flows[1].proto == "udp" and top_flows[1].src == "192.168.1.50"
+				and top_flows[1].dst == "1.1.1.1" and top_flows[1].dport == 443
+				and top_flows[1].domain == "one.one.one.one" and top_flows[1].bytes == 3500)
+			check("tagview parser parses af11 and falls back to IDX.ip_alias when dns_ips entry empty",
+				top_flows[2].dscp == 10 and top_flows[2].dscp_name == "af11"
+				and top_flows[2].dst == "159.223.2.137" and top_flows[2].domain == "peer.example.net"
+				and top_flows[2].bytes == 1812)
+			check("tagview parser identifies LAN client on inbound flow and enriches via ip_alias",
+				top_flows[3].dscp == 40 and top_flows[3].dscp_name == "cs5"
+				and top_flows[3].src == "192.168.1.88" and top_flows[3].dst == "8.8.8.8"
+				and top_flows[3].domain == "dns.google" and top_flows[3].bytes == 1000)
+			check("tagview parser tie-breaks equal bytes by dscp descending (ef > cs5) and keeps fallback dst",
+				top_flows[4].bytes == 500 and top_flows[4].dscp == 46 and top_flows[4].src == "116.147.152.53" and top_flows[4].dst == "223.5.5.5"
+				and top_flows[5].bytes == 500 and top_flows[5].dscp == 40 and top_flows[5].proto == "icmp" and top_flows[5].dport == 0)
+			check("tagview parser formats unknown dscp as hex 0x%02x",
+				top_flows[6].dscp == 3 and top_flows[6].dscp_name == "0x03" and top_flows[6].bytes == 250)
+
+			-- 13b. Top-12 cap and descending sort on 16 marked flows
+			local many = {}
+			for i = 1, 16 do
+				local b_up = i * 100
+				local b_dn = i * 50
+				local mk = (i % 2 == 0) and 174 or 138 -- ef or af11
+				many[#many + 1] = string.format(
+					"ipv4     2 tcp      6 60 ESTABLISHED src=192.168.1.%d dst=198.51.100.%d sport=40000 dport=443 packets=2 bytes=%d src=198.51.100.%d dst=192.168.1.%d sport=443 dport=40000 packets=2 bytes=%d mark=%d zone=0 use=2",
+					10 + i, i, b_up, i, 10 + i, b_dn, mk)
+			end
+			-- Add one cs0 line with huge bytes to prove it never enters top 12
+			many[#many + 1] = "ipv4     2 tcp      6 60 ESTABLISHED src=192.168.1.2 dst=198.51.100.99 sport=40000 dport=443 packets=99 bytes=9999999 src=198.51.100.99 dst=192.168.1.2 sport=443 dport=40000 packets=99 bytes=9999999 mark=128 zone=0 use=2"
+			local big_text = table.concat(many, "\n")
+			local _, big_total, big_top, big_marked = parse_ct(big_text:gmatch("[^\n]+"), "192.168.1.", {}, nil)
+			local desc_ok = true
+			for i = 2, #big_top do
+				if big_top[i - 1].bytes < big_top[i].bytes then desc_ok = false end
+			end
+			check("tagview parser caps marked_flows at top 12 sorted descending while tracking full marked_total",
+				big_total == 17 and big_marked == 16 and #big_top == 12
+				and desc_ok and big_top[1].bytes == 2400 and big_top[1].dst == "198.51.100.16"
+				and big_top[12].bytes == 750 and big_top[12].dst == "198.51.100.5")
+		end
+	end
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))

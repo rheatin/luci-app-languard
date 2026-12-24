@@ -2585,7 +2585,89 @@ function methods.groupfinals()
 	         n_final = n_final, n_direct = n_direct }
 end
 
+-- 解析 /proc/net/nf_conntrack: 汇总全量 DSCP 分布，并提取非零 DSCP (qosmate/zora_tag) 的 IPv4 标记流。
+-- 挂在 IDX 表下避免增加顶层 local (Lua 5.1 200-local 限制)，同时也便于单元测试直接调用。
+function IDX.parse_tagview_conntrack(lines_iter, prefix, dns_ips, apps)
+	local marks, total = {}, 0
+	local marked_flows, marked_total = {}, 0
+	if not lines_iter then
+		return {}, 0, {}, 0
+	end
+	for line in lines_iter do
+		local m = tonumber(line:match("mark=(%d+)"))
+		if m then
+			total = total + 1
+			local dscp = m % 64
+			local has = (m - dscp) >= 128
+			local dn = DSCP_NAMES[dscp] or string.format("0x%02x", dscp)
+			local key = tostring(dscp)
+			if not marks[key] then
+				marks[key] = { dscp = dscp, name = dn, marked = has, count = 0 }
+			end
+			marks[key].count = marks[key].count + 1
+
+			if dscp > 0 then
+				local proto = line:match("^ipv4%s+2%s+(%S+)")
+				if proto then
+					local s_ip = line:match("src=(%d+%.%d+%.%d+%.%d+)")
+					local d_ip = line:match("dst=(%d+%.%d+%.%d+%.%d+)")
+					if s_ip and d_ip then
+						local dport = tonumber(line:match("dport=(%d+)")) or 0
+						local tot_bytes = 0
+						for b in line:gmatch("bytes=(%d+)") do
+							tot_bytes = tot_bytes + (tonumber(b) or 0)
+						end
+						local s_lan = prefix and prefix ~= "" and s_ip:sub(1, #prefix) == prefix
+						local d_lan = prefix and prefix ~= "" and d_ip:sub(1, #prefix) == prefix
+						local client_ip, rem_ip = s_ip, d_ip
+						if d_lan and not s_lan then
+							client_ip, rem_ip = d_ip, s_ip
+						end
+						local dom = ""
+						if type(dns_ips) == "table" and type(dns_ips[rem_ip]) == "table" and dns_ips[rem_ip].h and dns_ips[rem_ip].h ~= "" then
+							dom = dns_ips[rem_ip].h
+						elseif apps then
+							dom = IDX.ip_alias(apps, rem_ip) or ""
+						end
+						marked_total = marked_total + 1
+						marked_flows[#marked_flows + 1] = {
+							dscp = dscp,
+							dscp_name = dn,
+							proto = proto,
+							src = client_ip,
+							dst = rem_ip,
+							dport = dport,
+							domain = dom,
+							bytes = tot_bytes,
+						}
+					end
+				end
+			end
+		end
+	end
+
+	local mlist = {}
+	for _, v in pairs(marks) do mlist[#mlist + 1] = v end
+	table.sort(mlist, function(a, b) return a.count > b.count end)
+
+	table.sort(marked_flows, function(a, b)
+		if a.bytes ~= b.bytes then return a.bytes > b.bytes end
+		if a.dscp ~= b.dscp then return a.dscp > b.dscp end
+		return (a.dst or "") < (b.dst or "")
+	end)
+	local top_flows = {}
+	local cap = #marked_flows < 12 and #marked_flows or 12
+	for i = 1, cap do
+		top_flows[i] = marked_flows[i]
+	end
+	return mlist, total, top_flows, marked_total
+end
+
 function methods.tagview()
+	local dns_ips = load_json_map("/tmp/zora-dns-ips.json", function() return {} end)
+	local apps = load_apps()
+	local prefix = lan_prefix()
+
 	-- 1) nft 规则命中。counter 的输出是 "counter packets N bytes M"
 	local rules = {}
 	for line in (sys.exec("nft list table inet zora_tag 2>/dev/null") or ""):gmatch("[^\n]+") do
@@ -2626,28 +2708,17 @@ function methods.tagview()
 	end
 	table.sort(clist, function(a, b) return a.cls < b.cls end)
 
-	-- 3) conntrack 的 DSCP 分布
-	local marks, total = {}, 0
-	for line in (sys.exec("grep -o 'mark=[0-9]*' /proc/net/nf_conntrack 2>/dev/null") or ""):gmatch("[^\n]+") do
-		local m = tonumber(line:match("mark=(%d+)"))
-		if m then
-			total = total + 1
-			local dscp = m % 64
-			local has = (m - dscp) >= 128
-			local key = tostring(dscp)
-			if not marks[key] then
-				marks[key] = { dscp = dscp, name = DSCP_NAMES[dscp] or ("0x" .. string.format("%02x", dscp)),
-				               marked = has, count = 0 }
-			end
-			marks[key].count = marks[key].count + 1
-		end
+	-- 3) conntrack 的 DSCP 分布 + postrouting 实际标记流 (qosmate / zora_tag)
+	local mlist, total, top_flows, marked_total = {}, 0, {}, 0
+	local cf = io.open("/proc/net/nf_conntrack", "r")
+	if cf then
+		mlist, total, top_flows, marked_total = IDX.parse_tagview_conntrack(cf:lines(), prefix, dns_ips, apps)
+		cf:close()
 	end
-	local mlist = {}
-	for _, v in pairs(marks) do mlist[#mlist + 1] = v end
-	table.sort(mlist, function(a, b) return a.count > b.count end)
 
 	return { success = true, running = true,
-	         rules = rules, classes = clist, dscp = mlist, total_flows = total }
+	         rules = rules, classes = clist, dscp = mlist, total_flows = total,
+	         marked_total = marked_total, marked_flows = top_flows }
 end
 
 -- 轻量的 QoS 刷新:同步 10s 应用流量统计并按需更新 QoS 规则。
@@ -5832,7 +5903,7 @@ local HANDLERS = {
 	stuncheck          = { f = function() return methods.stuncheck and methods.stuncheck() or err("traffic module missing") end, arrays = { "results" } },
 	gameqosget       = { f = function() return methods.gameqosget() end, arrays = { "devices", "extra_ports" } },
 	qosrefresh       = { f = function() return methods.qosrefresh() end, audit = "daemon" },
-	tagview          = { f = function() return methods.tagview() end, arrays = { "rules", "classes", "dscp" } },
+	tagview          = { f = function() return methods.tagview() end, arrays = { "rules", "classes", "dscp", "marked_flows" } },
 	flows            = { f = function() return methods.flows() end, arrays = { "flows", "by_outbound", "by_dscp" } },
 	groupfinals      = { f = function() return methods.groupfinals() end, arrays = { "groups" } },
 	probeurl         = { f = function() return methods.probeurl(req.host) end },
