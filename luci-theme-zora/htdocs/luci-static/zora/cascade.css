@@ -164,8 +164,8 @@ svg {
 	--accent-soft: rgba(37, 99, 216, 0.11);
 	--accent-glow: rgba(37, 99, 216, 0.24);
 
-	--ok: #15803D;
-	--ok-soft: rgba(21, 128, 61, 0.11);
+	--ok: #047857;
+	--ok-soft: rgba(4, 120, 87, 0.12);
 	--warn: #B45309;
 	--warn-soft: rgba(180, 83, 9, 0.12);
 	--danger: #C4243B;
@@ -173,20 +173,20 @@ svg {
 
 	--direct-down: #3668D6;
 	--direct-up: #6E95E8;
-	--proxy-down: #0F766E;
+	--proxy-down: #0B6B63;
 	--proxy-up: #0D9488;
 
 	/* Light Surface: Luminous Crystal Glass */
 	--canvas-bg: #ECEFF5;
 
-	--ink-primary: rgba(12, 15, 22, 0.92);
-	--ink-secondary: rgba(15, 19, 28, 0.66);
-	--ink-muted: rgba(15, 19, 28, 0.52);
+	--ink-primary: rgba(12, 15, 22, 0.94);
+	--ink-secondary: rgba(15, 23, 42, 0.78);
+	--ink-muted: rgba(15, 23, 42, 0.64);
 
 	/* 3-Tier Optical Vibrancy & Directional Fresnel Rims */
 	--glass-blur-1: blur(22px) saturate(195%) brightness(1.06);
 	--glass-blur-2: blur(34px) saturate(225%) brightness(1.10);
-	--glass-blur-3: blur(42px) saturate(220%) brightness(1.08);
+	--glass-blur-3: blur(36px) saturate(210%) brightness(1.06);
 	--fresnel-tier1: linear-gradient(155deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.28) 38%, rgba(255, 255, 255, 0.08) 68%, rgba(255, 255, 255, 0.46) 100%);
 	--fresnel-tier2: linear-gradient(150deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.48) 36%, rgba(255, 255, 255, 0.14) 68%, rgba(255, 255, 255, 0.68) 100%);
 	--fresnel-tier3: linear-gradient(150deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.44) 38%, rgba(255, 255, 255, 0.12) 68%, rgba(255, 255, 255, 0.62) 100%);
@@ -229,11 +229,11 @@ svg {
 	--gem-primary-shadow-hover: inset 0 1px 1px rgba(255, 255, 255, 0.52), inset 0 -1px 1px rgba(10, 32, 96, 0.24), 0 8px 22px -4px rgba(37, 99, 216, 0.54), 0 2px 5px rgba(37, 99, 216, 0.26);
 
 	/* Tier 3: Transient Overlays */
-	--overlay-bg: rgba(252, 254, 255, 0.72);
-	--overlay-fill: linear-gradient(162deg, rgba(255, 255, 255, 0.78) 0%, rgba(247, 250, 255, 0.66) 100%);
-	--overlay-border: rgba(255, 255, 255, 0.66);
-	--overlay-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.96), inset 0 -1px 1px rgba(255, 255, 255, 0.36), 0 24px 60px -12px rgba(15, 23, 42, 0.22), 0 4px 14px -2px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.10);
-	--popover-bg: rgba(252, 254, 255, 0.74);
+	--overlay-bg: rgba(255, 255, 255, 0.68);
+	--overlay-fill: linear-gradient(162deg, rgba(255, 255, 255, 0.72) 0%, rgba(244, 249, 255, 0.58) 100%);
+	--overlay-border: rgba(255, 255, 255, 0.62);
+	--overlay-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.94), inset 0 -1px 1px rgba(255, 255, 255, 0.34), 0 24px 60px -12px rgba(15, 23, 42, 0.22), 0 4px 14px -2px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.10);
+	--popover-bg: linear-gradient(162deg, rgba(255, 255, 255, 0.70) 0%, rgba(244, 249, 255, 0.58) 100%);
 	--option-bg: #FFFFFF;
 
 	--scrim-bg: rgba(15, 19, 28, 0.26);
@@ -245,9 +245,9 @@ svg {
 	--background-color-high: rgba(255, 255, 255, 0.62);
 	--background-color-medium: rgba(15, 23, 42, 0.048);
 	--background-color-low: #ECEFF5;
-	--text-color-high: rgba(12, 15, 22, 0.92);
-	--text-color-medium: rgba(15, 19, 28, 0.66);
-	--text-color-low: rgba(15, 19, 28, 0.52);
+	--text-color-high: rgba(12, 15, 22, 0.94);
+	--text-color-medium: rgba(15, 23, 42, 0.78);
+	--text-color-low: rgba(15, 23, 42, 0.64);
 	--border-color-high: rgba(15, 23, 42, 0.16);
 	--border-color-medium: rgba(15, 23, 42, 0.10);
 	--border-color-low: rgba(15, 23, 42, 0.085);
@@ -257,7 +257,7 @@ svg {
 	--on-primary-color: #FFFFFF;
 	--error-color-high: #C4243B;
 	--warn-color-high: #B45309;
-	--success-color-high: #15803D;
+	--success-color-high: #047857;
 }
 
 /* Dark Mode: Apple Obsidian Liquid Glass */
@@ -313,9 +313,9 @@ html[data-darkmode="true"] {
 	--surface-tile-foot: rgba(255, 255, 255, 0.035);
 	--hatch-bg: var(--hairline);
 
-	--pill-raised-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.20) 0%, rgba(255, 255, 255, 0.11) 100%);
-	--pill-raised-border: rgba(255, 255, 255, 0.24);
-	--pill-raised-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), inset 0 -1px 1px rgba(0, 0, 0, 0.22), 0 4px 12px -2px rgba(0, 0, 0, 0.38);
+	--pill-raised-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.27) 0%, rgba(255, 255, 255, 0.14) 100%);
+	--pill-raised-border: rgba(255, 255, 255, 0.32);
+	--pill-raised-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.42), inset 0 -1px 1px rgba(0, 0, 0, 0.24), 0 4px 14px -2px rgba(0, 0, 0, 0.42);
 
 	--pill-flat-bg: rgba(255, 255, 255, 0.05);
 	--pill-flat-border: rgba(255, 255, 255, 0.085);
@@ -1103,9 +1103,9 @@ html[data-darkmode="true"] {
 		font-size: 12px;
 		font-weight: 500;
 		color: var(--ink-secondary);
-		background: var(--surface-recessed);
-		border: 1px solid transparent;
-		box-shadow: none;
+		background: rgba(255, 255, 255, 0.60);
+		border: 1px solid rgba(15, 23, 42, 0.10);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80);
 		cursor: pointer;
 		white-space: nowrap;
 		flex-shrink: 0;
@@ -1114,7 +1114,8 @@ html[data-darkmode="true"] {
 	@media (hover: hover) and (pointer: fine) {
 		.micro-pill:hover {
 			color: var(--ink-primary);
-			background: var(--surface-recessed-hover);
+			background: rgba(255, 255, 255, 0.80);
+			border-color: rgba(15, 23, 42, 0.16);
 		}
 	}
 	.micro-pill:active { transform: scale(0.96); transition-duration: 90ms; }
@@ -1122,6 +1123,7 @@ html[data-darkmode="true"] {
 		color: var(--ink-muted);
 		background: var(--surface-recessed);
 		border-color: var(--hairline);
+		box-shadow: none;
 		opacity: 0.72;
 		cursor: not-allowed;
 		pointer-events: none;
@@ -1129,7 +1131,23 @@ html[data-darkmode="true"] {
 	}
 	.micro-pill.is-live {
 		color: var(--ink-primary);
-		background: var(--surface-recessed-hover);
+		background: rgba(255, 255, 255, 0.74);
+		border-color: rgba(15, 23, 42, 0.12);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .micro-pill {
+		background: rgba(255, 255, 255, 0.06);
+		border-color: rgba(255, 255, 255, 0.11);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .micro-pill:hover {
+			background: rgba(255, 255, 255, 0.12);
+			border-color: rgba(255, 255, 255, 0.20);
+		}
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .micro-pill.is-live {
+		background: rgba(255, 255, 255, 0.11);
+		border-color: rgba(255, 255, 255, 0.16);
 	}
 	.micro-pill.zora-icon-pill {
 		width: 30px;
@@ -1473,37 +1491,51 @@ html[data-darkmode="true"] {
 		height: 20px;
 		padding: 0 7px;
 		border-radius: 999px;
-		background: var(--surface-recessed);
+		background: rgba(255, 255, 255, 0.62);
 		color: var(--ink-secondary);
-		border: none;
+		border: 1px solid rgba(15, 23, 42, 0.10);
 		font-size: 11px;
 		font-weight: 500;
 		flex-shrink: 0;
 		white-space: nowrap;
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .flow-status-pill {
+		background: var(--surface-recessed);
+		border-color: rgba(255, 255, 255, 0.08);
 		box-shadow: none;
 	}
 	.flow-status-pill.is-proxy {
-		background: rgba(15, 118, 110, 0.09);
+		background: linear-gradient(0deg, rgba(11, 107, 99, 0.11), rgba(11, 107, 99, 0.11)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(11, 107, 99, 0.22);
 		color: var(--proxy-down);
 	}
 	html[data-zora-mode="dark"] .flow-status-pill.is-proxy,
 	html[data-darkmode="true"] .flow-status-pill.is-proxy {
 		color: var(--proxy-up);
 		background: rgba(44, 197, 179, 0.13);
+		border-color: rgba(44, 197, 179, 0.22);
 	}
 	.flow-status-pill.is-blocked {
-		background: var(--danger-soft);
+		background: linear-gradient(0deg, var(--danger-soft), var(--danger-soft)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(196, 36, 59, 0.22);
 		color: var(--danger);
 	}
 	.flow-status-pill.is-new {
-		background: var(--warn-soft);
+		background: linear-gradient(0deg, var(--warn-soft), var(--warn-soft)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(180, 83, 9, 0.24);
 		color: var(--warn);
 	}
+	html[data-zora-mode="dark"] .flow-status-pill.is-new,
+	html[data-darkmode="true"] .flow-status-pill.is-new {
+		background: var(--warn-soft);
+		border-color: rgba(240, 180, 76, 0.24);
+	}
 	.flow-status-pill.is-limit-glass {
-		background: var(--accent-soft);
-		border: none;
+		background: linear-gradient(0deg, var(--accent-soft), var(--accent-soft)), rgba(255, 255, 255, 0.64);
+		border: 1px solid rgba(37, 99, 216, 0.22);
 		color: var(--accent);
-		box-shadow: none;
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
 		cursor: pointer;
 		transition: transform 140ms var(--ease-spring), background-color 160ms var(--ease-out);
 	}
@@ -1511,6 +1543,8 @@ html[data-darkmode="true"] {
 	html[data-zora-mode="dark"] .flow-status-pill.is-limit-glass,
 	html[data-darkmode="true"] .flow-status-pill.is-limit-glass {
 		background: var(--accent-soft);
+		border-color: rgba(104, 158, 255, 0.24);
+		box-shadow: none;
 		color: var(--accent-bright);
 	}
 
@@ -2044,9 +2078,9 @@ html[data-darkmode="true"] {
 		font-size: 11.5px;
 		font-weight: 500;
 		color: var(--ink-secondary);
-		background: var(--surface-recessed);
-		border: 1px solid var(--hairline);
-		box-shadow: none;
+		background: rgba(255, 255, 255, 0.60);
+		border: 1px solid rgba(15, 23, 42, 0.11);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82);
 		cursor: pointer;
 		transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 150ms var(--ease-spring);
 		flex: 1 1 auto;
@@ -2057,8 +2091,19 @@ html[data-darkmode="true"] {
 	@media (hover: hover) and (pointer: fine) {
 		.orb-action-pill:hover:not(:disabled) {
 			color: var(--ink-primary);
-			background: var(--surface-recessed-hover);
-			border-color: var(--hairline-strong);
+			background: rgba(255, 255, 255, 0.80);
+			border-color: rgba(15, 23, 42, 0.17);
+		}
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .orb-action-pill {
+		background: rgba(255, 255, 255, 0.055);
+		border-color: rgba(255, 255, 255, 0.11);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .orb-action-pill:hover:not(:disabled) {
+			background: rgba(255, 255, 255, 0.11);
+			border-color: rgba(255, 255, 255, 0.20);
 		}
 	}
 	.orb-action-pill:active:not(:disabled) { transform: scale(0.96); }
@@ -3768,13 +3813,16 @@ html[data-darkmode="true"] {
 		padding: 5px 12px;
 		font-size: 12px;
 		font-weight: 500;
-		color: var(--ink-muted);
+		color: var(--ink-secondary);
 		border-radius: 999px;
 		border: 1px solid transparent;
 		background: transparent;
 		cursor: pointer;
 		white-space: nowrap;
 		transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), transform 180ms var(--ease-spring);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .seg-btn {
+		color: rgba(235, 240, 250, 0.78);
 	}
 	.seg-btn:active { transform: scale(0.96); transition-duration: 90ms; }
 	.seg-btn.is-active {
@@ -3785,7 +3833,8 @@ html[data-darkmode="true"] {
 		box-shadow: var(--pill-raised-shadow);
 	}
 
-	.badge-pill {
+	.badge-pill,
+	.status-pill {
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -3794,15 +3843,58 @@ html[data-darkmode="true"] {
 		border-radius: 999px;
 		font-size: 11px;
 		font-weight: 500;
-		background: var(--surface-recessed);
+		background: rgba(255, 255, 255, 0.62);
+		border: 1px solid rgba(15, 23, 42, 0.10);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
 		color: var(--ink-secondary);
 		white-space: nowrap;
 		flex-shrink: 0;
 	}
-	.badge-pill.is-ok { background: var(--ok-soft); color: var(--ok); }
-	.badge-pill.is-warn { background: var(--warn-soft); color: var(--warn); }
-	.badge-pill.is-danger { background: var(--danger-soft); color: var(--danger); }
-	.badge-pill.is-accent { background: var(--accent-soft); color: var(--accent); }
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .badge-pill,
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .status-pill {
+		background: var(--surface-recessed);
+		border-color: rgba(255, 255, 255, 0.09);
+		box-shadow: none;
+	}
+	.badge-pill.is-ok,
+	.status-pill.is-ok {
+		background: linear-gradient(0deg, var(--ok-soft), var(--ok-soft)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(4, 120, 87, 0.22);
+		color: var(--ok);
+	}
+	.badge-pill.is-warn,
+	.status-pill.is-warn {
+		background: linear-gradient(0deg, var(--warn-soft), var(--warn-soft)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(180, 83, 9, 0.24);
+		color: var(--warn);
+	}
+	.badge-pill.is-danger,
+	.status-pill.is-danger {
+		background: linear-gradient(0deg, var(--danger-soft), var(--danger-soft)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(196, 36, 59, 0.22);
+		color: var(--danger);
+	}
+	.badge-pill.is-accent,
+	.status-pill.is-accent {
+		background: linear-gradient(0deg, var(--accent-soft), var(--accent-soft)), rgba(255, 255, 255, 0.64);
+		border-color: rgba(37, 99, 216, 0.22);
+		color: var(--accent);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .badge-pill.is-ok,
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .status-pill.is-ok {
+		background: var(--ok-soft);
+		border-color: rgba(70, 211, 154, 0.22);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .badge-pill.is-warn,
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .status-pill.is-warn {
+		background: var(--warn-soft);
+		border-color: rgba(240, 180, 76, 0.24);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .badge-pill.is-accent,
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .status-pill.is-accent {
+		background: var(--accent-soft);
+		border-color: rgba(104, 158, 255, 0.24);
+	}
 
 	.btn-tactile {
 		display: inline-flex;
@@ -3858,14 +3950,30 @@ html[data-darkmode="true"] {
 		font-size: 12px;
 		font-weight: 500;
 		color: var(--ink-secondary);
-		background: transparent;
-		border: 1px solid var(--hairline);
+		background: rgba(255, 255, 255, 0.58);
+		border: 1px solid rgba(15, 23, 42, 0.10);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
 		white-space: nowrap;
 		flex-shrink: 0;
 		cursor: pointer;
 		transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 180ms var(--ease-spring);
 	}
-	.btn-ghost:hover { background: var(--surface-recessed-hover); border-color: var(--hairline-strong); color: var(--ink-primary); }
+	.btn-ghost:hover {
+		background: rgba(255, 255, 255, 0.80);
+		border-color: rgba(15, 23, 42, 0.18);
+		color: var(--ink-primary);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .btn-ghost {
+		color: rgba(235, 240, 250, 0.78);
+		background: rgba(255, 255, 255, 0.06);
+		border-color: rgba(255, 255, 255, 0.12);
+		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .btn-ghost:hover {
+		background: rgba(255, 255, 255, 0.12);
+		border-color: rgba(255, 255, 255, 0.22);
+		color: var(--ink-primary);
+	}
 	.btn-ghost:active { transform: scale(0.96); transition-duration: 90ms; }
 
 	.zora-input, .zora-select {
@@ -5325,12 +5433,12 @@ html[data-darkmode="true"] {
 		font-weight: 500;
 		line-height: 1.35;
 		letter-spacing: -0.005em;
-		color: rgba(12, 15, 22, 0.86);
-		background: linear-gradient(165deg, rgba(255, 255, 255, 0.68) 0%, rgba(246, 250, 255, 0.54) 100%);
-		backdrop-filter: blur(22px) saturate(195%) brightness(1.06);
-		-webkit-backdrop-filter: blur(22px) saturate(195%) brightness(1.06);
-		border: 1px solid rgba(255, 255, 255, 0.64);
-		box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.90), 0 8px 22px -6px rgba(15, 23, 42, 0.18), 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+		color: rgba(12, 15, 22, 0.88);
+		background: linear-gradient(165deg, rgba(255, 255, 255, 0.68) 0%, rgba(242, 248, 255, 0.50) 100%);
+		backdrop-filter: blur(36px) saturate(210%) brightness(1.06);
+		-webkit-backdrop-filter: blur(36px) saturate(210%) brightness(1.06);
+		border: 1px solid rgba(255, 255, 255, 0.56);
+		box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.86), 0 8px 22px -6px rgba(15, 23, 42, 0.22), 0 0 0 0.5px rgba(15, 23, 42, 0.08);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -5420,9 +5528,9 @@ html[data-darkmode="true"] {
 		padding: 10px 14px;
 		border-radius: 14px;
 		font-size: 14px;
-		background: rgba(255, 255, 255, 0.56);
-		border: 1px solid rgba(15, 23, 42, 0.12);
-		box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 0 rgba(255, 255, 255, 0.68);
+		background: rgba(255, 255, 255, 0.52);
+		border: 1px solid rgba(15, 23, 42, 0.13);
+		box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08), inset 0 -1px 0 rgba(255, 255, 255, 0.75);
 		transition: background-color 160ms var(--ease-apple), border-color 160ms var(--ease-apple), box-shadow 160ms var(--ease-apple);
 	}
 	body.zora-blank-page #modal_overlay > .modal .cbi-value-field input:focus {
@@ -5761,6 +5869,20 @@ html[data-darkmode="true"] {
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 150ms var(--ease-apple), transform 150ms var(--ease-apple);
+	}
+	html[data-zora-mode="dark"] .glass-modal,
+	html[data-darkmode="true"] .glass-modal {
+		background:
+			linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.035) 26%, transparent 56%),
+			radial-gradient(520px circle at var(--lg-x, 50%) var(--lg-y, 0%), var(--lg-sheen-color, transparent) 0%, transparent 65%),
+			var(--overlay-fill);
+		box-shadow:
+			inset 0 1px 0 rgba(255, 255, 255, 0.34),
+			inset 0 1px 16px rgba(255, 255, 255, 0.07),
+			inset 0 -1px 1px rgba(255, 255, 255, 0.06),
+			0 28px 68px -12px rgba(0, 0, 0, 0.78),
+			0 4px 14px rgba(0, 0, 0, 0.44),
+			0 0 0 0.5px rgba(255, 255, 255, 0.10);
 	}
 	@media (hover: hover) and (pointer: fine) {
 		.glass-modal:hover { --lg-sheen-color: var(--lg-sheen); }
