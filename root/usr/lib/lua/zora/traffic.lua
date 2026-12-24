@@ -1943,10 +1943,10 @@ import socket, struct, os, json
 
 servers = [
     ("stun.chat.bilibili.com", 3478, "CN"),
-    ("stun.hitv.com", 3478, "CN"),
     ("stun.miwifi.com", 3478, "CN"),
+    ("stun.douyucdn.cn", 18000, "CN"),
     ("stun.voipbuster.com", 3478, "INTL"),
-    ("stun.easyvoip.com", 3478, "INTL"),
+    ("stun.cloudflare.com", 3478, "INTL"),
     ("stun.l.google.com", 19302, "INTL"),
 ]
 
@@ -1958,6 +1958,10 @@ local_port = sock.getsockname()[1]
 results = []
 ports = set()
 ips = set()
+cn_ports = set()
+cn_ips = set()
+intl_ports = set()
+intl_ips = set()
 
 for host, port, region in servers:
     rec = {"server": f"{host}:{port}", "region": region, "ok": False, "mapped": "", "ip": "", "port": 0, "error": ""}
@@ -1977,12 +1981,20 @@ for host, port, region in servers:
                     mip = socket.inet_ntoa(bytes(b ^ c for b, c in zip(val[4:8], struct.pack("!I", 0x2112A442))))
                     rec.update(ok=True, mapped=f"{mip}:{mp}", ip=mip, port=mp)
                     ports.add(mp); ips.add(mip)
+                    if region == "CN":
+                        cn_ports.add(mp); cn_ips.add(mip)
+                    else:
+                        intl_ports.add(mp); intl_ips.add(mip)
                     break
                 elif atype == 0x0001 and alen >= 8 and val[1] == 0x01:
                     mp = struct.unpack("!H", val[2:4])[0]
                     mip = socket.inet_ntoa(val[4:8])
                     rec.update(ok=True, mapped=f"{mip}:{mp}", ip=mip, port=mp)
                     ports.add(mp); ips.add(mip)
+                    if region == "CN":
+                        cn_ports.add(mp); cn_ips.add(mip)
+                    else:
+                        intl_ports.add(mp); intl_ips.add(mip)
                     break
                 off += 4 + ((alen + 3) & ~3)
             if not rec["ok"]:
@@ -1993,22 +2005,45 @@ for host, port, region in servers:
 
 sock.close()
 ok_cnt = sum(1 for r in results if r["ok"])
-fullcone = (ok_cnt >= 2 and len(ports) == 1 and len(ips) == 1)
-if ok_cnt < 2:
-    verdict = "inconclusive"
-elif fullcone:
-    verdict = "EIM / Fullcone consistent"
+cn_ok = sum(1 for r in results if r["ok"] and r["region"] == "CN")
+intl_ok = sum(1 for r in results if r["ok"] and r["region"] == "INTL")
+# Judge NAT type on direct CN endpoints separately so proxy-routed INTL probes
+# (e.g. Google/Cloudflare via honk/OpenClash) do not cause false Symmetric verdicts.
+if cn_ok >= 2:
+    judge_ports, judge_ips = cn_ports, cn_ips
+    fullcone = (len(cn_ports) == 1 and len(cn_ips) == 1)
+    intl_diverged = bool(intl_ok > 0 and (intl_ips != cn_ips or intl_ports != cn_ports))
+    if fullcone:
+        verdict = "EIM / Fullcone consistent (INTL routed differently)" if intl_diverged else "EIM / Fullcone consistent"
+    else:
+        verdict = f"Symmetric / divergent ({len(cn_ports)} direct ports)"
+    ok_flag = True
+elif ok_cnt >= 2:
+    judge_ports, judge_ips = ports, ips
+    fullcone = (len(ports) == 1 and len(ips) == 1)
+    intl_diverged = False
+    verdict = "EIM / Fullcone consistent" if fullcone else f"Symmetric / divergent ({len(ports)} ports)"
+    ok_flag = True
 else:
-    verdict = f"Symmetric / divergent ({len(ports)} ports)"
+    judge_ports, judge_ips = ports, ips
+    fullcone = False
+    intl_diverged = False
+    verdict = "inconclusive"
+    ok_flag = False
 
 print(json.dumps({
     "success": True,
     "local_port": local_port,
-    "ok": ok_cnt >= 2,
+    "ok": ok_flag,
     "fullcone": fullcone,
     "verdict": verdict,
-    "unique_ports": len(ports),
-    "unique_ips": len(ips),
+    "unique_ports": len(judge_ports),
+    "unique_ips": len(judge_ips),
+    "all_unique_ports": len(ports),
+    "all_unique_ips": len(ips),
+    "cn_ok": cn_ok,
+    "intl_ok": intl_ok,
+    "intl_diverged": intl_diverged,
     "results": results,
 }))
 ]]
