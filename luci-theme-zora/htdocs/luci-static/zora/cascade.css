@@ -4243,9 +4243,10 @@ html[data-darkmode="true"] {
 	.cbi-section:has(.cbi-dropdown[open]) {
 		overflow: visible !important;
 	}
-	/* Nested .cbi-section De-Doubling */
+	/* Nested .cbi-section De-Doubling (including inside LuCI edit modals) */
 	.cbi-section .cbi-section,
-	.cbi-tabcontainer .cbi-section {
+	.cbi-tabcontainer .cbi-section,
+	#modal_overlay > .modal .cbi-section {
 		background: transparent;
 		border: none;
 		box-shadow: none;
@@ -4258,6 +4259,7 @@ html[data-darkmode="true"] {
 	}
 	.cbi-section .cbi-section::after,
 	.cbi-tabcontainer .cbi-section::after,
+	#modal_overlay > .modal .cbi-section::after,
 	.cbi-section:has(.oc)::after {
 		display: none;
 	}
@@ -4806,10 +4808,8 @@ html[data-darkmode="true"] {
 		overflow-y: auto;
 		padding: 6px !important;
 		border-radius: 18px;
-		background: var(--popover-bg);
-		backdrop-filter: var(--glass-blur-3);
-		-webkit-backdrop-filter: var(--glass-blur-3);
-		border: 0;
+		background: var(--option-bg);
+		border: 1px solid var(--hairline-strong);
 		box-shadow: var(--overlay-shadow);
 		color: var(--ink-primary);
 		font-weight: 500;
@@ -5398,10 +5398,8 @@ html[data-darkmode="true"] {
 		margin: 0;
 		padding: 10px 12px;
 		border-radius: 16px;
-		background: var(--popover-bg);
-		backdrop-filter: var(--glass-blur-3);
-		-webkit-backdrop-filter: var(--glass-blur-3);
-		border: 0;
+		background: var(--option-bg);
+		border: 1px solid var(--hairline-strong);
 		box-shadow: var(--overlay-shadow);
 		color: var(--ink-primary);
 		font-size: 12px;
@@ -5438,6 +5436,10 @@ html[data-darkmode="true"] {
 		min-width: 0;
 		white-space: pre;
 		padding: 6px 10px;
+		background: var(--popover-bg);
+		backdrop-filter: var(--glass-blur-3);
+		-webkit-backdrop-filter: var(--glass-blur-3);
+		border: 0;
 	}
 	.label {
 		display: inline-flex;
@@ -7051,11 +7053,11 @@ html[data-darkmode="true"] {
 			--surface-well: #0E121B;
 		}
 		.zora-shell-window, .zora-topbar, .zora-topbar::before, .zora-bottom-dock, .bento-card,
-		.cbi-section, .glass-overlay-panel, .glass-scrim, .bento-edit-toolbar,
+		.cbi-section, .cbi-page-actions, .glass-overlay-panel, .glass-scrim, .bento-edit-toolbar,
 		#maincontent #tabmenu, #maincontent ul.cbi-tabmenu,
-		.zora-tooltip, .zora-toast, .cbi-tooltip, .cbi-dropdown[open] > ul.dropdown, .zora-footer,
+		.zora-tooltip, .zora-toast, body > .cbi-tooltip, .zora-footer,
 		#modal_overlay, #modal_overlay > .modal,
-		body.zora-blank-page #modal_overlay > .modal, .zora-login-credit, .zora-ut-day {
+		body.zora-blank-page #modal_overlay > .modal, .zora-login-credit {
 			backdrop-filter: none !important;
 			-webkit-backdrop-filter: none !important;
 		}
@@ -7092,9 +7094,6 @@ html[data-darkmode="true"] {
 			background: #141822;
 			color: rgba(255, 255, 255, 0.92);
 			border-color: rgba(255, 255, 255, 0.20);
-		}
-		.zora-ut-day {
-			background: var(--card-bg);
 		}
 	}
 	@media (prefers-contrast: more) {
@@ -7151,9 +7150,6 @@ html[data-darkmode="true"] {
 		}
 		.glass-overlay-panel, #modal_overlay > .modal, .zora-tooltip, .zora-toast, .cbi-tooltip, .cbi-dropdown[open] > ul.dropdown {
 			border: 1px solid var(--overlay-border);
-		}
-		.zora-ut-day {
-			background: var(--card-bg);
 		}
 		body.zora-blank-page #modal_overlay > .modal {
 			background: var(--overlay-bg);
@@ -8455,10 +8451,8 @@ html[data-darkmode="true"] {
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		border-radius: 14px;
-		background: var(--popover-bg);
-		border: 0;
-		backdrop-filter: var(--glass-blur-3);
-		-webkit-backdrop-filter: var(--glass-blur-3);
+		background: var(--option-bg);
+		border: 1px solid var(--hairline-strong);
 		box-shadow: var(--overlay-shadow);
 	}
 	html[data-zora-mode="dark"] .zora-cls-combo-list,
@@ -8473,7 +8467,7 @@ html[data-darkmode="true"] {
 		font-size: 11px;
 		font-weight: 500;
 		color: var(--ink-muted);
-		background: var(--popover-bg);
+		background: var(--option-bg);
 		border-bottom: 1px solid var(--hairline);
 	}
 	.zora-cls-combo-items {
@@ -8567,12 +8561,6 @@ html[data-darkmode="true"] {
 	}
 	.zora-cls-combo-opt.is-create .zora-cls-opt-name {
 		font-weight: 600;
-	}
-	@media (prefers-reduced-transparency: reduce) {
-		.zora-cls-combo-list {
-			backdrop-filter: none;
-			-webkit-backdrop-filter: none;
-		}
 	}
 	@media (max-width: 760px) {
 		#zora-pmd-close,
@@ -9403,10 +9391,8 @@ html[data-darkmode="true"] {
 		max-width: 232px;
 		padding: 9px 11px;
 		border-radius: 14px;
-		background: var(--popover-bg);
-		backdrop-filter: var(--glass-blur-3);
-		-webkit-backdrop-filter: var(--glass-blur-3);
-		border: 0;
+		background: rgba(255, 255, 255, 0.96);
+		border: 1px solid var(--hairline-strong);
 		box-shadow: var(--overlay-shadow);
 		pointer-events: none;
 		font-size: 11.5px;
@@ -9740,8 +9726,8 @@ html[data-darkmode="true"] {
 	}
 	html[data-zora-mode="dark"] .zora-pm-tooltip,
 	html[data-darkmode="true"] .zora-pm-tooltip {
-		background: var(--popover-bg);
-		border: 0;
+		background: rgba(22, 24, 32, 0.96);
+		border: 1px solid var(--hairline-strong);
 		box-shadow: var(--overlay-shadow);
 	}
 	html[data-zora-mode="dark"] .zora-pm-drawer-kpi,
@@ -9958,16 +9944,11 @@ html[data-darkmode="true"] {
 
 	/* Date Section Divider */
 	.zora-ut-day {
-		position: sticky;
-		top: 0;
-		z-index: 2;
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 5px 0 4px;
+		padding: 6px 0 4px;
 		background: transparent;
-		backdrop-filter: blur(10px) saturate(140%);
-		-webkit-backdrop-filter: blur(10px) saturate(140%);
 	}
 	.zora-ut-day-lbl {
 		font-size: 11.5px;
@@ -10373,12 +10354,6 @@ html[data-darkmode="true"] {
 	html[data-darkmode="true"] .zora-ut-scroll::-webkit-scrollbar-thumb {
 		background: rgba(255, 255, 255, 0.14);
 	}
-	html[data-zora-mode="dark"] .zora-ut-day,
-	html[data-darkmode="true"] .zora-ut-day {
-		background: var(--card-bg);
-		backdrop-filter: blur(14px) saturate(150%);
-		-webkit-backdrop-filter: blur(14px) saturate(150%);
-	}
 	html[data-zora-mode="dark"] .zora-ut-day-cnt,
 	html[data-darkmode="true"] .zora-ut-day-cnt {
 		background: transparent;
@@ -10777,22 +10752,5 @@ html[data-darkmode="true"] {
 		}
 		.zora-evlog-meta {
 			margin-left: 0;
-		}
-	}
-
-	@media (prefers-reduced-transparency: reduce) {
-		html[data-zora-mode="dark"] .zora-ut-day,
-		html[data-darkmode="true"] .zora-ut-day,
-		.zora-ut-day {
-			background: var(--card-bg) !important;
-			backdrop-filter: none !important;
-			-webkit-backdrop-filter: none !important;
-		}
-	}
-	@media (prefers-contrast: more) {
-		html[data-zora-mode="dark"] .zora-ut-day,
-		html[data-darkmode="true"] .zora-ut-day,
-		.zora-ut-day {
-			background: var(--card-bg) !important;
 		}
 	}
