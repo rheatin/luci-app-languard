@@ -7,6 +7,8 @@ html {
 	font-size: 14px;
 	-webkit-text-size-adjust: 100%;
 	color-scheme: light;
+	font-optical-sizing: auto;
+	font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 	-webkit-font-smoothing: antialiased;
 	-moz-osx-font-smoothing: grayscale;
 	text-rendering: optimizeLegibility;
@@ -38,6 +40,8 @@ body {
 	min-height: 100dvh;
 	padding: 0;
 	font-family: var(--font-sans);
+	font-optical-sizing: auto;
+	font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 	color: var(--ink-primary);
 	background: var(--canvas-bg);
 	background-attachment: scroll;
@@ -148,10 +152,14 @@ svg {
 
 [hidden] { display: none !important; }
 
-.tabular { font-variant-numeric: tabular-nums; }
+.tabular {
+	font-variant-numeric: tabular-nums;
+	font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
+}
 .mono {
 	font-family: var(--font-mono);
 	font-variant-numeric: tabular-nums;
+	font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 }
 .pull-right, .right { float: right; }
 .left { float: left; }
@@ -1171,7 +1179,7 @@ html[data-darkmode="true"] {
 		margin: 0;
 		font-size: 14.5px;
 		font-weight: 600;
-		letter-spacing: -0.015em;
+		letter-spacing: -0.018em;
 		line-height: 1.3;
 		color: var(--ink-primary);
 	}
@@ -1191,6 +1199,7 @@ html[data-darkmode="true"] {
 		border-radius: 999px;
 		font-size: 12px;
 		font-weight: 500;
+		letter-spacing: -0.004em;
 		color: var(--ink-secondary);
 		background: rgba(255, 255, 255, 0.60);
 		border: 1px solid rgba(15, 23, 42, 0.10);
@@ -1649,20 +1658,25 @@ html[data-darkmode="true"] {
 	.client-rate {
 		font-size: 12px;
 		font-weight: 600;
+		letter-spacing: -0.014em;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-primary);
 		white-space: nowrap;
 	}
 	.client-rate .is-idle {
 		color: var(--ink-muted);
-		font-weight: 500;
+		font-weight: 400;
 	}
 	.client-total {
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
 		font-size: 11px;
+		font-weight: 400;
+		letter-spacing: 0.004em;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-muted);
 		white-space: nowrap;
 	}
@@ -1941,6 +1955,7 @@ html[data-darkmode="true"] {
 	.orb-metric-k {
 		font-size: 11.5px;
 		font-weight: 400;
+		letter-spacing: 0.006em;
 		line-height: 1.2;
 		color: var(--ink-muted);
 		white-space: nowrap;
@@ -1948,9 +1963,10 @@ html[data-darkmode="true"] {
 	.orb-metric-v {
 		font-size: 17px;
 		font-weight: 600;
-		letter-spacing: -0.025em;
+		letter-spacing: -0.028em;
 		line-height: 1.18;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-primary);
 		white-space: nowrap;
 		overflow: hidden;
@@ -1960,7 +1976,7 @@ html[data-darkmode="true"] {
 		font-size: 11.5px;
 		font-weight: 400;
 		line-height: 1.2;
-		color: var(--ink-secondary);
+		color: var(--ink-muted);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -2218,6 +2234,8 @@ html[data-darkmode="true"] {
 	.orb-live-tag {
 		margin-left: auto;
 		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.012em;
 		color: var(--ink-muted);
 		white-space: nowrap;
 		flex-shrink: 0;
@@ -2759,15 +2777,17 @@ html[data-darkmode="true"] {
 		gap: 5px;
 		font-size: 11.5px;
 		font-weight: 400;
+		letter-spacing: 0.006em;
 		color: var(--ink-muted);
 		white-space: nowrap;
 	}
 	.zora-kpi-val {
 		font-size: 17.5px;
 		font-weight: 600;
-		letter-spacing: -0.025em;
+		letter-spacing: -0.028em;
 		line-height: 1.18;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-primary);
 		white-space: nowrap;
 		overflow: hidden;
@@ -2780,7 +2800,7 @@ html[data-darkmode="true"] {
 	.zora-kpi-sub {
 		font-size: 11.5px;
 		font-weight: 400;
-		color: var(--ink-secondary);
+		color: var(--ink-muted);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -3938,6 +3958,7 @@ html[data-darkmode="true"] {
 		border-radius: 999px;
 		font-size: 11px;
 		font-weight: 500;
+		letter-spacing: 0.012em;
 		background: rgba(255, 255, 255, 0.62);
 		border: 1px solid rgba(15, 23, 42, 0.10);
 		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78);
@@ -7509,9 +7530,10 @@ html[data-darkmode="true"] {
 	.zora-pl-sum-item strong {
 		font-size: 17.5px;
 		font-weight: 600;
-		letter-spacing: -0.025em;
+		letter-spacing: -0.028em;
 		line-height: 1.18;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-primary);
 		white-space: nowrap;
 		overflow: hidden;
@@ -7625,9 +7647,10 @@ html[data-darkmode="true"] {
 	.zora-ad-stat strong {
 		font-size: 17.5px;
 		font-weight: 600;
-		letter-spacing: -0.025em;
+		letter-spacing: -0.028em;
 		line-height: 1.18;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-primary);
 		white-space: nowrap;
 		overflow: hidden;
@@ -7978,9 +8001,10 @@ html[data-darkmode="true"] {
 	.zora-ir-kpi strong {
 		font-size: 17.5px;
 		font-weight: 600;
-		letter-spacing: -0.025em;
+		letter-spacing: -0.028em;
 		line-height: 1.18;
 		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
 		color: var(--ink-primary);
 	}
 	.bento-w-4 .zora-ir-kpi strong { font-size: 17px; }
@@ -8564,13 +8588,15 @@ html[data-darkmode="true"] {
 	/* Dark Mode KPI Letter-Spacing to Prevent Halation */
 	html[data-zora-mode="dark"] .zora-kpi-val,
 	html[data-darkmode="true"] .zora-kpi-val,
+	html[data-zora-mode="dark"] .orb-metric-v,
+	html[data-darkmode="true"] .orb-metric-v,
 	html[data-zora-mode="dark"] .zora-pl-sum-item strong,
 	html[data-darkmode="true"] .zora-pl-sum-item strong,
 	html[data-zora-mode="dark"] .zora-ad-stat strong,
 	html[data-darkmode="true"] .zora-ad-stat strong,
 	html[data-zora-mode="dark"] .zora-ir-kpi strong,
 	html[data-darkmode="true"] .zora-ir-kpi strong {
-		letter-spacing: -0.025em;
+		letter-spacing: -0.028em;
 	}
 
 	/* Dark Mode Tonal Surfaces for Settings & Drawer Items */
@@ -8750,7 +8776,7 @@ html[data-darkmode="true"] {
 	.zora-lc-kpi-sub {
 		font-size: 11.5px;
 		font-weight: 400;
-		color: var(--ink-secondary);
+		color: var(--ink-muted);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -8779,7 +8805,8 @@ html[data-darkmode="true"] {
 		padding: 1px 7px;
 		border-radius: 999px;
 		font-size: 11px;
-		font-weight: 600;
+		font-weight: 500;
+		letter-spacing: 0.012em;
 		white-space: nowrap;
 	}
 	.zlc-d-badge.is-live { background: var(--ok-soft); color: var(--ok); }
