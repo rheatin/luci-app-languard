@@ -28,7 +28,8 @@ jobs:
       - name: Verify LF line endings
         run: |
           # A CRLF shell script breaks its shebang and procd fails with 127.
-          bad=$(git ls-files -z | xargs -0 grep -lU $'\r' 2>/dev/null || true)
+          # -I skips binary assets (e.g. .webp/.png/.woff2) while checking all text files.
+          bad=$(git ls-files -z | xargs -0 grep -Il $'\r' 2>/dev/null || true)
           if [ -n "$bad" ]; then
             echo "CRLF line endings found in:"; echo "$bad"; exit 1
           fi
