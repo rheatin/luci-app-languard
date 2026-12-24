@@ -53,6 +53,9 @@ return baseclass.extend({
 		inst.editingGroupId = null;
 		inst._flowsSeq = 0;
 		inst._classifyTarget = null;
+		inst._adDryOpen = false;
+		inst._adDryPending = false;
+		inst._adDryTimers = [];
 		inst.groupDrawerEl = null;
 		inst.classifyModalEl = null;
 		return inst;
@@ -129,7 +132,16 @@ return baseclass.extend({
 						E('button', {
 							'type': 'button',
 							'class': 'micro-pill',
+							'id': 'zora-ad-toggle',
+							'data-ad-toggle': '1',
+							'aria-pressed': 'false',
+							'click': function(ev) { self.handleAutoDirectToggle(ev.currentTarget); }
+						}, en ? 'Auto: Off' : '自动巡检: 关'),
+						E('button', {
+							'type': 'button',
+							'class': 'micro-pill',
 							'id': 'zora-ad-dryrun',
+							'data-ad-dry': '1',
 							'click': function(ev) { self.handleAutoDirectDryRun(ev.currentTarget); }
 						}, en ? 'Dry Run' : '试运行')
 					])
@@ -523,21 +535,60 @@ return baseclass.extend({
 	/* ======================================================================
 	   2. AUTODIRECT & FINAL FALLBACK CONSOLE
 	   ====================================================================== */
+	handleAutoDirectToggle: function(btn) {
+		var self = this;
+		var en = zi18n.isEn();
+		var d = this.data.autodirect || {};
+		var next = !d.enabled;
+		if (btn) btn.disabled = true;
+		zrpc.callAutoDirectAct('set_enabled', next ? '1' : '0').then(function() {
+			toast(next
+				? (en ? 'AutoDirect daily patrol enabled' : '已开启每日自动巡检')
+				: (en ? 'AutoDirect daily patrol disabled' : '已关闭每日自动巡检'), 'ok');
+			return safeCall(zrpc.callAutoDirectView());
+		}).then(function(res) {
+			if (res && res.success !== false) {
+				self.data.autodirect = res;
+				self.updateAutoDirect();
+			}
+		}).catch(function(err) {
+			toast((en ? 'Toggle failed: ' : '切换失败: ') + (err.message || ''), 'danger');
+		}).finally(function() {
+			if (btn) btn.disabled = false;
+		});
+	},
+
 	handleAutoDirectDryRun: function(btn) {
 		var self = this;
 		var en = zi18n.isEn();
+		if (Array.isArray(this._adDryTimers)) {
+			this._adDryTimers.forEach(function(tid) { clearTimeout(tid); });
+		}
+		this._adDryTimers = [];
+		this._adDryOpen = true;
+		this._adDryPending = true;
+		this.updateAutoDirect();
+
 		if (btn) btn.disabled = true;
 		zrpc.callAutoDirectAct('dry_run', '').then(function() {
 			toast(en ? 'AutoDirect dry run triggered' : '已触发 AutoDirect 试运行', 'ok');
-			setTimeout(function() {
+			var pollDry = function(isFinal) {
 				safeCall(zrpc.callAutoDirectView()).then(function(res) {
 					if (res && res.success !== false) {
 						self.data.autodirect = res;
+						var dr = res.dry_run || {};
+						if (isFinal || (!dr.running && Array.isArray(dr.log) && dr.log.length > 0)) {
+							self._adDryPending = false;
+						}
 						self.updateAutoDirect();
 					}
 				});
-			}, 1800);
+			};
+			self._adDryTimers.push(setTimeout(function() { pollDry(false); }, 3000));
+			self._adDryTimers.push(setTimeout(function() { pollDry(true); }, 8000));
 		}).catch(function(err) {
+			self._adDryPending = false;
+			self.updateAutoDirect();
 			toast((en ? 'Dry run failed: ' : '试运行失败: ') + (err.message || ''), 'danger');
 		}).finally(function() {
 			if (btn) btn.disabled = false;
@@ -552,6 +603,7 @@ return baseclass.extend({
 		var d = this.data.autodirect;
 
 		var modeEl = ov.byId('zora-ad-mode');
+		var toggleBtn = ov.byId('zora-ad-toggle');
 		var dryBtn = ov.byId('zora-ad-dryrun');
 
 		if (!d) {
@@ -576,6 +628,24 @@ return baseclass.extend({
 			? 'Current engine only supports observing fallback domains; writing direct rules requires Honk'
 			: '当前内核仅支持观测兜底域名；自动写入直连规则需 Honk';
 
+		if (toggleBtn) {
+			var adOn = !!d.enabled;
+			var runHr = (typeof d.run_hour === 'number' && !isNaN(d.run_hour)) ? d.run_hour : 2;
+			var hrStr = (runHr < 10 ? '0' : '') + runHr + ':00';
+			toggleBtn.hidden = !d.available;
+			toggleBtn.disabled = !(d.available && d.writable);
+			toggleBtn.classList.toggle('is-on', adOn);
+			toggleBtn.setAttribute('aria-pressed', adOn ? 'true' : 'false');
+			toggleBtn.textContent = adOn
+				? (en ? 'Auto: On' : '自动巡检: 开')
+				: (en ? 'Auto: Off' : '自动巡检: 关');
+			toggleBtn.title = d.writable
+				? (en
+					? ('Daily AutoDirect patrol at ' + hrStr + ' (' + (adOn ? 'Enabled' : 'Disabled') + ')')
+					: ('每日 ' + hrStr + ' 自动巡检 (' + (adOn ? '已开启' : '已关闭') + ')'))
+				: roTitle;
+		}
+
 		if (dryBtn) {
 			dryBtn.hidden = !d.available;
 			dryBtn.disabled = !(d.available && d.writable);
@@ -592,6 +662,10 @@ return baseclass.extend({
 		var candidates = Array.isArray(d.candidates) ? d.candidates : [];
 		var priorities = Array.isArray(d.priorities) ? d.priorities : [];
 		var lastRun = d.last_run || {};
+		var dryRun = d.dry_run || {};
+		var dryLog = Array.isArray(dryRun.log) ? dryRun.log : [];
+		var dryRunning = !!dryRun.running;
+		var dryTs = Number(dryRun.ts || 0);
 		var writable = !!d.writable;
 
 		var roBanner = !writable
@@ -606,6 +680,39 @@ return baseclass.extend({
 				'<div class="zora-ad-stat"><span class="zora-kpi-lbl">' + (en ? 'Promoted' : '已晋升直连') + '</span><strong style="white-space:nowrap;">' + Number(lastRun.members_count || 0) + '</strong></div>' +
 				'<div class="zora-ad-stat"><span class="zora-kpi-lbl">' + (en ? 'Last Run' : '上次运行') + '</span><strong style="white-space:nowrap;font-size:12px;overflow:hidden;text-overflow:ellipsis;" title="' + esc(lastRunStr) + '">' + esc(lastRunStr) + '</strong></div>' +
 			'</div>';
+
+		var dryHtml = '';
+		var dryBusy = dryRunning || this._adDryPending;
+		if (this._adDryOpen || dryBusy) {
+			var dryTitle = dryBusy
+				? (en ? 'Dry Run Output · Running…' : '试运行输出 · 试运行中…')
+				: ((en ? 'Dry Run Output' : '试运行输出') + (dryTs ? (' · ' + fmtTime(dryTs)) : ''));
+			var dryText = dryLog.length
+				? dryLog.join('\n')
+				: (dryBusy ? (en ? 'Running dry-run probe…' : '试运行中…') : (en ? 'No dry-run output yet' : '暂无试运行输出'));
+			dryHtml =
+				'<div class="zora-ad-dry-box">' +
+					'<div class="zora-ad-dry-head">' +
+						'<span class="tabular">' + esc(dryTitle) + '</span>' +
+						'<span class="zora-ad-dry-acts">' +
+							'<button type="button" class="btn-ghost" data-ad-dry-refresh="1">' + (en ? 'Refresh' : '刷新') + '</button>' +
+							'<button type="button" class="btn-ghost" data-ad-dry-close="1">' + (en ? 'Hide' : '收起') + '</button>' +
+						'</span>' +
+					'</div>' +
+					'<pre class="zora-ad-dry-pre mono">' + esc(dryText) + '</pre>' +
+				'</div>';
+		} else if (dryLog.length > 0) {
+			var dryCollapsedLbl = (en ? 'Dry Run Output' : '上次试运行输出') + (dryTs ? (' · ' + fmtTime(dryTs)) : '');
+			dryHtml =
+				'<div class="zora-ad-dry-box is-collapsed">' +
+					'<div class="zora-ad-dry-head">' +
+						'<span class="tabular">' + esc(dryCollapsedLbl) + '</span>' +
+						'<span class="zora-ad-dry-acts">' +
+							'<button type="button" class="btn-ghost" data-ad-dry-open="1">' + (en ? 'Show' : '展开') + '</button>' +
+						'</span>' +
+					'</div>' +
+				'</div>';
+		}
 
 		var candHtml = candidates.length
 			? '<div class="zora-ad-list">' + candidates.slice(0, 30).map(function(c) {
@@ -636,9 +743,39 @@ return baseclass.extend({
 			'</div>'
 			: '';
 
-		box.innerHTML = roBanner + summaryHtml + candHtml + priHtml;
+		box.innerHTML = roBanner + summaryHtml + dryHtml + candHtml + priHtml;
 
 		var self = this;
+		var dryOpenBtn = box.querySelector('[data-ad-dry-open]');
+		if (dryOpenBtn) {
+			dryOpenBtn.addEventListener('click', function() {
+				self._adDryOpen = true;
+				self.updateAutoDirect();
+			});
+		}
+		var dryCloseBtn = box.querySelector('[data-ad-dry-close]');
+		if (dryCloseBtn) {
+			dryCloseBtn.addEventListener('click', function() {
+				self._adDryOpen = false;
+				self._adDryPending = false;
+				self.updateAutoDirect();
+			});
+		}
+		var dryRefBtn = box.querySelector('[data-ad-dry-refresh]');
+		if (dryRefBtn) {
+			dryRefBtn.addEventListener('click', function() {
+				dryRefBtn.disabled = true;
+				safeCall(zrpc.callAutoDirectView()).then(function(res) {
+					if (res && res.success !== false) {
+						self.data.autodirect = res;
+						if (!(res.dry_run && res.dry_run.running)) self._adDryPending = false;
+						self.updateAutoDirect();
+					}
+				}).finally(function() {
+					dryRefBtn.disabled = false;
+				});
+			});
+		}
 		box.querySelectorAll('[data-ad-act]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
 				var act = btn.getAttribute('data-ad-act');

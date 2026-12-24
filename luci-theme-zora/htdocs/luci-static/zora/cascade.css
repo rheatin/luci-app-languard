@@ -7101,6 +7101,52 @@ html[data-darkmode="true"] {
 		border: none;
 		border-top: 1px solid var(--hairline);
 	}
+	.zora-ad-dry-box {
+		margin: 6px 0 8px;
+		padding: 8px 10px;
+		border-radius: 10px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+	}
+	.zora-ad-dry-box.is-collapsed {
+		padding: 5px 10px;
+	}
+	.zora-ad-dry-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		font-size: 11.5px;
+		font-weight: 500;
+		color: var(--ink-secondary);
+	}
+	.zora-ad-dry-acts {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		flex-shrink: 0;
+	}
+	.zora-ad-dry-acts .btn-ghost {
+		min-height: 22px;
+		height: 22px;
+		padding: 0 7px;
+		font-size: 11px;
+	}
+	.zora-ad-dry-pre {
+		margin: 6px 0 0;
+		padding: 6px 8px;
+		border-radius: 7px;
+		background: var(--surface-card, transparent);
+		border: 1px solid var(--hairline);
+		font-size: 11px;
+		line-height: 1.45;
+		color: var(--ink-primary);
+		max-height: 160px;
+		overflow: auto;
+		white-space: pre-wrap;
+		word-break: break-all;
+		scrollbar-width: thin;
+	}
 
 	/* 4. Live Flows */
 	.zora-lf-row {
