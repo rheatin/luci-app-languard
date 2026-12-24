@@ -2361,6 +2361,214 @@ end)()
 		e_dip == 0 and e_blk == 0 and empty_dae:find("no per-app QoS addresses learned yet", 1, true) ~= nil)
 end)()
 
+-- ---------- 16. Scheduled per-device per-app blocking (Phase 2) ----------
+;(function()
+	local devapps = require "zora.devapps"
+
+	-- 16a. normalize_schedule & format_schedule
+	local s_nil, e_nil = devapps.normalize_schedule(nil)
+	local s_emp, e_emp = devapps.normalize_schedule("")
+	local s_alw, e_alw = devapps.normalize_schedule("always")
+	check("devapps.normalize_schedule returns nil (no err) for nil, empty, and 'always'",
+		s_nil == nil and e_nil == nil
+		and s_emp == nil and e_emp == nil
+		and s_alw == nil and e_alw == nil
+		and devapps.format_schedule(nil) == "")
+
+	local s_def, e_def = devapps.normalize_schedule("09:00-17:00")
+	check("devapps.normalize_schedule defaults days to 1..7 and formats canonically",
+		e_def == nil and type(s_def) == "table"
+		and s_def.start == "09:00" and s_def.stop == "17:00" and #s_def.days == 7
+		and devapps.format_schedule(s_def) == "09:00-17:00@1,2,3,4,5,6,7")
+
+	local s_ov, e_ov = devapps.normalize_schedule("22:00-07:00@5,1,3,2,4,1")
+	check("devapps.normalize_schedule deduplicates & sorts days for overnight window",
+		e_ov == nil and type(s_ov) == "table"
+		and s_ov.start == "22:00" and s_ov.stop == "07:00"
+		and devapps.format_schedule(s_ov) == "22:00-07:00@1,2,3,4,5")
+
+	local s_tbl, e_tbl = devapps.normalize_schedule({ start = "21:30", ["end"] = "06:45", days = { 7, 6, 6 } })
+	check("devapps.normalize_schedule accepts table with 'end' alias",
+		e_tbl == nil and type(s_tbl) == "table"
+		and devapps.format_schedule(s_tbl) == "21:30-06:45@6,7")
+
+	local b1, eb1 = devapps.normalize_schedule("10:00-10:00")
+	local b2, eb2 = devapps.normalize_schedule("25:00-07:00")
+	local b3, eb3 = devapps.normalize_schedule("22:00-07:60")
+	local b4, eb4 = devapps.normalize_schedule("22:00-07:00@0,8")
+	local b5, eb5 = devapps.normalize_schedule("22:00-07:00@")
+	local b6, eb6 = devapps.normalize_schedule("not-a-schedule")
+	check("devapps.normalize_schedule rejects start==stop, bad times, and bad days",
+		b1 == nil and eb1 ~= nil
+		and b2 == nil and eb2 ~= nil
+		and b3 == nil and eb3 ~= nil
+		and b4 == nil and eb4 ~= nil
+		and b5 == nil and eb5 ~= nil
+		and b6 == nil and eb6 ~= nil)
+
+	-- 16b. is_schedule_active: same-day [start, stop) and overnight Mon-Fri wrap
+	-- 2026-06-15 is Monday (wday=2 -> iso_wday=1); 16=Tue, 19=Fri, 20=Sat, 21=Sun
+	local function mk_ts(day, h, m)
+		return os.time({ year = 2026, month = 6, day = day, hour = h, min = m, sec = 0 })
+	end
+	local sch_day = devapps.normalize_schedule("09:00-17:00@1,2,3,4,5")
+	check("devapps.is_schedule_active handles same-day inclusive start / exclusive end",
+		devapps.is_schedule_active(nil, mk_ts(15, 12, 0)) == true
+		and devapps.is_schedule_active(sch_day, mk_ts(15, 8, 59)) == false
+		and devapps.is_schedule_active(sch_day, mk_ts(15, 9, 0)) == true
+		and devapps.is_schedule_active(sch_day, mk_ts(15, 16, 59)) == true
+		and devapps.is_schedule_active(sch_day, mk_ts(15, 17, 0)) == false
+		and devapps.is_schedule_active(sch_day, mk_ts(20, 12, 0)) == false)
+
+	local sch_night = devapps.normalize_schedule("22:00-07:00@1,2,3,4,5")
+	check("devapps.is_schedule_active handles overnight Mon-Fri wrap accurately",
+		devapps.is_schedule_active(sch_night, mk_ts(15, 21, 59)) == false -- Mon 21:59
+		and devapps.is_schedule_active(sch_night, mk_ts(15, 23, 30)) == true  -- Mon 23:30
+		and devapps.is_schedule_active(sch_night, mk_ts(16, 1, 30)) == true   -- Tue 01:30 (Mon wrap)
+		and devapps.is_schedule_active(sch_night, mk_ts(16, 7, 0)) == false   -- Tue 07:00 (exclusive)
+		and devapps.is_schedule_active(sch_night, mk_ts(20, 1, 30)) == true   -- Sat 01:30 (Fri wrap!)
+		and devapps.is_schedule_active(sch_night, mk_ts(20, 23, 30)) == false -- Sat 23:30
+		and devapps.is_schedule_active(sch_night, mk_ts(21, 1, 30)) == false  -- Sun 01:30
+		and devapps.is_schedule_active(sch_night, mk_ts(15, 1, 30)) == false) -- Mon 01:30 (Sun not in days)
+
+	-- 16c. render_honk_routing omits inactive scheduled blocks & emits active ones
+	local s_apps = {
+		apps = {
+			{ name = "YouTube", sigs = { { host = "youtube.com" } } },
+			{ name = "TikTok", sigs = { { host = "tiktok.com" } } },
+		},
+	}
+	local s_qos = {
+		rules = {
+			{ id = 21, ip = "192.168.1.100", app = "YouTube", action = "block", schedule = sch_night },
+			{ id = 22, ip = "192.168.1.100", app = "TikTok", action = "block" }, -- always active
+		},
+	}
+	local dae_wait, _, blk_wait = devapps.render_honk_routing(s_qos, {}, s_apps, nil, {}, mk_ts(15, 14, 0))
+	local dae_act, _, blk_act = devapps.render_honk_routing(s_qos, {}, s_apps, nil, {}, mk_ts(15, 23, 30))
+	check("devapps.render_honk_routing omits inactive scheduled block and emits active one",
+		blk_wait == 1
+		and dae_wait:find("youtube.com", 1, true) == nil
+		and dae_wait:find("tiktok.com", 1, true) ~= nil
+		and blk_act == 2
+		and dae_act:find("sip(192.168.1.100) && domain(suffix: youtube.com) -> block", 1, true) ~= nil
+		and dae_act:find("sip(192.168.1.100) && domain(suffix: tiktok.com) -> block", 1, true) ~= nil)
+
+	-- 16d. schedule_signature deterministic transition detection across boundaries
+	local sig_rules = {
+		rules = {
+			{ id = 30, ip = "192.168.1.100", app = "YouTube", action = "block", schedule = sch_night },
+			{ id = 10, ip = "192.168.1.100", app = "Bilibili", action = "block", schedule = sch_day },
+			{ id = 20, ip = "192.168.1.100", app = "TikTok", action = "block" }, -- always -> omitted from sig
+		},
+	}
+	local sig_before = devapps.schedule_signature(sig_rules, mk_ts(15, 21, 59))
+	local sig_after  = devapps.schedule_signature(sig_rules, mk_ts(15, 22, 0))
+	local sig_day    = devapps.schedule_signature(sig_rules.rules, mk_ts(15, 10, 0))
+	local sig_empty  = devapps.schedule_signature({ rules = { { id = 1, app = "TikTok", action = "block" } } }, mk_ts(15, 10, 0))
+	check("devapps.schedule_signature detects transitions deterministically across window boundaries",
+		sig_before == "10:0,30:0"
+		and sig_after == "10:0,30:1"
+		and sig_day == "10:1,30:0"
+		and sig_before ~= sig_after
+		and sig_empty == "")
+
+	-- 16e. apps.qosadd in-place schedule update & apps.qoslist active_now + devapps.view schedule fields
+	local p2_dir = tmpdir .. "/devapps_p2"
+	os.execute("mkdir -p " .. p2_dir .. " 2>/dev/null")
+	local p2_qos_f = p2_dir .. "/qos.json"
+	local p2_now = mk_ts(15, 14, 0) -- Mon 14:00 (outside 22:00-07:00)
+	local p2_applied = 0
+	jsonm.save(p2_qos_f, { seq = 0, rules = {} })
+
+	appsm.setup({
+		APPSTAT_FILE = p2_dir .. "/appstats.json",
+		APPIPS_FILE = p2_dir .. "/appips.json",
+		PREFS_FILE = p2_dir .. "/prefs.json",
+		QOS_FILE = p2_qos_f,
+		KNOWN_FILE = p2_dir .. "/known.json",
+		QOS_LEVELS = deps.QOS_LEVELS,
+		load_apps = deps.load_apps,
+		save_apps = deps.save_apps,
+		load_appips = function() return {} end,
+		load_qos = function() return jsonm.load(p2_qos_f, function() return { seq = 0, rules = {} } end) end,
+		apply_qos = function() p2_applied = p2_applied + 1; return true end,
+		normalize_schedule = devapps.normalize_schedule,
+		format_schedule = devapps.format_schedule,
+		is_schedule_active = devapps.is_schedule_active,
+		now_fn = function() return p2_now end,
+		collect_devices = function() return {} end,
+		collect_devices_lite = function() return {} end,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+		normalize_ip = netm.normalize_ip,
+		trim = deps.trim,
+		sig_usable = deps.sig_usable,
+		ok = deps.ok,
+		err = deps.err,
+	})
+
+	local bad_add = appsm.qosadd("192.168.1.100", "YouTube", "block", "22:00-22:00")
+	check("apps.qosadd rejects invalid schedule on block rule",
+		bad_add and bad_add.success == false)
+
+	local r_add1 = appsm.qosadd("192.168.1.100", "YouTube", "block", "22:00-07:00@1,2,3,4,5")
+	local ql1 = appsm.qoslist()
+	check("apps.qosadd creates scheduled block rule and qoslist reports active_now=false outside window",
+		r_add1 and r_add1.success == true and r_add1.id == 1
+		and r_add1.schedule_str == "22:00-07:00@1,2,3,4,5"
+		and ql1 and #ql1.rules == 1
+		and ql1.rules[1].schedule_str == "22:00-07:00@1,2,3,4,5"
+		and ql1.rules[1].active_now == false)
+
+	p2_now = mk_ts(15, 23, 30) -- Mon 23:30 (inside 22:00-07:00)
+	local ql2 = appsm.qoslist()
+	check("apps.qoslist reports active_now=true inside scheduled window",
+		ql2 and #ql2.rules == 1 and ql2.rules[1].active_now == true)
+
+	local r_upd = appsm.qosadd("192.168.1.100", "YouTube", "block", "09:00-17:00@1,2,3,4,5")
+	local ql3 = appsm.qoslist()
+	check("apps.qosadd updates existing block rule schedule in place without duplicating",
+		r_upd and r_upd.success == true and r_upd.id == 1 and r_upd.updated == true
+		and ql3 and #ql3.rules == 1
+		and ql3.rules[1].id == 1
+		and ql3.rules[1].schedule_str == "09:00-17:00@1,2,3,4,5"
+		and ql3.rules[1].active_now == false)
+
+	local r_alw = appsm.qosadd("192.168.1.100", "YouTube", "block", "always")
+	local ql4 = appsm.qoslist()
+	check("apps.qosadd clears schedule back to always when passed 'always'",
+		r_alw and r_alw.success == true and r_alw.id == 1 and r_alw.schedule_str == ""
+		and ql4 and #ql4.rules == 1
+		and ql4.rules[1].schedule == nil and ql4.rules[1].schedule_str == ""
+		and ql4.rules[1].active_now == true and p2_applied == 3)
+
+	-- Verify devapps.view exposes schedule, schedule_str, and block_active
+	appsm.qosadd("192.168.1.100", "YouTube", "block", "22:00-07:00@1,2,3,4,5")
+	devapps.setup({
+		jsonm = jsonm,
+		DEVAPPS_TMP = p2_dir .. "/zora-devapps.json",
+		DEVAPPS_FILE = p2_dir .. "/devapps.json",
+		APPSTAT_FILE = p2_dir .. "/appstats.json",
+		KNOWN_FILE = p2_dir .. "/known.json",
+		collect_devices_lite = function() return {} end,
+		ip_to_mac = function() return { ["192.168.1.100"] = "aa:bb:cc:dd:ee:10" } end,
+		load_names = function() return {} end,
+		load_qos = function() return jsonm.load(p2_qos_f, function() return { seq = 0, rules = {} } end) end,
+		ok = deps.ok,
+		err = deps.err,
+	})
+	local vw_wait = devapps.view("192.168.1.100", "", "today", mk_ts(15, 14, 0))
+	local vw_act  = devapps.view("192.168.1.100", "", "today", mk_ts(15, 23, 30))
+	check("devapps.view exposes schedule, schedule_str, and block_active accurately",
+		vw_wait and #vw_wait.apps == 1
+		and vw_wait.apps[1].blocked == true
+		and vw_wait.apps[1].schedule_str == "22:00-07:00@1,2,3,4,5"
+		and vw_wait.apps[1].block_active == false
+		and vw_act and #vw_act.apps == 1
+		and vw_act.apps[1].block_active == true)
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))

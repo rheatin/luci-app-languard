@@ -32,6 +32,161 @@ local function trim(s)
 	return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+local function parse_hm(str)
+	if type(str) ~= "string" then return nil end
+	local hh, mm = trim(str):match("^(%d%d):(%d%d)$")
+	if not hh then return nil end
+	local h, m = tonumber(hh), tonumber(mm)
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return nil end
+	return h * 60 + m, string.format("%02d:%02d", h, m)
+end
+
+local function norm_days_list(raw)
+	local seen, days = {}, {}
+	if type(raw) == "string" then
+		local s = trim(raw)
+		if s == "" then return nil, "invalid schedule days" end
+		for tok in (s .. ","):gmatch("([^,]*),") do
+			local ts = trim(tok)
+			if not ts:match("^%d+$") then return nil, "invalid schedule days" end
+			local d = tonumber(ts)
+			if not d or d < 1 or d > 7 then return nil, "invalid schedule days" end
+			if not seen[d] then
+				seen[d] = true
+				days[#days + 1] = d
+			end
+		end
+	elseif type(raw) == "table" then
+		local count = 0
+		for k, v in pairs(raw) do
+			if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+				return nil, "invalid schedule days"
+			end
+			count = count + 1
+			local d = tonumber(v)
+			if not d or math.floor(d) ~= d or d < 1 or d > 7 then
+				return nil, "invalid schedule days"
+			end
+			if not seen[d] then
+				seen[d] = true
+				days[#days + 1] = d
+			end
+		end
+		if count == 0 then return nil, "invalid schedule days" end
+	else
+		return nil, "invalid schedule days"
+	end
+	if #days == 0 then return nil, "invalid schedule days" end
+	table.sort(days)
+	return days
+end
+
+-- Normalize a schedule specification into { start = "HH:MM", stop = "HH:MM", days = {1..7} }
+-- Returns nil (no error) for always-active specs (nil / "" / "always"), or (nil, err) on bad input.
+function M.normalize_schedule(spec)
+	if spec == nil then return nil end
+	local start_raw, stop_raw, days_raw
+	local has_days = false
+
+	if type(spec) == "string" then
+		local s = trim(spec)
+		if s == "" or s:lower() == "always" then return nil end
+		local win = s
+		if s:find("@", 1, true) then
+			local w, d = s:match("^([^@]*)@(.*)$")
+			win = trim(w)
+			days_raw = d
+			has_days = true
+		end
+		local a, b = win:match("^([^%-]+)%-([^%-]+)$")
+		if not a or not b then return nil, "invalid schedule format (expected HH:MM-HH:MM)" end
+		start_raw, stop_raw = a, b
+	elseif type(spec) == "table" then
+		start_raw = spec.start
+		stop_raw = spec.stop or spec["end"]
+		if spec.days ~= nil then
+			days_raw = spec.days
+			has_days = true
+		end
+	else
+		return nil, "invalid schedule"
+	end
+
+	local start_min, start_fmt = parse_hm(start_raw)
+	local stop_min, stop_fmt = parse_hm(stop_raw)
+	if not start_min or not stop_min then
+		return nil, "invalid schedule time (expected HH:MM, 00:00-23:59)"
+	end
+	if start_min == stop_min then
+		return nil, "schedule start and stop must differ"
+	end
+
+	local days
+	if has_days then
+		local derr
+		days, derr = norm_days_list(days_raw)
+		if not days then return nil, derr end
+	else
+		days = { 1, 2, 3, 4, 5, 6, 7 }
+	end
+
+	return { start = start_fmt, stop = stop_fmt, days = days }
+end
+
+function M.format_schedule(sched)
+	if not sched then return "" end
+	local norm = M.normalize_schedule(sched)
+	if not norm then return "" end
+	local dstrs = {}
+	for i = 1, #norm.days do
+		dstrs[i] = tostring(norm.days[i])
+	end
+	return norm.start .. "-" .. norm.stop .. "@" .. table.concat(dstrs, ",")
+end
+
+function M.is_schedule_active(sched, now)
+	if not sched then return true end
+	local norm = M.normalize_schedule(sched)
+	if not norm then return true end
+	local start_min = parse_hm(norm.start)
+	local stop_min = parse_hm(norm.stop)
+	if not start_min or not stop_min or start_min == stop_min then return true end
+
+	local t = os.date("*t", tonumber(now) or now_ts())
+	local iso_wday = (t.wday == 1) and 7 or (t.wday - 1)
+	local prev_wday = (iso_wday == 1) and 7 or (iso_wday - 1)
+	local cur_min = t.hour * 60 + t.min
+
+	local dset = {}
+	for _, d in ipairs(norm.days) do dset[d] = true end
+
+	if start_min < stop_min then
+		return (dset[iso_wday] == true) and (cur_min >= start_min) and (cur_min < stop_min)
+	end
+	return ((dset[iso_wday] == true) and (cur_min >= start_min))
+		or ((dset[prev_wday] == true) and (cur_min < stop_min))
+end
+
+-- Deterministic sorted "<id>:<1|0>" signature across scheduled block rules for tick() transition detection
+function M.schedule_signature(rules, now)
+	local list = (type(rules) == "table" and type(rules.rules) == "table") and rules.rules or rules
+	if type(list) ~= "table" then return "" end
+	local ts = tonumber(now) or now_ts()
+	local parts = {}
+	for _, r in ipairs(list) do
+		if type(r) == "table" and r.action == "block" and r.schedule ~= nil then
+			local norm = M.normalize_schedule(r.schedule)
+			if norm then
+				local rid = tostring(r.id or ((r.ip or "") .. "|" .. (r.app or "")))
+				local act = M.is_schedule_active(norm, ts) and "1" or "0"
+				parts[#parts + 1] = rid .. ":" .. act
+			end
+		end
+	end
+	table.sort(parts)
+	return table.concat(parts, ",")
+end
+
 local function norm_mac(m)
 	if type(m) ~= "string" then return nil end
 	m = trim(m):lower():gsub("%-", ":")
@@ -501,10 +656,13 @@ function M.view(ip, mac, range, now_override)
 				if exact or cidr_ok then
 					local prev = dev_rule_by_app[r.app]
 					if not prev or (exact and not prev._exact) then
+						local is_blk = (r.action == "block")
+						local r_sched = is_blk and M.normalize_schedule(r.schedule) or nil
 						dev_rule_by_app[r.app] = {
-							blocked = (r.action == "block"),
-							dscp = (r.action ~= "block") and (r.dscp or "cs1") or nil,
+							blocked = is_blk,
+							dscp = (not is_blk) and (r.dscp or "cs1") or nil,
 							rule_id = r.id,
+							schedule = r_sched,
 							_exact = exact,
 						}
 					end
@@ -530,16 +688,21 @@ function M.view(ip, mac, range, now_override)
 		local is_active = (lt > 0 and (now - lt) <= ACTIVE_NOW_SEC)
 		total_bytes = total_bytes + b
 		total_mins = total_mins + m
+		local is_blk = (rr and rr.blocked == true) or false
+		local r_sched = is_blk and rr.schedule or nil
 		apps_out[#apps_out + 1] = {
 			name = app,
 			bytes = b,
 			mins = m,
 			last_ts = lt,
 			active = is_active,
-			blocked = (rr and rr.blocked == true) or false,
+			blocked = is_blk,
 			global_blocked = (global_block_by_app[app] == true),
 			dscp = (rr and rr.dscp) or nil,
 			rule_id = (rr and rr.rule_id) or nil,
+			schedule = r_sched,
+			schedule_str = is_blk and M.format_schedule(r_sched) or "",
+			block_active = is_blk and M.is_schedule_active(r_sched, now) or false,
 		}
 	end
 	table.sort(apps_out, function(a, b)
@@ -614,10 +777,11 @@ end
 --   1. Dual-plane per-device & global app block rules (`sip(...) && domain(suffix: ...) -> block`)
 --   2. Non-block per-app QoS direct bypass (`dip(...) && !dport(53) -> direct(must)`)
 -- Guarantees trusted proxies are NEVER blocked.
-function M.render_honk_routing(qos_doc, app_ips, apps_doc, is_trusted_fn, trusted_map)
+function M.render_honk_routing(qos_doc, app_ips, apps_doc, is_trusted_fn, trusted_map, now)
 	local rules = (type(qos_doc) == "table" and type(qos_doc.rules) == "table") and qos_doc.rules or {}
 	local ips_tbl = (type(app_ips) == "table") and app_ips or {}
 	local apps_list = (type(apps_doc) == "table" and type(apps_doc.apps) == "table") and apps_doc.apps or {}
+	local ts = tonumber(now) or now_ts()
 
 	local app_hosts = {}
 	local app_hosts_lc = {}
@@ -664,34 +828,36 @@ function M.render_honk_routing(qos_doc, app_ips, apps_doc, is_trusted_fn, truste
 	for _, r in ipairs(rules) do
 		if type(r) == "table" and type(r.app) == "string" and r.app ~= "" then
 			if r.action == "block" then
-				local rip_raw = trim(r.ip)
-				local rip = ""
-				local rip_ok = true
-				if rip_raw ~= "" then
-					local norm = netm.normalize_ip(rip_raw)
-					if not norm or norm:find(":", 1, true) or ip_hits_trusted(norm) then
-						rip_ok = false
-					else
-						rip = norm
+				if M.is_schedule_active(r.schedule, ts) then
+					local rip_raw = trim(r.ip)
+					local rip = ""
+					local rip_ok = true
+					if rip_raw ~= "" then
+						local norm = netm.normalize_ip(rip_raw)
+						if not norm or norm:find(":", 1, true) or ip_hits_trusted(norm) then
+							rip_ok = false
+						else
+							rip = norm
+						end
 					end
-				end
-				if rip_ok then
-					local hosts = app_hosts[r.app] or app_hosts_lc[r.app:lower()] or {}
-					if #hosts > 0 then
-						local bkey = rip .. "|" .. r.app
-						if not seen_block[bkey] then
-							seen_block[bkey] = true
-							local prefix = (rip ~= "") and ("sip(" .. rip .. ") && ") or ""
-							local i = 1
-							while i <= #hosts do
-								local chunk = {}
-								local lim = math.min(#hosts, i + MAX_HOSTS_LINE - 1)
-								for j = i, lim do
-									chunk[#chunk + 1] = "suffix: " .. hosts[j]
+					if rip_ok then
+						local hosts = app_hosts[r.app] or app_hosts_lc[r.app:lower()] or {}
+						if #hosts > 0 then
+							local bkey = rip .. "|" .. r.app
+							if not seen_block[bkey] then
+								seen_block[bkey] = true
+								local prefix = (rip ~= "") and ("sip(" .. rip .. ") && ") or ""
+								local i = 1
+								while i <= #hosts do
+									local chunk = {}
+									local lim = math.min(#hosts, i + MAX_HOSTS_LINE - 1)
+									for j = i, lim do
+										chunk[#chunk + 1] = "suffix: " .. hosts[j]
+									end
+									block_lines[#block_lines + 1] = "    " .. prefix .. "domain(" ..
+										table.concat(chunk, ", ") .. ") -> block"
+									i = lim + 1
 								end
-								block_lines[#block_lines + 1] = "    " .. prefix .. "domain(" ..
-									table.concat(chunk, ", ") .. ") -> block"
-								i = lim + 1
 							end
 						end
 					end

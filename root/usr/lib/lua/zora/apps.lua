@@ -776,16 +776,25 @@ end
 function M.qoslist()
 	local d = D.load_qos()
 	local ips = D.load_appips()
+	local now = (D.now_fn and D.now_fn()) or os.time()
 	local out = {}
 	for _, r in ipairs(d.rules) do
-		out[#out + 1] = { id = r.id, ip = r.ip, app = r.app, dscp = r.dscp,
-		                  action = r.action or "dscp",
-		                  ips = #(ips[r.app] or {}) }
+		local is_blk = (r.action == "block")
+		local active_now = (not is_blk) or (not D.is_schedule_active) or D.is_schedule_active(r.schedule, now)
+		local sched_str = (is_blk and D.format_schedule and D.format_schedule(r.schedule)) or ""
+		out[#out + 1] = {
+			id = r.id, ip = r.ip, app = r.app, dscp = r.dscp,
+			action = r.action or "dscp",
+			schedule = is_blk and r.schedule or nil,
+			schedule_str = sched_str,
+			active_now = active_now,
+			ips = #(ips[r.app] or {}),
+		}
 	end
 	return { success = true, running = true, rules = out, levels = D.QOS_LEVELS }
 end
 
-function M.qosadd(ip, app, dscp)
+function M.qosadd(ip, app, dscp, schedule)
 	if (not ip or ip == "") and (not app or app == "") then
 		return D.err("pick a device, an app, or both")
 	end
@@ -802,22 +811,52 @@ function M.qosadd(ip, app, dscp)
 	if dscp and dscp ~= "block" and D.QOS_LEVELS[dscp] == nil then
 		return D.err("unknown class")
 	end
-	if dscp == "block" and ip and ip ~= "" and D.is_trusted_proxy and D.is_trusted_proxy(ip) then
+	local is_block = (dscp == "block")
+	if is_block and ip and ip ~= "" and D.is_trusted_proxy and D.is_trusted_proxy(ip) then
 		return D.err("cannot block trusted proxy")
+	end
+	local norm_sched = nil
+	if is_block and schedule ~= nil and schedule ~= "" then
+		if not D.normalize_schedule then
+			return D.err("schedule support unavailable")
+		end
+		local ns, serr = D.normalize_schedule(schedule)
+		if serr then return D.err(serr) end
+		norm_sched = ns
 	end
 	local d = D.load_qos()
 	for _, r in ipairs(d.rules) do
 		if (r.ip or "") == (ip or "") and (r.app or "") == (app or "") then
+			if is_block and r.action == "block" then
+				r.schedule = norm_sched
+				D.save_json_map(D.QOS_FILE, d)
+				local okk = D.apply_qos()
+				return D.ok({
+					id = r.id,
+					updated = true,
+					applied = okk,
+					schedule = norm_sched,
+					schedule_str = (D.format_schedule and D.format_schedule(norm_sched)) or "",
+				})
+			end
 			return D.err("that rule already exists")
 		end
 	end
 	d.seq = d.seq + 1
-	d.rules[#d.rules + 1] = { id = d.seq, ip = ip or "", app = app or "",
-	                          dscp = (dscp ~= "block") and (dscp or "cs1") or nil,
-	                          action = (dscp == "block") and "block" or "dscp" }
+	d.rules[#d.rules + 1] = {
+		id = d.seq, ip = ip or "", app = app or "",
+		dscp = (not is_block) and (dscp or "cs1") or nil,
+		action = is_block and "block" or "dscp",
+		schedule = is_block and norm_sched or nil,
+	}
 	D.save_json_map(D.QOS_FILE, d)
 	local okk = D.apply_qos()
-	return D.ok({ id = d.seq, applied = okk })
+	return D.ok({
+		id = d.seq,
+		applied = okk,
+		schedule = is_block and norm_sched or nil,
+		schedule_str = (is_block and D.format_schedule and D.format_schedule(norm_sched)) or "",
+	})
 end
 
 function M.qosdel(id)

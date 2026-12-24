@@ -135,7 +135,59 @@ var SVG_BENTO_GRID = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none
 var SVG_SEARCH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
 var SVG_CLOSE_X = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 var SVG_SHIELD_OK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
+var SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
 var SVG_GATEWAY_HOST = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M6 13V7a2 2 0 0 1 2-2M18 13V7a2 2 0 0 0-2-2M12 13V4"/><circle cx="6.5" cy="16.5" r="0.8" fill="currentColor"/><circle cx="10.5" cy="16.5" r="0.8" fill="currentColor"/><path d="M15 16.5h3.5"/></svg>';
+
+function parseSchedule(sched, schedStr) {
+	if (sched && typeof sched === 'object' && sched.start && (sched.stop || sched.end)) {
+		var days = Array.isArray(sched.days) && sched.days.length
+			? sched.days.map(Number).filter(function(n) { return n >= 1 && n <= 7; })
+			: [1, 2, 3, 4, 5, 6, 7];
+		days.sort(function(a, b) { return a - b; });
+		return { start: String(sched.start), stop: String(sched.stop || sched.end), days: days };
+	}
+	var raw = String(schedStr || '').trim();
+	if (!raw || raw.toLowerCase() === 'always') return null;
+	var atIdx = raw.indexOf('@');
+	var win = atIdx >= 0 ? raw.slice(0, atIdx) : raw;
+	var dPart = atIdx >= 0 ? raw.slice(atIdx + 1) : '';
+	var m = win.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})$/);
+	if (!m) return null;
+	var ds = dPart
+		? dPart.split(',').map(Number).filter(function(n) { return n >= 1 && n <= 7; })
+		: [1, 2, 3, 4, 5, 6, 7];
+	if (!ds.length) ds = [1, 2, 3, 4, 5, 6, 7];
+	ds.sort(function(a, b) { return a - b; });
+	return { start: m[1], stop: m[2], days: ds };
+}
+
+function fmtScheduleRange(schedObj) {
+	if (!schedObj) return '';
+	return schedObj.start + '–' + schedObj.stop;
+}
+
+function fmtScheduleDays(days) {
+	if (!Array.isArray(days) || !days.length) return T('da.sched_daily');
+	var key = days.join(',');
+	if (key === '1,2,3,4,5,6,7') return T('da.sched_daily');
+	if (key === '1,2,3,4,5') return T('da.sched_weekdays');
+	if (key === '6,7') return T('da.sched_weekends');
+	return days.map(function(d) { return T('da.day_' + d); }).join(' ');
+}
+
+function buildScheduleStr(start, stop, days) {
+	var seen = {};
+	var clean = [];
+	(days || []).forEach(function(d) {
+		var n = Number(d);
+		if (n >= 1 && n <= 7 && !seen[n]) {
+			seen[n] = true;
+			clean.push(n);
+		}
+	});
+	clean.sort(function(a, b) { return a - b; });
+	return start + '-' + stop + '@' + clean.join(',');
+}
 
 function copyText(txt, label) {
 	if (!txt) return;
@@ -3019,6 +3071,10 @@ return view.extend({
 		var maxClassBytes = 1;
 		classes.forEach(function(c) { if ((c.bytes || 0) > maxClassBytes) maxClassBytes = c.bytes; });
 
+		var blkRules = (this.qosRules || []).filter(function(r) {
+			return r && r.action === 'block';
+		});
+
 		box.innerHTML =
 			'<div class="zora-qos-split">' +
 				'<div>' +
@@ -3061,6 +3117,29 @@ return view.extend({
 								'<span class="badge-pill is-accent mono">' + esc(String(r.cls || '-').toUpperCase()) + '</span>' +
 								'<span class="mono zora-audit-ip">' + esc(r.tag || '-') + '</span>' +
 								'<span class="zora-muted-note mono tabular">' + Number(r.packets || 0) + ' pkts · ' + fmtBytes(r.bytes || 0) + '</span>' +
+							'</div>';
+						}).join('') +
+					'</div>' +
+				'</div>'
+			) : '') +
+			(blkRules.length ? (
+				'<div style="margin-top:12px;">' +
+					'<div class="zora-field-label">' + Ltxt('应用封禁策略', 'App Block Rules') + ' (' + blkRules.length + ')</div>' +
+					'<div class="zora-audit-list" style="margin-top:4px;">' +
+						blkRules.slice(0, 8).map(function(r) {
+							var sObj = parseSchedule(r.schedule, r.schedule_str);
+							var actNow = r.active_now !== false;
+							var target = (formatAppName(r.app) || r.app || Ltxt('整机', 'Device')) + (r.ip ? (' · ' + r.ip) : '');
+							var stPill = sObj
+								? ('<span class="badge-pill ' + (actNow ? 'is-danger' : 'is-warn') + ' tabular">' + esc(T(actNow ? 'da.sched_blocking' : 'da.sched_waiting')) + '</span>')
+								: ('<span class="badge-pill is-danger mono">BLOCK</span>');
+							var schedPill = sObj
+								? ('<span class="zora-qos-sched-pill ' + (actNow ? 'is-active' : 'is-waiting') + ' mono tabular" title="' + esc(fmtScheduleDays(sObj.days)) + '">' + SVG_CLOCK + '<span>' + esc(fmtScheduleRange(sObj)) + '</span></span>')
+								: ('<span class="zora-muted-note">' + esc(T('da.sched_always')) + '</span>');
+							return '<div class="zora-audit-row">' +
+								stPill +
+								'<span class="mono zora-audit-ip">' + esc(target) + '</span>' +
+								schedPill +
 							'</div>';
 						}).join('') +
 					'</div>' +
@@ -3203,6 +3282,7 @@ return view.extend({
 		var activeTab = (initialTab === 'apps' && !focusLimits) ? 'apps' : 'overview';
 		this._inspTab = activeTab;
 		this._inspAppsLoaded = false;
+		this._inspSchedApp = null;
 		var self = this;
 		var r = dev.rule || {};
 		var initD = Number(r.down_mbps || 0);
@@ -3676,44 +3756,131 @@ return view.extend({
 				'</div>' +
 			'</div>';
 
-		// Ranked App List with 1-click Block / Unblock pill
+		// Ranked App List with 1-click Block / Unblock pill and inline schedule editor
 		var listHtml = '';
 		if (!rawApps.length) {
 			listHtml = '<div class="zora-dh-empty">' + esc(T('da.empty')) + '</div>';
 		} else {
+			var openSchedApp = this._inspSchedApp || null;
+			var dayNamesFull = isEn()
+				? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+				: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 			listHtml = '<div class="zora-da-list">' + rawApps.map(function(a) {
 				var disp = formatAppName(a.name) || a.name;
 				var dotColor = colorByApp[a.name] || DA_PALETTE[5];
 				var lastStr = fmtHHMM(a.last_ts);
 				var canAct = !!resolvedIp;
 				var isBlk = !!a.blocked && a.rule_id != null;
+				var schedObj = isBlk ? parseSchedule(a.schedule, a.schedule_str) : null;
+				var isSched = !!schedObj;
+				var blkActive = isBlk ? (a.block_active !== false) : false;
+				var isEditorOpen = (openSchedApp === a.name) && canAct;
+
+				var rowTone = isBlk ? (blkActive ? ' is-blocked' : ' is-waiting') : '';
 				var btnCls = 'zora-da-act-btn' + (isBlk ? ' is-blocked' : '');
 				var btnLbl = isBlk ? T('da.unblock') : T('da.block');
 				var btnTitle = !canAct ? T('da.no_ip_block') : (isBlk ? T('da.unblock') : T('da.block'));
-				return '<div class="zora-da-row' + (isBlk ? ' is-blocked' : '') + '">' +
-					'<span class="zora-da-dot" style="background:' + dotColor + '"></span>' +
-					'<div class="zora-da-row-mid">' +
-						'<div class="zora-da-row-top">' +
-							'<span class="zora-da-row-name">' + esc(disp) + '</span>' +
-							(a.active ? '<span class="badge-pill is-ok">' + esc(T('da.active_badge')) + '</span>' : '') +
-							(isBlk ? '<span class="badge-pill is-danger">' + esc(T('da.blocked')) + '</span>' : '') +
-							(!isBlk && a.global_blocked ? '<span class="badge-pill is-danger">' + esc(T('da.global_blocked')) + '</span>' : '') +
-							(!isBlk && a.dscp ? '<span class="badge-pill is-accent mono">' + esc(String(a.dscp).toUpperCase()) + '</span>' : '') +
+				var schedBtnCls = 'zora-da-sched-btn' + (isSched ? (blkActive ? ' is-active' : ' is-waiting') : '') + (isEditorOpen ? ' is-open' : '');
+				var schedBtnTitle = !canAct
+					? T('da.no_ip_block')
+					: (isSched ? (T('da.sched_title') + ' · ' + fmtScheduleRange(schedObj) + ' (' + fmtScheduleDays(schedObj.days) + ')') : T('da.sched_title'));
+
+				var statusBadge = '';
+				if (isBlk) {
+					if (isSched) {
+						var rngTxt = fmtScheduleRange(schedObj);
+						statusBadge = blkActive
+							? ('<span class="badge-pill is-danger tabular" title="' + esc(fmtScheduleDays(schedObj.days)) + '">' + esc(T('da.sched_blocking') + ' ' + rngTxt) + '</span>')
+							: ('<span class="badge-pill is-warn tabular" title="' + esc(fmtScheduleDays(schedObj.days)) + '">' + esc(T('da.sched_waiting') + ' ' + rngTxt) + '</span>');
+					} else {
+						statusBadge = '<span class="badge-pill is-danger">' + esc(T('da.blocked')) + '</span>';
+					}
+				}
+
+				var editorHtml = '';
+				if (isEditorOpen) {
+					var initMode = (!isBlk || isSched) ? 'timed' : 'always';
+					var initStart = (schedObj && schedObj.start) || '22:00';
+					var initStop = (schedObj && schedObj.stop) || '07:00';
+					var initDays = (schedObj && schedObj.days) || [1, 2, 3, 4, 5, 6, 7];
+					var dayMap = {};
+					initDays.forEach(function(d) { dayMap[d] = true; });
+					var dayKey = initDays.join(',');
+					var dayPillsHtml = [1, 2, 3, 4, 5, 6, 7].map(function(d) {
+						return '<button type="button" class="zora-da-day-pill' + (dayMap[d] ? ' is-on' : '') + '" data-da-sday="' + d + '" title="' + esc(dayNamesFull[d - 1]) + '" aria-pressed="' + (dayMap[d] ? 'true' : 'false') + '">' + esc(T('da.day_' + d)) + '</button>';
+					}).join('');
+
+					editorHtml =
+						'<div class="zora-da-sched-editor" data-da-sched-panel="' + esc(a.name) + '" data-da-mode="' + initMode + '">' +
+							'<div class="zora-da-sched-head">' +
+								'<span class="zora-da-sched-title">' + SVG_CLOCK + '<span>' + esc(T('da.sched_title')) + '</span></span>' +
+								'<div class="seg-control zora-mini-seg">' +
+									'<button type="button" class="seg-btn' + (initMode === 'always' ? ' is-active' : '') + '" data-da-smode="always">' + esc(T('da.sched_always')) + '</button>' +
+									'<button type="button" class="seg-btn' + (initMode === 'timed' ? ' is-active' : '') + '" data-da-smode="timed">' + esc(T('da.sched_timed')) + '</button>' +
+								'</div>' +
+							'</div>' +
+							'<div class="zora-da-sched-body' + (initMode === 'always' ? ' is-hidden' : '') + '">' +
+								'<div class="zora-da-sched-times">' +
+									'<label class="zora-da-time-field">' +
+										'<span>' + esc(T('range.start')) + '</span>' +
+										'<input type="time" class="zora-da-time-input mono tabular" data-da-sstart value="' + esc(initStart) + '" />' +
+									'</label>' +
+									'<span class="zora-da-time-sep" aria-hidden="true">–</span>' +
+									'<label class="zora-da-time-field">' +
+										'<span>' + esc(T('range.end')) + '</span>' +
+										'<input type="time" class="zora-da-time-input mono tabular" data-da-sstop value="' + esc(initStop) + '" />' +
+									'</label>' +
+								'</div>' +
+								'<div class="zora-da-sched-presets">' +
+									'<button type="button" class="micro-pill' + (dayKey === '1,2,3,4,5,6,7' ? ' is-live' : '') + '" data-da-spreset="daily">' + esc(T('da.sched_daily')) + '</button>' +
+									'<button type="button" class="micro-pill' + (dayKey === '1,2,3,4,5' ? ' is-live' : '') + '" data-da-spreset="weekdays">' + esc(T('da.sched_weekdays')) + '</button>' +
+									'<button type="button" class="micro-pill' + (dayKey === '6,7' ? ' is-live' : '') + '" data-da-spreset="weekends">' + esc(T('da.sched_weekends')) + '</button>' +
+								'</div>' +
+								'<div class="zora-da-day-pills">' + dayPillsHtml + '</div>' +
+							'</div>' +
+							'<div class="zora-da-sched-foot">' +
+								'<button type="button" class="btn-ghost zora-da-sched-cancel" data-da-scancel>' + esc(T('da.sched_cancel')) + '</button>' +
+								'<button type="button" class="btn-primary zora-da-sched-save" data-da-ssave="' + esc(a.name) + '">' + esc(T('da.sched_save')) + '</button>' +
+							'</div>' +
+						'</div>';
+				}
+
+				return '<div class="zora-da-item">' +
+					'<div class="zora-da-row' + rowTone + '">' +
+						'<span class="zora-da-dot" style="background:' + dotColor + '"></span>' +
+						'<div class="zora-da-row-mid">' +
+							'<div class="zora-da-row-top">' +
+								'<span class="zora-da-row-name">' + esc(disp) + '</span>' +
+								(a.active ? '<span class="badge-pill is-ok">' + esc(T('da.active_badge')) + '</span>' : '') +
+								statusBadge +
+								(!isBlk && a.global_blocked ? '<span class="badge-pill is-danger">' + esc(T('da.global_blocked')) + '</span>' : '') +
+								(!isBlk && a.dscp ? '<span class="badge-pill is-accent mono">' + esc(String(a.dscp).toUpperCase()) + '</span>' : '') +
+							'</div>' +
+							'<div class="zora-da-row-meta mono tabular">' +
+								'<span>' + fmtBytes(a.bytes || 0) + '</span>' +
+								'<span>·</span>' +
+								'<span>' + esc(fmtMins(a.mins || 0)) + '</span>' +
+								(lastStr ? ('<span>·</span><span>' + esc(lastStr) + '</span>') : '') +
+							'</div>' +
 						'</div>' +
-						'<div class="zora-da-row-meta mono tabular">' +
-							'<span>' + fmtBytes(a.bytes || 0) + '</span>' +
-							'<span>·</span>' +
-							'<span>' + esc(fmtMins(a.mins || 0)) + '</span>' +
-							(lastStr ? ('<span>·</span><span>' + esc(lastStr) + '</span>') : '') +
+						'<div class="zora-da-row-acts">' +
+							'<button type="button" class="' + schedBtnCls + '" ' +
+								(canAct ? '' : 'disabled ') +
+								'title="' + esc(schedBtnTitle) + '" ' +
+								'aria-label="' + esc(T('da.sched_title')) + '" ' +
+								'aria-expanded="' + (isEditorOpen ? 'true' : 'false') + '" ' +
+								'data-da-sched-toggle="' + esc(a.name) + '"' +
+							'>' + SVG_CLOCK + '</button>' +
+							'<button type="button" class="' + btnCls + '" ' +
+								(canAct ? '' : 'disabled ') +
+								'title="' + esc(btnTitle) + '" ' +
+								'data-da-act="' + (isBlk ? 'unblock' : 'block') + '" ' +
+								'data-da-app="' + esc(a.name) + '" ' +
+								(isBlk ? ('data-da-rid="' + esc(String(a.rule_id)) + '" ') : '') +
+							'>' + esc(btnLbl) + '</button>' +
 						'</div>' +
 					'</div>' +
-					'<button type="button" class="' + btnCls + '" ' +
-						(canAct ? '' : 'disabled ') +
-						'title="' + esc(btnTitle) + '" ' +
-						'data-da-act="' + (isBlk ? 'unblock' : 'block') + '" ' +
-						'data-da-app="' + esc(a.name) + '" ' +
-						(isBlk ? ('data-da-rid="' + esc(String(a.rule_id)) + '" ') : '') +
-					'>' + esc(btnLbl) + '</button>' +
+					editorHtml +
 				'</div>';
 			}).join('') + '</div>';
 		}
@@ -3738,6 +3905,129 @@ return view.extend({
 			});
 		});
 
+		var refreshAfterQos = function() {
+			return Promise.all([
+				safeCall(zrpc.callDevApps(dev.ip || '', dev.mac || '', self._inspAppsRange || 'today')),
+				safeCall(zrpc.callQosList())
+			]).then(function(r) {
+				if (r[1] && Array.isArray(r[1].rules)) {
+					self.qosRules = r[1].rules;
+					self.updateAppsCard();
+					if (self.isWidgetVisible('qos')) self.updateQosCard();
+				}
+				if (self._inspAppsToken === token && document.body.contains(container)) {
+					self.renderInspectorApps(container, dev, r[0] || {}, token);
+				}
+			});
+		};
+
+		container.querySelectorAll('[data-da-sched-toggle]').forEach(function(btn) {
+			btn.addEventListener('click', function() {
+				if (!resolvedIp) return;
+				var appName = btn.getAttribute('data-da-sched-toggle') || '';
+				self._inspSchedApp = (self._inspSchedApp === appName) ? null : appName;
+				self.renderInspectorApps(container, dev, data, token);
+			});
+		});
+
+		var panel = container.querySelector('.zora-da-sched-editor');
+		if (panel) {
+			var syncPresetHighlight = function() {
+				var picked = [];
+				panel.querySelectorAll('[data-da-sday].is-on').forEach(function(p) {
+					picked.push(Number(p.getAttribute('data-da-sday')));
+				});
+				picked.sort(function(a, b) { return a - b; });
+				var key = picked.join(',');
+				panel.querySelectorAll('[data-da-spreset]').forEach(function(pb) {
+					var pk = pb.getAttribute('data-da-spreset');
+					var match = (pk === 'daily' && key === '1,2,3,4,5,6,7')
+						|| (pk === 'weekdays' && key === '1,2,3,4,5')
+						|| (pk === 'weekends' && key === '6,7');
+					pb.classList.toggle('is-live', match);
+				});
+			};
+
+			panel.querySelectorAll('[data-da-smode]').forEach(function(mb) {
+				mb.addEventListener('click', function() {
+					var m = mb.getAttribute('data-da-smode');
+					panel.setAttribute('data-da-mode', m);
+					panel.querySelectorAll('[data-da-smode]').forEach(function(b) {
+						b.classList.toggle('is-active', b === mb);
+					});
+					var bodyEl = panel.querySelector('.zora-da-sched-body');
+					if (bodyEl) bodyEl.classList.toggle('is-hidden', m === 'always');
+				});
+			});
+
+			panel.querySelectorAll('[data-da-spreset]').forEach(function(pb) {
+				pb.addEventListener('click', function() {
+					var pk = pb.getAttribute('data-da-spreset');
+					var set = pk === 'weekdays' ? { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 }
+						: (pk === 'weekends' ? { 6: 1, 7: 1 } : { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1 });
+					panel.querySelectorAll('[data-da-sday]').forEach(function(db) {
+						var d = Number(db.getAttribute('data-da-sday'));
+						var on = !!set[d];
+						db.classList.toggle('is-on', on);
+						db.setAttribute('aria-pressed', on ? 'true' : 'false');
+					});
+					syncPresetHighlight();
+				});
+			});
+
+			panel.querySelectorAll('[data-da-sday]').forEach(function(db) {
+				db.addEventListener('click', function() {
+					var on = !db.classList.contains('is-on');
+					db.classList.toggle('is-on', on);
+					db.setAttribute('aria-pressed', on ? 'true' : 'false');
+					syncPresetHighlight();
+				});
+			});
+
+			var cancelBtn = panel.querySelector('[data-da-scancel]');
+			if (cancelBtn) {
+				cancelBtn.addEventListener('click', function() {
+					self._inspSchedApp = null;
+					self.renderInspectorApps(container, dev, data, token);
+				});
+			}
+
+			var saveBtn = panel.querySelector('[data-da-ssave]');
+			if (saveBtn) {
+				saveBtn.addEventListener('click', function() {
+					if (!resolvedIp) return;
+					var appName = saveBtn.getAttribute('data-da-ssave') || '';
+					var disp = formatAppName(appName) || appName;
+					var mode = panel.getAttribute('data-da-mode') || 'timed';
+					var schedStr = '';
+					if (mode === 'timed') {
+						var startEl = panel.querySelector('[data-da-sstart]');
+						var stopEl = panel.querySelector('[data-da-sstop]');
+						var sv = startEl ? String(startEl.value || '').trim() : '';
+						var ev = stopEl ? String(stopEl.value || '').trim() : '';
+						var days = [];
+						panel.querySelectorAll('[data-da-sday].is-on').forEach(function(db) {
+							days.push(Number(db.getAttribute('data-da-sday')));
+						});
+						if (!/^\d{2}:\d{2}$/.test(sv) || !/^\d{2}:\d{2}$/.test(ev) || sv === ev || !days.length) {
+							toast(T('da.sched_invalid'), 'danger');
+							return;
+						}
+						schedStr = buildScheduleStr(sv, ev, days);
+					}
+					saveBtn.disabled = true;
+					zrpc.callQosAdd(resolvedIp, appName, 'block', schedStr).then(function() {
+						self._inspSchedApp = null;
+						toast(T(mode === 'timed' ? 'da.toast_scheduled' : 'da.toast_blocked', { app: disp }), 'ok');
+						return refreshAfterQos();
+					}).catch(function(err) {
+						saveBtn.disabled = false;
+						toast(T('da.toast_failed', { msg: (err && err.message) || '' }), 'danger');
+					});
+				});
+			}
+		}
+
 		container.querySelectorAll('[data-da-act]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
 				if (!resolvedIp) return;
@@ -3748,21 +4038,11 @@ return view.extend({
 				btn.disabled = true;
 				var p = (act === 'unblock')
 					? zrpc.callQosDel(rid)
-					: zrpc.callQosAdd(resolvedIp, appName, 'block');
+					: zrpc.callQosAdd(resolvedIp, appName, 'block', '');
 				p.then(function() {
+					if (self._inspSchedApp === appName) self._inspSchedApp = null;
 					toast(T(act === 'unblock' ? 'da.toast_unblocked' : 'da.toast_blocked', { app: disp }), 'ok');
-					return Promise.all([
-						safeCall(zrpc.callDevApps(dev.ip || '', dev.mac || '', self._inspAppsRange || 'today')),
-						safeCall(zrpc.callQosList())
-					]);
-				}).then(function(r) {
-					if (r[1] && Array.isArray(r[1].rules)) {
-						self.qosRules = r[1].rules;
-						self.updateAppsCard();
-					}
-					if (self._inspAppsToken === token && document.body.contains(container)) {
-						self.renderInspectorApps(container, dev, r[0] || {}, token);
-					}
+					return refreshAfterQos();
 				}).catch(function(err) {
 					btn.disabled = false;
 					toast(T('da.toast_failed', { msg: (err && err.message) || '' }), 'danger');
