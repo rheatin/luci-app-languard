@@ -375,6 +375,8 @@ function M.applist()
 	local out = {}
 	for _, a in ipairs(d.apps) do
 		out[#out + 1] = { id = a.id, name = a.name, class = a.class,
+		                  curated = a.curated or false,
+		                  custom = (not a.curated and not a.feed and not a.generic) or false,
 		                  generic = a.generic or false,
 		                  sigs = #(a.sigs or {}),
 		                  bytes = (st.apps or {})[a.name] or 0 }
@@ -569,6 +571,11 @@ function M.siglist(name)
 end
 
 function M.sigadd(name, proto, dport, host, ip)
+	local cname = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if cname == "" or #cname > 64 or cname:find('[%c";{}]') then
+		return D.err("invalid app name")
+	end
+
 	local np = norm_proto(proto)
 	if not np then return D.err("proto must be tcp, udp or empty") end
 	local ndp = valid_dport(dport)
@@ -591,46 +598,71 @@ function M.sigadd(name, proto, dport, host, ip)
 	if nip ~= "" and nh == nip then nh = "" end
 
 	local d = D.load_apps()
+	local target = nil
+	local cname_lc = cname:lower()
 	for _, a in ipairs(d.apps) do
-		if a.name == name then
-			local sig = { proto = np, dport = ndp, host = nh, ip = nip, dict = "", manual = true }
-			if nip == "" and not D.sig_usable(sig, a.class) then
-				return D.err("that would match everything: give a hostname, IP/CIDR, or a game port")
-			end
-			a.sigs = a.sigs or {}
-			local replaced = false
-			local keep = {}
-			for _, ex in ipairs(a.sigs) do
-				local ex_h = (ex.host or ""):lower()
-				local ex_ip = ex.ip or ""
-				local ex_p = ex.proto or ""
-				local ex_dp = ex.dport or ""
-				local ex_dict = ex.dict or ""
-				local same_exact = (ex_p == np and ex_dp == ndp and ex_h == nh and ex_ip == nip and ex_dict == "")
-				local same_ip = (nip ~= "" and ex_ip == nip and ex_p == np and ex_dp == ndp and ex_dict == "")
-				local upgrade_host = (nh ~= "" and nip ~= "" and ex_h == nh and ex_ip == "" and ex_dp == ndp and ex_dict == "")
-				if same_exact or same_ip or upgrade_host then
-					if not replaced then
-						keep[#keep + 1] = sig
-						replaced = true
-					end
-				else
-					keep[#keep + 1] = ex
-				end
-			end
-			if not replaced then
-				keep[#keep + 1] = sig
-			end
-			a.sigs = keep
-			D.save_apps(d)
-			if nip ~= "" and not nip:find("/", 1, true) and D.learn_app_ip then
-				D.learn_app_ip(a.name, nip)
-			end
-			if D.invalidate_idx then D.invalidate_idx() end
-			return D.ok({ count = #a.sigs })
+		if a.name == cname then
+			target = a
+			break
+		elseif not target and a.name and a.name:lower() == cname_lc then
+			target = a
 		end
 	end
-	return D.err("no such app")
+
+	local sig = { proto = np, dport = ndp, host = nh, ip = nip, dict = "", manual = true }
+	local created = false
+	if not target then
+		if nip == "" and not D.sig_usable(sig, "other") then
+			return D.err("that would match everything: give a hostname, IP/CIDR, or a game port")
+		end
+		d.seq = (tonumber(d.seq) or 0) + 1
+		target = {
+			id = d.seq,
+			name = cname,
+			class = "other",
+			sigs = { sig },
+			curated = false,
+			generic = false,
+		}
+		d.apps[#d.apps + 1] = target
+		created = true
+	else
+		if nip == "" and not D.sig_usable(sig, target.class) then
+			return D.err("that would match everything: give a hostname, IP/CIDR, or a game port")
+		end
+		target.sigs = target.sigs or {}
+		local replaced = false
+		local keep = {}
+		for _, ex in ipairs(target.sigs) do
+			local ex_h = (ex.host or ""):lower()
+			local ex_ip = ex.ip or ""
+			local ex_p = ex.proto or ""
+			local ex_dp = ex.dport or ""
+			local ex_dict = ex.dict or ""
+			local same_exact = (ex_p == np and ex_dp == ndp and ex_h == nh and ex_ip == nip and ex_dict == "")
+			local same_ip = (nip ~= "" and ex_ip == nip and ex_p == np and ex_dp == ndp and ex_dict == "")
+			local upgrade_host = (nh ~= "" and nip ~= "" and ex_h == nh and ex_ip == "" and ex_dp == ndp and ex_dict == "")
+			if same_exact or same_ip or upgrade_host then
+				if not replaced then
+					keep[#keep + 1] = sig
+					replaced = true
+				end
+			else
+				keep[#keep + 1] = ex
+			end
+		end
+		if not replaced then
+			keep[#keep + 1] = sig
+		end
+		target.sigs = keep
+	end
+
+	D.save_apps(d)
+	if nip ~= "" and not nip:find("/", 1, true) and D.learn_app_ip then
+		D.learn_app_ip(target.name, nip)
+	end
+	if D.invalidate_idx then D.invalidate_idx() end
+	return D.ok({ count = #target.sigs, created = created, name = target.name })
 end
 
 function M.sigdel(name, idx)

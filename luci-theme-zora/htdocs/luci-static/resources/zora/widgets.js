@@ -17,6 +17,8 @@ var SVG_PAUSE = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" str
 var SVG_PLAY = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
 var SVG_INACTIVE = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/></svg>';
 var SVG_PLUS = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+var SVG_SEARCH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>';
+var SVG_CLEAR = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 
 function fmtClockShort(ts) {
 	var n = Number(ts) || 0;
@@ -1044,25 +1046,55 @@ return baseclass.extend({
 			var apps = (res && Array.isArray(res.apps)) ? res.apps : [];
 			self.ov.appList = apps;
 
-			var quickApps = apps.slice(0, 12);
+			var indexed = [];
+			var byLc = {};
+			apps.forEach(function(a) {
+				var rawName = String(a && a.name || '').trim();
+				if (!rawName) return;
+				var disp = stripEmoji(rawName) || rawName;
+				var cls = String(a.class || 'other');
+				var item = {
+					name: rawName,
+					disp: disp,
+					lc: rawName.toLowerCase(),
+					dispLc: disp.toLowerCase(),
+					cls: cls,
+					clsLc: cls.toLowerCase(),
+					curated: !!a.curated,
+					custom: !!a.custom,
+					bytes: Number(a.bytes) || 0
+				};
+				indexed.push(item);
+				if (!byLc[item.lc]) byLc[item.lc] = item;
+				if (!byLc[item.dispLc]) byLc[item.dispLc] = item;
+			});
+
+			var defaultTop = indexed.slice().sort(function(a, b) {
+				var pa = a.curated ? 2 : (a.custom ? 1 : 0);
+				var pb = b.curated ? 2 : (b.custom ? 1 : 0);
+				if (pa !== pb) return pb - pa;
+				var ha = a.bytes > 0 ? 1 : 0;
+				var hb = b.bytes > 0 ? 1 : 0;
+				if (ha !== hb) return hb - ha;
+				if (a.bytes !== b.bytes) return b.bytes - a.bytes;
+				return a.dispLc < b.dispLc ? -1 : (a.dispLc > b.dispLc ? 1 : 0);
+			}).slice(0, 30);
+
 			body.innerHTML =
-				'<label class="zora-field">' +
-					'<span>' + (en ? 'Select Application (AppID)' : '选择归属应用（AppID 数据库）') + '</span>' +
-					'<select class="zora-select" id="zora-cls-app-sel">' +
-						(apps.length
-							? apps.map(function(a) {
-								return '<option value="' + esc(a.name) + '">' + esc(stripEmoji(a.name) || a.name) + ' (' + esc(a.class || 'other') + ')</option>';
-							}).join('')
-							: '<option value="">' + (en ? 'No preset apps; initialize AppID in QoS settings' : '暂无预设应用，请先在 QoS 设置初始化应用库') + '</option>') +
-					'</select>' +
-				'</label>' +
-				(quickApps.length ? (
-					'<div class="zora-day-pills">' +
-						quickApps.map(function(a) {
-							return '<button type="button" class="micro-pill" data-cls-pick="' + esc(a.name) + '">' + esc(stripEmoji(a.name) || a.name) + '</button>';
-						}).join('') +
-					'</div>'
-				) : '') +
+				'<div class="zora-field">' +
+					'<span class="zora-cls-field-head">' +
+						'<label for="zora-cls-app">' + (en ? 'Target Application (AppID)' : '选择或新建归属应用（AppID 数据库）') + '</label>' +
+						'<span class="badge-pill tabular" id="zora-cls-app-state"></span>' +
+					'</span>' +
+					'<div class="zora-cls-combo" id="zora-cls-combo">' +
+						'<div class="zora-cls-combo-box">' +
+							'<span class="zora-cls-combo-ico" aria-hidden="true">' + SVG_SEARCH + '</span>' +
+							'<input type="text" class="zora-input zora-cls-combo-input" id="zora-cls-app" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="zora-cls-app-list" placeholder="' + (en ? 'Search 1,400+ apps or type a new name...' : '搜索 1400+ 应用或直接输入新应用名...') + '">' +
+							'<button type="button" class="zora-cls-combo-clear" id="zora-cls-app-clear" hidden aria-label="' + (en ? 'Clear search' : '清空输入') + '">' + SVG_CLEAR + '</button>' +
+						'</div>' +
+						'<div class="zora-cls-combo-list" id="zora-cls-app-list" role="listbox" hidden></div>' +
+					'</div>' +
+				'</div>' +
 				'<div class="zora-form-grid-2-1" style="align-items:end;">' +
 					'<label class="zora-field">' +
 						'<span style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:22px;">' +
@@ -1077,15 +1109,199 @@ return baseclass.extend({
 					'</label>' +
 				'</div>' +
 				'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
-					'<span class="zora-muted-note">' + (en ? 'Tip: Initialize or import presets in QoS settings if an app is missing' : '提示：若应用未在列表中，请先在 QoS 设置中导入或初始化') + '</span>' +
-					'<button type="button" class="btn-tactile is-primary" id="zora-cls-save"' + (!apps.length ? ' disabled' : '') + '>' + (en ? 'Add Signature' : '加入特征库') + '</button>' +
+					'<span class="zora-muted-note">' + (en ? 'Search 1,400+ apps instantly, or type a new name to create it' : '支持即时搜索 1,400+ 应用，或直接输入新名称自动创建') + '</span>' +
+					'<button type="button" class="btn-tactile is-primary" id="zora-cls-save" disabled>' + (en ? 'Add Signature' : '加入特征库') + '</button>' +
 				'</div>';
 
-			var sel = document.getElementById('zora-cls-app-sel');
+			var appInp = document.getElementById('zora-cls-app');
+			var clearBtn = document.getElementById('zora-cls-app-clear');
+			var listEl = document.getElementById('zora-cls-app-list');
+			var appStateEl = document.getElementById('zora-cls-app-state');
 			var targetInp = document.getElementById('zora-cls-target');
 			var kindEl = document.getElementById('zora-cls-kind');
 			var portInp = document.getElementById('zora-cls-port');
 			var saveBtn = document.getElementById('zora-cls-save');
+
+			var isOpen = false;
+			var activeIdx = -1;
+			var currentItems = [];
+
+			function findExactApp(raw) {
+				var k = String(raw || '').trim().toLowerCase();
+				return k ? (byLc[k] || null) : null;
+			}
+
+			function isValidNewAppName(raw) {
+				var s = String(raw || '').trim();
+				return s.length > 0 && s.length <= 64 && !/[\x00-\x1f";{}]/.test(s);
+			}
+
+			function updateAppState() {
+				var raw = appInp ? appInp.value.trim() : '';
+				if (clearBtn) clearBtn.hidden = !raw;
+				var exact = findExactApp(raw);
+				var valid = !!exact || isValidNewAppName(raw);
+				if (saveBtn) saveBtn.disabled = !raw || !valid;
+				if (!appStateEl) return;
+				if (!raw) {
+					appStateEl.className = 'badge-pill tabular';
+					appStateEl.textContent = indexed.length + (en ? ' apps' : ' 个应用');
+				} else if (exact) {
+					appStateEl.className = 'badge-pill is-ok';
+					appStateEl.textContent = (exact.curated ? (en ? 'Preset · ' : '精选 · ') : '') + exact.cls;
+				} else if (valid) {
+					appStateEl.className = 'badge-pill is-accent';
+					appStateEl.textContent = en ? 'New App' : '新建应用';
+				} else {
+					appStateEl.className = 'badge-pill is-danger';
+					appStateEl.textContent = en ? 'Invalid Name' : '名称无效';
+				}
+			}
+
+			function rankQuery(raw) {
+				var q = String(raw || '').trim();
+				var ql = q.toLowerCase();
+				var items = [];
+				var metaText = '';
+				if (!ql) {
+					items = defaultTop.map(function(a) {
+						return { kind: 'app', name: a.name, item: a };
+					});
+					metaText = en
+						? ('Curated presets · Top ' + items.length + ' of ' + indexed.length)
+						: ('精选应用 · 显示前 ' + items.length + ' / 共 ' + indexed.length);
+					return { items: items, metaText: metaText };
+				}
+
+				var matched = [];
+				for (var i = 0; i < indexed.length; i++) {
+					var a = indexed[i];
+					var tier = -1;
+					if (a.lc === ql || a.dispLc === ql) {
+						tier = 0;
+					} else if (a.lc.indexOf(ql) === 0 || a.dispLc.indexOf(ql) === 0) {
+						tier = 1;
+					} else if (a.lc.indexOf(ql) !== -1 || a.dispLc.indexOf(ql) !== -1) {
+						tier = 2;
+					} else if (a.clsLc.indexOf(ql) !== -1) {
+						tier = 3;
+					}
+					if (tier !== -1) matched.push({ tier: tier, item: a });
+				}
+
+				matched.sort(function(x, y) {
+					if (x.tier !== y.tier) return x.tier - y.tier;
+					var cx = x.item.curated ? 2 : (x.item.custom ? 1 : 0);
+					var cy = y.item.curated ? 2 : (y.item.custom ? 1 : 0);
+					if (cx !== cy) return cy - cx;
+					if (x.item.disp.length !== y.item.disp.length) return x.item.disp.length - y.item.disp.length;
+					if (x.item.bytes !== y.item.bytes) return y.item.bytes - x.item.bytes;
+					return x.item.dispLc < y.item.dispLc ? -1 : (x.item.dispLc > y.item.dispLc ? 1 : 0);
+				});
+
+				var hasExact = matched.length > 0 && matched[0].tier === 0;
+				var top = matched.slice(0, 30);
+				items = top.map(function(m) {
+					return { kind: 'app', name: m.item.name, item: m.item };
+				});
+				if (!hasExact && isValidNewAppName(q)) {
+					items.push({ kind: 'create', name: q });
+				}
+
+				metaText = en
+					? ('Matched ' + matched.length + ' / ' + indexed.length + (matched.length > 30 ? ' (top 30)' : ''))
+					: ('匹配 ' + matched.length + ' / ' + indexed.length + (matched.length > 30 ? '（显示前 30）' : ''));
+				return { items: items, metaText: metaText };
+			}
+
+			function closeList() {
+				isOpen = false;
+				activeIdx = -1;
+				if (listEl) listEl.hidden = true;
+				if (appInp) {
+					appInp.setAttribute('aria-expanded', 'false');
+					appInp.removeAttribute('aria-activedescendant');
+				}
+			}
+
+			function setActive(idx) {
+				if (!listEl || !currentItems.length) {
+					activeIdx = -1;
+					if (appInp) appInp.removeAttribute('aria-activedescendant');
+					return;
+				}
+				var next = Math.max(0, Math.min(currentItems.length - 1, idx));
+				activeIdx = next;
+				var opts = listEl.querySelectorAll('.zora-cls-combo-opt');
+				for (var i = 0; i < opts.length; i++) {
+					var on = i === next;
+					opts[i].classList.toggle('is-active', on);
+					opts[i].setAttribute('aria-selected', on ? 'true' : 'false');
+					if (on) {
+						if (appInp) appInp.setAttribute('aria-activedescendant', opts[i].id);
+						if (opts[i].scrollIntoView) opts[i].scrollIntoView({ block: 'nearest' });
+					}
+				}
+			}
+
+			function renderList(shouldOpen) {
+				if (!listEl || !appInp) return;
+				var ranked = rankQuery(appInp.value);
+				currentItems = ranked.items;
+				activeIdx = currentItems.length ? 0 : -1;
+
+				var rowsHtml = '<div class="zora-cls-combo-meta tabular">' + esc(ranked.metaText) + '</div>';
+				if (!currentItems.length) {
+					rowsHtml += '<div class="zora-cls-combo-empty">' + (en ? 'No matching applications' : '无匹配应用') + '</div>';
+				} else {
+					rowsHtml += '<div class="zora-cls-combo-items">';
+					for (var i = 0; i < currentItems.length; i++) {
+						var entry = currentItems[i];
+						var isAct = i === activeIdx;
+						if (entry.kind === 'create') {
+							var needSep = i > 0 ? ' has-sep' : '';
+							rowsHtml +=
+								'<div class="zora-cls-combo-create-wrap' + needSep + '">' +
+									'<button type="button" class="zora-cls-combo-opt is-create' + (isAct ? ' is-active' : '') + '" id="zora-cls-opt-' + i + '" role="option" aria-selected="' + (isAct ? 'true' : 'false') + '" data-cls-idx="' + i + '">' +
+										'<span class="zora-cls-opt-name">' + SVG_PLUS + '<span>' + (en ? ('Create "' + esc(entry.name) + '"') : ('新建应用 "' + esc(entry.name) + '"')) + '</span></span>' +
+										'<span class="zora-cls-combo-tags"><span class="zora-cls-tag-new">' + (en ? 'New' : '自定义') + '</span></span>' +
+									'</button>' +
+								'</div>';
+						} else {
+							var a = entry.item;
+							var badgeHtml = a.curated
+								? '<span class="zora-cls-tag-curated">' + (en ? 'Preset' : '精选') + '</span>'
+								: (a.custom ? '<span class="zora-cls-tag-custom">' + (en ? 'Custom' : '自定义') + '</span>' : '');
+							rowsHtml +=
+								'<button type="button" class="zora-cls-combo-opt' + (isAct ? ' is-active' : '') + '" id="zora-cls-opt-' + i + '" role="option" aria-selected="' + (isAct ? 'true' : 'false') + '" data-cls-idx="' + i + '">' +
+									'<span class="zora-cls-opt-name">' + esc(a.disp) + '</span>' +
+									'<span class="zora-cls-combo-tags">' +
+										badgeHtml +
+										'<span class="zora-cls-tag-cls mono">' + esc(a.cls) + '</span>' +
+									'</span>' +
+								'</button>';
+						}
+					}
+					rowsHtml += '</div>';
+				}
+
+				listEl.innerHTML = rowsHtml;
+				if (shouldOpen) {
+					isOpen = true;
+					listEl.hidden = false;
+					appInp.setAttribute('aria-expanded', 'true');
+					if (activeIdx >= 0) appInp.setAttribute('aria-activedescendant', 'zora-cls-opt-' + activeIdx);
+					else appInp.removeAttribute('aria-activedescendant');
+				}
+			}
+
+			function selectItem(idx) {
+				var entry = currentItems[idx];
+				if (!entry || !appInp) return;
+				appInp.value = entry.kind === 'app' ? entry.item.disp : entry.name;
+				updateAppState();
+				closeList();
+			}
 
 			function updateKindBadge(val) {
 				if (!kindEl) return;
@@ -1101,42 +1317,123 @@ return baseclass.extend({
 					kindEl.textContent = en ? 'Domain' : '域名匹配';
 				}
 			}
+
+			updateAppState();
 			updateKindBadge(prefillTarget);
+
 			if (targetInp) {
 				targetInp.addEventListener('input', function() {
 					updateKindBadge(targetInp.value);
 				});
 			}
 
-			body.querySelectorAll('[data-cls-pick]').forEach(function(b) {
-				b.addEventListener('click', function() {
-					if (sel) sel.value = b.getAttribute('data-cls-pick');
-					body.querySelectorAll('[data-cls-pick]').forEach(function(x) {
-						x.classList.toggle('is-live', x === b);
-					});
+			if (listEl) {
+				listEl.addEventListener('mousedown', function(ev) {
+					ev.preventDefault();
 				});
-			});
+				listEl.addEventListener('click', function(ev) {
+					var btn = ev.target && ev.target.closest ? ev.target.closest('[data-cls-idx]') : null;
+					if (!btn) return;
+					selectItem(Number(btn.getAttribute('data-cls-idx')));
+				});
+			}
+
+			if (clearBtn) {
+				clearBtn.addEventListener('mousedown', function(ev) {
+					ev.preventDefault();
+				});
+				clearBtn.addEventListener('click', function() {
+					if (appInp) {
+						appInp.value = '';
+						appInp.focus();
+					}
+					updateAppState();
+					renderList(true);
+				});
+			}
+
+			if (appInp) {
+				appInp.addEventListener('focus', function() {
+					renderList(true);
+				});
+				appInp.addEventListener('click', function() {
+					if (!isOpen) renderList(true);
+				});
+				appInp.addEventListener('input', function() {
+					updateAppState();
+					renderList(true);
+				});
+				appInp.addEventListener('blur', function() {
+					closeList();
+				});
+				appInp.addEventListener('keydown', function(ev) {
+					if (ev.key === 'ArrowDown') {
+						ev.preventDefault();
+						if (!isOpen) {
+							renderList(true);
+						} else if (currentItems.length) {
+							setActive((activeIdx + 1) % currentItems.length);
+						}
+					} else if (ev.key === 'ArrowUp') {
+						ev.preventDefault();
+						if (!isOpen) {
+							renderList(true);
+						} else if (currentItems.length) {
+							setActive((activeIdx - 1 + currentItems.length) % currentItems.length);
+						}
+					} else if (ev.key === 'Enter') {
+						if (isOpen && activeIdx >= 0 && currentItems[activeIdx]) {
+							ev.preventDefault();
+							selectItem(activeIdx);
+						}
+					} else if (ev.key === 'Escape') {
+						if (isOpen) {
+							ev.preventDefault();
+							ev.stopPropagation();
+							closeList();
+						}
+					}
+				});
+
+				setTimeout(function() {
+					if (self.classifyModalEl && self.classifyModalEl.classList.contains('is-open') && document.body.contains(appInp)) {
+						appInp.focus();
+					}
+				}, 40);
+			}
 
 			if (saveBtn) {
 				saveBtn.addEventListener('click', function() {
-					var appName = sel ? sel.value : '';
+					var rawApp = appInp ? appInp.value.trim() : '';
 					var targetVal = targetInp ? targetInp.value.trim() : '';
 					var pVal = portInp ? portInp.value.trim() : '';
-					if (!appName) {
-						toast(en ? 'Select a target application' : '请选择目标应用', 'warn');
+					if (!rawApp) {
+						toast(en ? 'Select or type an application name' : '请选择或输入目标应用', 'warn');
+						if (appInp) appInp.focus();
+						return;
+					}
+					var exact = findExactApp(rawApp);
+					if (!exact && !isValidNewAppName(rawApp)) {
+						toast(en ? 'Invalid app name (max 64 chars, no quotes or braces)' : '应用名称无效（最多 64 字符且不能含引号或括号）', 'warn');
+						if (appInp) appInp.focus();
 						return;
 					}
 					if (!targetVal && !pVal) {
 						toast(en ? 'Enter a domain, IP/CIDR, or port' : '请至少填写域名、IP/CIDR 或端口', 'warn');
 						return;
 					}
+					var appName = exact ? exact.name : rawApp;
 					var targetIsIp = targetVal ? isIpOrCidr(targetVal) : false;
 					var hostArg = (!targetIsIp && targetVal) ? targetVal : '';
 					var ipArg = targetIsIp ? targetVal : '';
 					saveBtn.disabled = true;
-					zrpc.callSigAdd(appName, pVal ? proto : '', pVal, hostArg, ipArg).then(function() {
-						var disp = stripEmoji(appName) || appName;
-						toast(en ? ('Added signature to ' + disp) : ('已将特征收录至 ' + disp), 'ok');
+					zrpc.callSigAdd(appName, pVal ? proto : '', pVal, hostArg, ipArg).then(function(res) {
+						var disp = stripEmoji((res && res.name) || appName) || appName;
+						if (res && res.created) {
+							toast(en ? ('Created "' + disp + '" and added signature') : ('已新建应用「' + disp + '」并收录特征'), 'ok');
+						} else {
+							toast(en ? ('Added signature to ' + disp) : ('已将特征收录至 ' + disp), 'ok');
+						}
 						self.closeAllOverlays(true);
 						self.refreshLiveFlows(true);
 					}).catch(function(err) {
