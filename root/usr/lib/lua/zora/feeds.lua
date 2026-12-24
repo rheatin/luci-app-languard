@@ -239,8 +239,27 @@ local function merge_geosite(fd, cats)
 					skipped = skipped + 1
 				else
 					local sigs = {}
+					local seen_sig = {}
 					for _, dom in ipairs(domains) do
-						sigs[#sigs + 1] = { proto = "tcp", dport = "", host = dom, dict = "" }
+						local k = dom .. "|tcp|||"
+						if not seen_sig[k] then
+							sigs[#sigs + 1] = { proto = "tcp", dport = "", host = dom, dict = "" }
+							seen_sig[k] = #sigs
+						end
+					end
+					-- 保留用户在 feed 应用上手工添加的分类/IP 签名,避免每日 geosite 刷新覆盖
+					for _, s in ipairs(ex.sigs or {}) do
+						if s.manual == true or (s.ip and s.ip ~= "") then
+							local k = (s.host or ""):lower() .. "|" .. (s.proto or "") .. "|"
+								.. (s.dport or "") .. "|" .. (s.dict or "") .. "|" .. (s.ip or "")
+							local pos = seen_sig[k]
+							if not pos then
+								sigs[#sigs + 1] = s
+								seen_sig[k] = #sigs
+							elseif s.manual then
+								sigs[pos].manual = true
+							end
+						end
 					end
 					ex.sigs = sigs
 					ex.feed = fid

@@ -688,8 +688,11 @@ local function build_liveflows(caps, limit, filter_mode, filter_ip)
 			local sip = c.src_ip or ""
 			if sip ~= "" and sip ~= r_ip and sip:sub(1, #prefix) == prefix then
 				local dom = c.domain or ""
-				if dom == "" and c.dst_ip ~= "" and type(dns_ips[c.dst_ip]) == "table" then
+				if dom == "" and c.dst_ip and c.dst_ip ~= "" and type(dns_ips[c.dst_ip]) == "table" then
 					dom = dns_ips[c.dst_ip].h or ""
+				end
+				if dom == "" and c.dst_ip and c.dst_ip ~= "" and D.ip_alias then
+					dom = D.ip_alias(apps, c.dst_ip) or ""
 				end
 				local app_name = classify_high(apps, c.network, c.dst_port, c.dst_ip, dom)
 				local dv = dev_by_ip[sip]
@@ -758,6 +761,9 @@ local function build_liveflows(caps, limit, filter_mode, filter_ip)
 							if not seen_4t[k4] then
 								seen_4t[k4] = true
 								local dom = (type(dns_ips[rem_ip]) == "table" and dns_ips[rem_ip].h) or ""
+								if dom == "" and D.ip_alias then
+									dom = D.ip_alias(apps, rem_ip) or ""
+								end
 								local app_name = classify_high(apps, proto, rport, rem_ip, dom)
 								local dv = dev_by_ip[lan_ip]
 								local up_b = is_in and b2 or b1

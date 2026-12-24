@@ -190,6 +190,9 @@ local p_lang_zh = appsm.prefsset('{"lang":"zh"}')
 check("prefsset accepts lang=zh", p_lang_zh and p_lang_zh.success == true and p_lang_zh.prefs and p_lang_zh.prefs.lang == "zh")
 local p_lang_en = appsm.prefsset('{"lang":"en"}')
 check("prefsset accepts lang=en", p_lang_en and p_lang_en.success == true and p_lang_en.prefs and p_lang_en.prefs.lang == "en")
+local p_lang_auto = appsm.prefsset('{"lang":"auto"}')
+local p_lang_auto_get = appsm.prefsget()
+check("prefsset accepts lang=auto and persists", p_lang_auto and p_lang_auto.success == true and p_lang_auto.prefs and p_lang_auto.prefs.lang == "auto" and p_lang_auto_get and p_lang_auto_get.prefs and p_lang_auto_get.prefs.lang == "auto")
 local p_lang_fr = appsm.prefsset('{"lang":"fr"}')
 check("prefsset rejects lang=fr", p_lang_fr and p_lang_fr.success == false)
 local p_lang_num = appsm.prefsset('{"lang":1}')
@@ -1101,6 +1104,218 @@ do
 
 	trm.setup({})
 end
+
+-- ---------- 11. IP/CIDR classification, alias labels & geosite manual preservation ----------
+;(function()
+	local feedm = require "zora.feeds"
+	local cls_apps = {
+		seq = 2,
+		apps = {
+			{
+				id = 1, name = "APPLE-CN", class = "other", feed = "7", generic = true,
+				sigs = {
+					{ proto = "tcp", dport = "", host = "apple.com.cn", dict = "" },
+					{ proto = "tcp", dport = "", host = "appleconnect.apple.com", dict = "" },
+				},
+			},
+			{
+				id = 2, name = "APPLE", class = "other", feed = "7", generic = true,
+				sigs = {
+					{ proto = "tcp", dport = "", host = "apple.com", dict = "" },
+				},
+			},
+		},
+	}
+	local learned = {}
+	local idx_inv = 0
+	appsm.setup({
+		APPSTAT_FILE = appstats_f,
+		APPIPS_FILE = appips_f,
+		PREFS_FILE = prefs_f,
+		QOS_FILE = qos_f,
+		QOS_LEVELS = deps.QOS_LEVELS,
+		load_apps = function() return cls_apps end,
+		save_apps = function(d) cls_apps = d; return true end,
+		load_appips = deps.load_appips,
+		load_qos = deps.load_qos,
+		apply_qos = deps.apply_qos,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+		normalize_ip = netm.normalize_ip,
+		is_private_ip = netm.is_private_ip,
+		learn_app_ip = function(app, ip) learned[#learned + 1] = app .. "|" .. ip end,
+		invalidate_idx = function() idx_inv = idx_inv + 1 end,
+		trim = deps.trim,
+		sig_usable = deps.sig_usable,
+		ok = deps.ok,
+		err = deps.err,
+	})
+
+	-- 11a. sigadd with ip + host stores manual=true, ip, host and upgrades existing host-only sig
+	local r_bad_ip = appsm.sigadd("APPLE-CN", "", "", "appleconnect.apple.com", "not-an-ip")
+	local r_priv_ip = appsm.sigadd("APPLE-CN", "", "", "appleconnect.apple.com", "192.168.1.50")
+	local r_priv_cidr = appsm.sigadd("APPLE-CN", "", "", "", "10.0.0.0/8")
+	check("sigadd rejects invalid and private/LAN IPs and CIDRs",
+		r_bad_ip and r_bad_ip.success == false
+		and r_priv_ip and r_priv_ip.success == false
+		and r_priv_cidr and r_priv_cidr.success == false)
+
+	local r_ip_host = appsm.sigadd("APPLE-CN", "", "", "appleconnect.apple.com", "114.94.64.6")
+	local sl1 = appsm.siglist("APPLE-CN")
+	local found_ac = nil
+	local ac_cnt = 0
+	for _, s in ipairs((sl1 and sl1.sigs) or {}) do
+		if s.host == "appleconnect.apple.com" then
+			found_ac = s
+			ac_cnt = ac_cnt + 1
+		end
+	end
+	check("sigadd with ip + host stores manual=true, ip, host, upgrades host-only sig, learns IP & invalidates IDX",
+		r_ip_host and r_ip_host.success == true
+		and ac_cnt == 1 and found_ac ~= nil
+		and found_ac.ip == "114.94.64.6" and found_ac.host == "appleconnect.apple.com"
+		and found_ac.manual == true
+		and learned[1] == "APPLE-CN|114.94.64.6" and idx_inv >= 1)
+
+	-- Deduplicating repeat call must not accumulate duplicate sigs
+	local r_ip_dup = appsm.sigadd("APPLE-CN", "", "", "appleconnect.apple.com", "114.94.64.6")
+	check("sigadd deduplicates identical ip + host sig",
+		r_ip_dup and r_ip_dup.success == true and r_ip_dup.count == r_ip_host.count)
+
+	-- 11b. sigadd promotes bare IPv4 / CIDR typed into host box into ip
+	local r_prom = appsm.sigadd("APPLE-CN", "", "", "114.94.64.7", "")
+	local r_cidr = appsm.sigadd("APPLE-CN", "", "", "17.253.0.0/16", "")
+	local sl2 = appsm.siglist("APPLE-CN")
+	local found_p1, found_p2 = nil, nil
+	for _, s in ipairs((sl2 and sl2.sigs) or {}) do
+		if s.ip == "114.94.64.7" then found_p1 = s end
+		if s.ip == "17.253.0.0/16" then found_p2 = s end
+	end
+	check("sigadd promotes bare IPv4 & CIDR typed into host into ip with empty host",
+		r_prom and r_prom.success == true and found_p1 ~= nil and found_p1.host == "" and found_p1.manual == true
+		and r_cidr and r_cidr.success == true and found_p2 ~= nil and found_p2.host == "" and found_p2.manual == true)
+
+	-- Add a CIDR with alias to test exact-over-CIDR preference
+	local r_cidr_alias = appsm.sigadd("APPLE-CN", "", "", "cdn.apple-cn.example", "114.94.64.0/24")
+	check("sigadd accepts CIDR + alias host", r_cidr_alias and r_cidr_alias.success == true)
+
+	-- 11c. feeds.merge_geosite preserves manual=true / ip sigs across daily refresh
+	feedm.setup({
+		load_apps = function() return cls_apps end,
+		save_apps = function(d) cls_apps = d; return true end,
+	})
+	local made, updated, skipped = feedm.merge_geosite(
+		{ id = 7, cls = "other" },
+		{
+			["APPLE-CN"] = { "apple.com.cn", "new-feed.apple.cn" },
+			["APPLE"] = { "apple.com" },
+		})
+	local sl_after = appsm.siglist("APPLE-CN")
+	local has_new_feed, has_manual_ip, has_prom_ip = false, false, false
+	for _, s in ipairs((sl_after and sl_after.sigs) or {}) do
+		if s.host == "new-feed.apple.cn" then has_new_feed = true end
+		if s.ip == "114.94.64.6" and s.host == "appleconnect.apple.com" and s.manual == true then
+			has_manual_ip = true
+		end
+		if s.ip == "114.94.64.7" and s.manual == true then
+			has_prom_ip = true
+		end
+	end
+	check("feeds.merge_geosite refreshes feed domains while preserving manual/IP sigs",
+		updated == 2 and has_new_feed and has_manual_ip and has_prom_ip)
+
+	-- 11d. Real zora.core IDX.build / classify_flow / IDX.ip_alias on generic=true app
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	local core_fn, core_err = loadfile("./root/usr/libexec/rpcd/zora.core")
+	check("zora.core compiles cleanly under Lua 5.1", core_fn ~= nil and core_err == nil)
+
+	local s_pos = core_src:find("local function port_in(", 1, true)
+	local e_pos = core_src:find("local function lan_prefix(", 1, true)
+	check("zora.core classify_flow block located for harness", s_pos ~= nil and e_pos ~= nil and e_pos > s_pos)
+	if s_pos and e_pos then
+		local chunk = [[
+			local netm = require "zora.net"
+			local cidr_match = netm.cidr_match
+			local APPIPS_FILE = ""
+			local function load_json_map(_, def) return def() end
+			local IDX = {}
+		]] .. core_src:sub(s_pos, e_pos - 1) .. "\nreturn IDX, classify_flow, sig_usable\n"
+		local loader, lerr = loadstring(chunk, "zora_classify_harness")
+		check("zora.core classify_flow harness compiles", loader ~= nil and lerr == nil)
+		if loader then
+			local IDX_t, classify_fn, sig_usable_fn = loader()
+			check("sig_usable returns true for IP-only signature",
+				sig_usable_fn({ proto = "", dport = "", host = "", ip = "114.94.64.6" }, "other") == true)
+
+			-- IP-only flow (domain == "") matches generic=true app APPLE-CN via explicit idx.ip
+			local app_ip, conf_ip = classify_fn(cls_apps, "tcp", 443, "114.94.64.6", "")
+			check("classify_flow matches IP-only flow on generic=true app APPLE-CN",
+				app_ip ~= nil and app_ip.name == "APPLE-CN" and conf_ip == "high")
+
+			-- IDX.ip_alias resolves exact IP alias over CIDR alias, and falls back to CIDR alias for sibling IP
+			check("IDX.ip_alias resolves exact IP alias appleconnect.apple.com over CIDR",
+				IDX_t.ip_alias(cls_apps, "114.94.64.6") == "appleconnect.apple.com")
+			check("IDX.ip_alias falls back to CIDR alias for sibling IP in /24",
+				IDX_t.ip_alias(cls_apps, "114.94.64.99") == "cdn.apple-cn.example")
+			check("IDX.ip_alias returns empty string for unknown IP",
+				IDX_t.ip_alias(cls_apps, "8.8.8.8") == "")
+
+			-- Flow with host resolved from ip_alias also classifies as APPLE-CN
+			local app_dom, conf_dom = classify_fn(cls_apps, "tcp", 443, "114.94.64.6", "appleconnect.apple.com")
+			check("classify_flow matches combined host+ip signature by host on APPLE-CN",
+				app_dom ~= nil and app_dom.name == "APPLE-CN" and conf_dom == "high")
+
+			-- End-to-end check with modules.liveflows using ip_alias + classify_flow
+			local orig_eng = mock_engine
+			mock_engine = { engine = "honk", label = "Honk" }
+			modm.setup({
+				STATE_DIR = tmpdir,
+				APPSTAT_FILE = mod_appstats_f,
+				LOGIN_LOG = tmpdir .. "/login.log",
+				PENDING_FILE = tmpdir .. "/pending.json",
+				DOMAIN_FILE = tmpdir .. "/domains.json",
+				GROUPS_FILE = tmpdir .. "/groups.json",
+				load_json_map = deps.load_json_map,
+				save_json_map = deps.save_json_map,
+				load_apps = function() return cls_apps end,
+				classify_flow = function(a, p, pt, ip, h) return classify_fn(a, p, pt, ip, h) end,
+				ip_alias = function(a, ip) return IDX_t.ip_alias(a, ip) end,
+				collect_devices_lite = deps.collect_devices_lite,
+				geo_lookup = function() return nil end,
+				domain_hits = function() return { enabled = false, count = 0, hits = {} } end,
+				group_list = function() return { groups = {} } end,
+				port_list = function() return { rules = {} } end,
+				port_presets = function() return { presets = {} } end,
+				read_all = deps.read_all,
+				trim = deps.trim,
+				shq = jsonm.shq,
+				ok = deps.ok,
+				err = deps.err,
+				proxy = {
+					detect = function() return mock_engine end,
+					fetch_connections = function()
+						return {
+							{
+								src_ip = "192.168.1.10", src_port = 52000,
+								dst_ip = "114.94.64.6", dst_port = 443,
+								network = "tcp", domain = "",
+								outbound = "direct", node = "",
+								up = 1024, dn = 4096, is_direct = true, is_final = false,
+							},
+						}
+					end,
+					probe_proxy_latency = function() return nil end,
+				},
+			})
+			local lf_ip = modm.liveflows(30, "all", "114.94.64.6")
+			mock_engine = orig_eng
+			local row = lf_ip and lf_ip.flows and lf_ip.flows[1]
+			check("modules.liveflows resolves domain=appleconnect.apple.com and app=APPLE-CN for 114.94.64.6",
+				row ~= nil and row.dst_ip == "114.94.64.6"
+				and row.domain == "appleconnect.apple.com" and row.app == "APPLE-CN")
+		end
+	end
+end)()
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 

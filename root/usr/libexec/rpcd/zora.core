@@ -60,7 +60,7 @@ if arg[1] == "list" then
 		appimport   = { text = "" },
 		appdel      = { id = "" },
 		siglist     = { name = "" },
-		sigadd      = { name = "", proto = "", dport = "", host = "" },
+		sigadd      = { name = "", proto = "", dport = "", host = "", ip = "" },
 		sigdel      = { name = "", idx = "" },
 		appreset    = { confirm = "" },
 		devmerge    = { mac = "", into = "" },
@@ -1080,9 +1080,12 @@ IDX.dedup_sigs = function(sigs)
 	local seen, clean = {}, {}
 	for _, sg in ipairs(sigs or {}) do
 		local k = (sg.host or "") .. "|" .. (sg.proto or "") .. "|" .. (sg.dport or "") .. "|" .. (sg.dict or "") .. "|" .. (sg.ip or "")
-		if not seen[k] then
-			seen[k] = true
+		local prev = seen[k]
+		if not prev then
+			seen[k] = sg
 			clean[#clean + 1] = sg
+		elseif sg.manual and not prev.manual then
+			prev.manual = true
 		end
 	end
 	return clean
@@ -1137,6 +1140,8 @@ save_apps = function(d)
 		end
 	end
 	_apps_cache = d
+	IDX.cache = nil
+	IDX.src = nil
 	return save_json_map(APPS_FILE, d)
 end
 
@@ -1205,7 +1210,10 @@ IDX.audit = function(kind, mac, ip, note)
 end
 
 function IDX.build(apps)
-	local idx = { suffix = {}, label = {}, substr = {}, port = {}, ip = {} }
+	local idx = {
+		suffix = {}, suffix_manual = {}, label = {}, substr = {}, port = {},
+		ip = {}, ip_host = {}, ip_host_manual = {}, cidr_host = {},
+	}
 	-- Curated and specific apps own suffixes first; generic vendor umbrellas
 	-- (TENCENT/ALIBABA/APPLE/GOOGLE) come last so narrow apps never lose to them.
 	local function tier_of(a)
@@ -1223,9 +1231,14 @@ function IDX.build(apps)
 	for _, a in ipairs(order) do
 		for _, sig in ipairs(a.sigs or {}) do
 			local h = sig.host and sig.host:lower() or ""
+			local has_ip = (sig.ip and sig.ip ~= "")
+			local is_man = sig.manual and true or false
 			if h ~= "" then
 				if not h:find("*", 1, true) and h:find(".", 1, true) then
-					idx.suffix[h] = idx.suffix[h] or a
+					if not idx.suffix[h] or (is_man and not idx.suffix_manual[h]) then
+						idx.suffix[h] = a
+						if is_man then idx.suffix_manual[h] = true end
+					end
 				elseif not h:find(".", 1, true) then
 					-- a bare label like "xiaohongshu" matches any host that
 					-- carries it as one of its labels
@@ -1237,15 +1250,53 @@ function IDX.build(apps)
 					-- broad category that spells the same domain out exactly
 					local base = h:match("^%*%.(.+)$")
 					if base and base:find(".", 1, true) and not base:find("*", 1, true) then
-						idx.suffix[base] = idx.suffix[base] or a
+						if not idx.suffix[base] or (is_man and not idx.suffix_manual[base]) then
+							idx.suffix[base] = a
+							if is_man then idx.suffix_manual[base] = true end
+						end
 					end
 				end
-			elseif sig.ip and sig.ip ~= "" then
-				idx.ip[#idx.ip + 1] = { ip = sig.ip, app = a }
-			elseif sig.dport and sig.dport ~= "" then
+			end
+			if has_ip then
+				local sip = sig.ip
+				local is_cidr = sip:find("/", 1, true) ~= nil
+				idx.ip[#idx.ip + 1] = {
+					ip = sip, app = a,
+					proto = sig.proto or "", dport = sig.dport or "",
+					manual = is_man, is_cidr = is_cidr, _ord = #idx.ip + 1,
+				}
+				if h ~= "" then
+					if not is_cidr then
+						if not idx.ip_host[sip] or (is_man and not idx.ip_host_manual[sip]) then
+							idx.ip_host[sip] = h
+							if is_man then idx.ip_host_manual[sip] = true end
+						end
+					else
+						local plen = tonumber(sip:match("/(%d+)$")) or 0
+						idx.cidr_host[#idx.cidr_host + 1] = {
+							ip = sip, host = h, manual = is_man, plen = plen, _ord = #idx.cidr_host + 1,
+						}
+					end
+				end
+			end
+			if h == "" and not has_ip and sig.dport and sig.dport ~= "" then
 				idx.port[#idx.port + 1] = { dport = sig.dport, proto = sig.proto, app = a }
 			end
 		end
+	end
+	if #idx.ip > 1 then
+		table.sort(idx.ip, function(x, y)
+			if x.manual ~= y.manual then return x.manual end
+			if x.is_cidr ~= y.is_cidr then return not x.is_cidr end
+			return x._ord < y._ord
+		end)
+	end
+	if #idx.cidr_host > 1 then
+		table.sort(idx.cidr_host, function(x, y)
+			if x.manual ~= y.manual then return x.manual end
+			if x.plen ~= y.plen then return x.plen > y.plen end
+			return x._ord < y._ord
+		end)
 	end
 	return idx
 end
@@ -1256,6 +1307,17 @@ function IDX.get(apps)
 		IDX.src = apps
 	end
 	return IDX.cache
+end
+
+function IDX.ip_alias(apps, ip)
+	if not apps or not ip or ip == "" then return "" end
+	local idx = IDX.get(apps)
+	local exact = idx.ip_host and idx.ip_host[ip]
+	if exact and exact ~= "" then return exact end
+	for _, c in ipairs(idx.cidr_host or {}) do
+		if cidr_match(ip, c.ip) then return c.host or "" end
+	end
+	return ""
 end
 
 function IDX.appip_lookup(apps, ip)
@@ -1306,7 +1368,7 @@ local function classify_flow(apps, proto, port, ip, host)
 	-- the same name repeats across dozens of flows in one tick, and the
 	-- lookup walks every label; remember the answer for the tick's lifetime
 	local memo = IDX.memo
-	if host and memo and memo[host] then return memo[host][1], memo[host][2] end
+	if host and host ~= "" and memo and memo[host] then return memo[host][1], memo[host][2] end
 	if host and host ~= "" then
 		-- a bare label is the most specific thing there is: the curated
 		-- library names apps that way and must not lose to a bundle category
@@ -1329,22 +1391,30 @@ local function classify_flow(apps, proto, port, ip, host)
 			return a, "high"
 		end
 		for _, s in ipairs(idx.substr) do
-			if s.host ~= "" and host:lower():find(s.host, 1, true) then
+			if s.host ~= "" and h:find(s.host, 1, true) then
 				if not s.proto or s.proto == "" or s.proto == proto then
 					return s.app, "high"
 				end
 			end
 		end
-	elseif ip and ip ~= "" then
+	end
+	local pnum = tonumber(port)
+	if ip and ip ~= "" then
+		for _, s in ipairs(idx.ip or {}) do
+			if cidr_match(ip, s.ip)
+				and (not s.proto or s.proto == "" or s.proto == proto)
+				and (not s.dport or s.dport == "" or (pnum and port_in(s.dport, pnum))) then
+				return s.app, "high"
+			end
+		end
 		local a = IDX.appip_lookup(apps, ip)
 		if a then return a, "high" end
-		for _, s in ipairs(idx.ip or {}) do
-			if cidr_match(ip, s.ip) then return s.app, "high" end
-		end
 	end
-	for _, s in ipairs(idx.port) do
-		if (not s.proto or s.proto == "" or s.proto == proto) and port_in(s.dport, port) then
-			return s.app, "low"
+	if pnum then
+		for _, s in ipairs(idx.port) do
+			if (not s.proto or s.proto == "" or s.proto == proto) and port_in(s.dport, pnum) then
+				return s.app, "low"
+			end
 		end
 	end
 	return nil
@@ -1836,6 +1906,10 @@ local function collect_app_stats(now)
 		if (not host or host == "") and remote_ip and type(dns_ips[remote_ip]) == "table" then
 			host = dns_ips[remote_ip].h
 		end
+		if (not host or host == "") and remote_ip then
+			local alias = IDX.ip_alias(apps, remote_ip)
+			if alias ~= "" then host = alias end
+		end
 		if delta > 0 and dev_ip then
 			-- 出口组:honk 直接给 outbound(组名或 direct/block),
 			-- chain 是 root-first 的路径,末位才是真正出线的叶节点
@@ -1904,7 +1978,10 @@ local function collect_app_stats(now)
 			if delta > 0 then
 				local dev_ip, remote_ip, proto, dport = k:match("^([^|]+)|([^|]+)|([^|]+)|(%d+)$")
 				if dev_ip and dev_ip:sub(1, #prefix) == prefix and remote_ip then
-					local host = (type(dns_ips[remote_ip]) == "table" and dns_ips[remote_ip].h) or nil
+					local host = (type(dns_ips[remote_ip]) == "table" and dns_ips[remote_ip].h) or ""
+					if host == "" then
+						host = IDX.ip_alias(apps, remote_ip)
+					end
 					local app, conf = classify_flow(apps, proto, tonumber(dport), remote_ip, host)
 					if app and conf == "high" then
 						learn_app_ip(app.name, remote_ip)
@@ -3142,6 +3219,15 @@ appm.setup({
 	SAMPLE_PCAP = SAMPLE_PCAP, SAMPLE_STATE = SAMPLE_STATE,
 	dedup_sigs = IDX.dedup_sigs,
 	invalidate_appips = function() IDX.appips = nil; IDX.appip_rev = nil end,
+	invalidate_idx = function() IDX.cache = nil; IDX.src = nil end,
+	learn_app_ip = function(app, ip)
+		learn_app_ip(app, ip)
+		if IDX.appips_dirty and IDX.appips then
+			save_json_map(APPIPS_FILE, IDX.appips)
+			IDX.appips_dirty = nil
+			IDX.appip_rev = nil
+		end
+	end,
 	load_apps = function() return load_apps() end,
 	save_apps = function(a) return save_apps(a) end,
 	load_appips = function() return load_appips() end,
@@ -3155,6 +3241,7 @@ appm.setup({
 	load_state = function() return load_state() end,
 	save_state = function(v) return save_state(v) end,
 	normalize_ip = function(v) return normalize_ip(v) end,
+	is_private_ip = function(v) return is_private_ip(v) end,
 	notify_event = function(...) return notify_event(...) end,
 	read_all = function(p) return read_all(p) end,
 	trim = function(v) return trim(v) end,
@@ -5510,6 +5597,7 @@ do
 		save_json_map = save_json_map,
 		load_apps = function() return load_apps() end,
 		classify_flow = function(a, p, pt, ip, h) return classify_flow(a, p, pt, ip, h) end,
+		ip_alias = function(apps, ip) return IDX.ip_alias(apps, ip) end,
 		collect_devices_lite = function() return IDX.collect_devices_lite() end,
 		geo_lookup = function(ip) return geo_lookup(ip) end,
 		domain_hits = function(lim) return domm.hits(lim) end,
@@ -5657,7 +5745,7 @@ local HANDLERS = {
 	qosdel             = { f = function() return methods.qosdel(req.id) end },
 	appimport          = { f = function() return methods.appimport(req.text) end },
 	siglist            = { f = function() return methods.siglist(req.name) end, arrays = { "sigs" } },
-	sigadd             = { f = function() return methods.sigadd(req.name, req.proto, req.dport, req.host) end },
+	sigadd             = { f = function() return methods.sigadd(req.name, req.proto, req.dport, req.host, req.ip) end },
 	sigdel             = { f = function() return methods.sigdel(req.name, req.idx) end },
 	appdel             = { f = function() return methods.appdel(req.id) end },
 	appreset           = { f = function() return methods.appreset(req.confirm) end },

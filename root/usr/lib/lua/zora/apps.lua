@@ -62,14 +62,42 @@ local function valid_sig_host(host)
 	return host
 end
 
+local function valid_sig_ip(ip)
+	ip = tostring(ip or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if ip == "" then return "" end
+	if not D.normalize_ip then return nil, "invalid ip" end
+	local norm = D.normalize_ip(ip)
+	if not norm or norm:find(":", 1, true) then
+		return nil, "invalid ip"
+	end
+	local base_ip, plen = norm:match("^([^/]+)/(%d+)$")
+	if plen then
+		plen = tonumber(plen)
+		if not plen or plen < 1 or plen > 32 then
+			return nil, "invalid ip"
+		end
+	end
+	base_ip = base_ip or norm
+	if base_ip:match("^0%.") then
+		return nil, "invalid ip"
+	end
+	if D.is_private_ip and D.is_private_ip(base_ip) then
+		return nil, "invalid ip"
+	end
+	return norm
+end
+
 local function dedup_sigs(sigs)
 	if D.dedup_sigs then return D.dedup_sigs(sigs) end
 	local seen, clean = {}, {}
 	for _, sg in ipairs(sigs or {}) do
 		local k = (sg.host or "") .. "|" .. (sg.proto or "") .. "|" .. (sg.dport or "") .. "|" .. (sg.dict or "") .. "|" .. (sg.ip or "")
-		if not seen[k] then
-			seen[k] = true
+		local prev = seen[k]
+		if not prev then
+			seen[k] = sg
 			clean[#clean + 1] = sg
+		elseif sg.manual and not prev.manual then
+			prev.manual = true
 		end
 	end
 	return clean
@@ -315,7 +343,7 @@ function M.prefsset(payload)
 				end
 				clean[k] = v
 			elseif k == "lang" then
-				if v ~= "zh" and v ~= "en" then
+				if v ~= "auto" and v ~= "zh" and v ~= "en" then
 					return D.err("invalid lang")
 				end
 				clean[k] = v
@@ -531,7 +559,8 @@ function M.siglist(name)
 			local out = {}
 			for i, sig in ipairs(a.sigs or {}) do
 				out[#out + 1] = { idx = i, proto = sig.proto, dport = sig.dport,
-				                  host = sig.host, dict = sig.dict }
+				                  host = sig.host, ip = sig.ip or "", dict = sig.dict,
+				                  manual = sig.manual and true or nil }
 			end
 			return D.ok({ name = a.name, class = a.class, sigs = out })
 		end
@@ -539,23 +568,65 @@ function M.siglist(name)
 	return D.err("no such app")
 end
 
-function M.sigadd(name, proto, dport, host)
+function M.sigadd(name, proto, dport, host, ip)
 	local np = norm_proto(proto)
 	if not np then return D.err("proto must be tcp, udp or empty") end
 	local ndp = valid_dport(dport)
 	if not ndp then return D.err("invalid dport (expected 1-65535 or lo-hi)") end
-	local nh = valid_sig_host(host)
+
+	local raw_h = tostring(host or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local raw_ip = tostring(ip or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if raw_h ~= "" and raw_ip == "" and D.normalize_ip then
+		local promoted = D.normalize_ip(raw_h)
+		if promoted and not promoted:find(":", 1, true) then
+			raw_ip = promoted
+			raw_h = ""
+		end
+	end
+
+	local nh = valid_sig_host(raw_h)
 	if not nh then return D.err("invalid host (must contain a dot or brand label >= 4 chars)") end
+	local nip, iperr = valid_sig_ip(raw_ip)
+	if not nip then return D.err(iperr or "invalid ip") end
+	if nip ~= "" and nh == nip then nh = "" end
 
 	local d = D.load_apps()
 	for _, a in ipairs(d.apps) do
 		if a.name == name then
-			local sig = { proto = np, dport = ndp, host = nh, dict = "" }
-			if not D.sig_usable(sig, a.class) then
-				return D.err("that would match everything: give a hostname, or a game port")
+			local sig = { proto = np, dport = ndp, host = nh, ip = nip, dict = "", manual = true }
+			if nip == "" and not D.sig_usable(sig, a.class) then
+				return D.err("that would match everything: give a hostname, IP/CIDR, or a game port")
 			end
-			a.sigs[#a.sigs + 1] = sig
+			a.sigs = a.sigs or {}
+			local replaced = false
+			local keep = {}
+			for _, ex in ipairs(a.sigs) do
+				local ex_h = (ex.host or ""):lower()
+				local ex_ip = ex.ip or ""
+				local ex_p = ex.proto or ""
+				local ex_dp = ex.dport or ""
+				local ex_dict = ex.dict or ""
+				local same_exact = (ex_p == np and ex_dp == ndp and ex_h == nh and ex_ip == nip and ex_dict == "")
+				local same_ip = (nip ~= "" and ex_ip == nip and ex_p == np and ex_dp == ndp and ex_dict == "")
+				local upgrade_host = (nh ~= "" and nip ~= "" and ex_h == nh and ex_ip == "" and ex_dp == ndp and ex_dict == "")
+				if same_exact or same_ip or upgrade_host then
+					if not replaced then
+						keep[#keep + 1] = sig
+						replaced = true
+					end
+				else
+					keep[#keep + 1] = ex
+				end
+			end
+			if not replaced then
+				keep[#keep + 1] = sig
+			end
+			a.sigs = keep
 			D.save_apps(d)
+			if nip ~= "" and not nip:find("/", 1, true) and D.learn_app_ip then
+				D.learn_app_ip(a.name, nip)
+			end
+			if D.invalidate_idx then D.invalidate_idx() end
 			return D.ok({ count = #a.sigs })
 		end
 	end
@@ -570,6 +641,7 @@ function M.sigdel(name, idx)
 			if not idx or not a.sigs[idx] then return D.err("no such signature") end
 			table.remove(a.sigs, idx)
 			D.save_apps(d)
+			if D.invalidate_idx then D.invalidate_idx() end
 			return D.ok({ count = #a.sigs })
 		end
 	end
