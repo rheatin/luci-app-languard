@@ -183,8 +183,10 @@ end
 
 local function load_hist()
 	if _hist_mem then return _hist_mem end
-	local h = load_json(HIST_TMP, function()
-		return load_json(HIST_FILE, function()
+	local htmp = D.HIST_TMP or HIST_TMP
+	local hfile = D.HIST_FILE or HIST_FILE
+	local h = load_json(htmp, function()
+		return load_json(hfile, function()
 			return { hours = {}, days = {}, updated = 0 }
 		end)
 	end)
@@ -991,6 +993,152 @@ function M.trafficlive(range, day_sel, start_at, end_at)
 		devices = rows,
 		series = series,
 		live_ring = (not is_hist and type(live.ring) == "table") and live.ring or {},
+	}
+end
+
+local function norm_ip4(s)
+	if type(s) ~= "string" then return nil end
+	s = trim(s)
+	local a, b, c, d = s:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return nil end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not (a and b and c and d) or a > 255 or b > 255 or c > 255 or d > 255 then
+		return nil
+	end
+	return string.format("%d.%d.%d.%d", a, b, c, d)
+end
+
+-- ---- RPC: 单设备历史流量按需明细 (近 30 天日级 + 近 168 小时小时级) ----
+function M.devicetraffic(ip, day)
+	local norm_ip = norm_ip4(ip)
+	if not norm_ip then
+		return {
+			ok = false,
+			success = false,
+			error = "invalid ip",
+			days = {},
+			hours = {},
+			available_days = {},
+			hourly_days = {},
+		}
+	end
+
+	local day_filter = ""
+	if type(day) == "string" then
+		local d = trim(day)
+		if d:match("^%d%d%d%d%-%d%d%-%d%d$") then
+			day_filter = d
+		end
+	end
+
+	local now = (D.now_fn and D.now_fn()) or os.time()
+	local today = os.date("%Y-%m-%d", now)
+	local now_hour = os.date("%H", now)
+
+	_hist_mem = nil
+	local hist = load_hist()
+	local live = load_json(D.LIVE_FILE or LIVE_FILE, function() return nil end)
+	local has_live = type(live) == "table" and (
+		(tonumber(live.ts) or 0) > 0
+		or (type(live.bps) == "table" and live.bps[norm_ip] ~= nil)
+		or (type(live.conns) == "table" and live.conns[norm_ip] ~= nil)
+	)
+
+	-- 1) 每日明细 (最多 30 天, 按 YYYY-MM-DD 降序)
+	local dkeys = {}
+	local has_today_key = false
+	for k in pairs(hist.days or {}) do
+		if type(k) == "string" and k:match("^%d%d%d%d%-%d%d%-%d%d$") then
+			dkeys[#dkeys + 1] = k
+			if k == today then has_today_key = true end
+		end
+	end
+	if not has_today_key and has_live then
+		dkeys[#dkeys + 1] = today
+	end
+	table.sort(dkeys, function(a, b) return a > b end)
+
+	local days = {}
+	for _, dkey in ipairs(dkeys) do
+		local b = hist.days and hist.days[dkey]
+		local arr = (type(b) == "table" and type(b.dev) == "table") and b.dev[norm_ip] or nil
+		local du = arr and (tonumber(arr[1]) or 0) or 0
+		local dd = arr and (tonumber(arr[2]) or 0) or 0
+		local pu = arr and (tonumber(arr[3]) or 0) or 0
+		local pd = arr and (tonumber(arr[4]) or 0) or 0
+		local tot = du + dd + pu + pd
+		if tot > 0 or dkey == today then
+			days[#days + 1] = {
+				day = dkey,
+				du = du, dd = dd, pu = pu, pd = pd,
+				direct = du + dd, proxy = pu + pd,
+				up = du + pu, dn = dd + pd,
+				total = tot,
+			}
+			if #days >= 30 then break end
+		end
+	end
+
+	-- 2) 小时明细 (最多 168 小时, 按 "YYYY-MM-DD HH" 升序) & 小时粒度覆盖日期
+	local hkeys = {}
+	for k in pairs(hist.hours or {}) do
+		if type(k) == "string" and k:match("^%d%d%d%d%-%d%d%-%d%d %d%d$") then
+			hkeys[#hkeys + 1] = k
+		end
+	end
+	table.sort(hkeys)
+
+	local h_start = (#hkeys > 168) and (#hkeys - 167) or 1
+	local avail_set = {}
+	local hours = {}
+	for i = h_start, #hkeys do
+		local hkey = hkeys[i]
+		local hday = hkey:sub(1, 10)
+		avail_set[hday] = true
+		if day_filter == "" or hday == day_filter then
+			local hb = hist.hours[hkey]
+			if type(hb) == "table" then
+				local arr = type(hb.dev) == "table" and hb.dev[norm_ip] or nil
+				local du = arr and (tonumber(arr[1]) or 0) or 0
+				local dd = arr and (tonumber(arr[2]) or 0) or 0
+				local pu = arr and (tonumber(arr[3]) or 0) or 0
+				local pd = arr and (tonumber(arr[4]) or 0) or 0
+				local tot = du + dd + pu + pd
+				if tot > 0 or day_filter ~= "" then
+					hours[#hours + 1] = {
+						key = hkey,
+						day = hday,
+						hour = hkey:sub(12, 13),
+						du = du, dd = dd, pu = pu, pd = pd,
+						direct = du + dd, proxy = pu + pd,
+						up = du + pu, dn = dd + pd,
+						total = tot,
+					}
+				end
+			end
+		end
+	end
+
+	local available_days = {}
+	local hourly_days = {}
+	for dk in pairs(avail_set) do
+		available_days[#available_days + 1] = dk
+	end
+	table.sort(available_days, function(a, b) return a > b end)
+	for i, dk in ipairs(available_days) do hourly_days[i] = dk end
+
+	return {
+		ok = true,
+		success = true,
+		ip = norm_ip,
+		day = day_filter,
+		today = today,
+		now_hour = now_hour,
+		retention = { days = 30, hours = 168 },
+		days = days,
+		hours = hours,
+		available_days = available_days,
+		hourly_days = hourly_days,
 	}
 end
 
@@ -1885,6 +2033,7 @@ end
 
 function M.setup(deps)
 	D = deps or {}
+	_hist_mem = nil
 end
 
 return M

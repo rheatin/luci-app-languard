@@ -39,6 +39,7 @@
 					"blockaudit",
 					"wgget",
 					"trafficlive",
+					"devicetraffic",
 					"limitlist",
 					"syshealth",
 					"alertcfgget",

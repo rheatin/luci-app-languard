@@ -15,6 +15,8 @@ local modm = require "zora.modules"
 local presm = require "zora.presence"
 local sysm = require "zora.system"
 local verm = require "zora.version"
+local domm = require "zora.domains"
+local nfs = require "nixio.fs"
 
 local pass, fail = 0, 0
 local function check(name, cond)
@@ -941,6 +943,164 @@ check("wallpaper_refresh rejects invalid JPEG and preserves existing good wallpa
 	ok_wp3 and wp3 and wp3.success == false
 	and wp_get2 and wp_get2.ready == true and wp_get2.title == "Alpine Dawn")
 sysm.setup({})
+
+-- ---------- 9. zora.domains (ujail inode-preserving render_hosts + /tmp/hosts mirror) ----------
+do
+	check("domains.is_token accepts valid hostnames & rejects bad tokens",
+		domm.is_token("ad.doubleclick.net") == true
+		and domm.is_token("com") == false
+		and domm.is_token("1.2.3.4") == false
+		and domm.is_token("router.lan") == false
+		and domm.is_token("bad host.com") == false)
+
+	local dom_file = tmpdir .. "/domains.json"
+	local dom_hosts = tmpdir .. "/domainblock.hosts"
+	local live_dir = tmpdir .. "/tmp_hosts"
+	os.execute("mkdir -p " .. live_dir .. " 2>/dev/null")
+	local live_hosts = live_dir .. "/zora-domainblock.hosts"
+
+	domm.setup({
+		domain_file = dom_file,
+		hosts = dom_hosts,
+		live_hosts_dir = live_dir,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+	})
+
+	jsonm.save(dom_file, {
+		enabled = true,
+		names = { ["ad.example.test"] = { since = 1, source = "manual" } },
+	})
+	local ok_r1 = domm.render_hosts()
+	local ino1 = nfs.stat(dom_hosts, "ino")
+	local body_m1 = deps.read_all(dom_hosts) or ""
+	local body_l1 = deps.read_all(live_hosts) or ""
+	local leftover_live = os.execute("ls " .. live_dir .. "/.zora-domainblock.*.tmp >/dev/null 2>&1") == 0
+	check("domains.render_hosts writes main + live_hosts_dir files with no leftover tmp",
+		ok_r1 == true and ino1 ~= nil and leftover_live == false
+		and body_m1:find("0.0.0.0 ad.example.test\n", 1, true) ~= nil
+		and body_m1:find(":: ad.example.test\n", 1, true) ~= nil
+		and body_l1:find("0.0.0.0 ad.example.test\n", 1, true) ~= nil
+		and body_l1:find(":: ad.example.test\n", 1, true) ~= nil)
+
+	-- Updating list must overwrite main file IN-PLACE (same inode!) and refresh live mirror
+	jsonm.save(dom_file, {
+		enabled = true,
+		names = {
+			["ad.example.test"] = { since = 1, source = "manual" },
+			["tracker.example.test"] = { since = 2, source = "manual" },
+		},
+	})
+	local ok_r2 = domm.render_hosts()
+	local ino2 = nfs.stat(dom_hosts, "ino")
+	local body_m2 = deps.read_all(dom_hosts) or ""
+	local body_l2 = deps.read_all(live_hosts) or ""
+	check("domains.render_hosts preserves main file inode across updates (ujail safe)",
+		ok_r2 == true and ino2 == ino1
+		and body_m2:find("0.0.0.0 tracker.example.test\n", 1, true) ~= nil
+		and body_l2:find("0.0.0.0 tracker.example.test\n", 1, true) ~= nil)
+
+	-- Disabling must NOT unlink main file (same inode!) and must clear both files
+	jsonm.save(dom_file, {
+		enabled = false,
+		names = { ["ad.example.test"] = { since = 1, source = "manual" } },
+	})
+	local ok_r3 = domm.render_hosts()
+	local ino3 = nfs.stat(dom_hosts, "ino")
+	local body_m3 = deps.read_all(dom_hosts) or ""
+	local body_l3 = deps.read_all(live_hosts) or ""
+	check("domains.render_hosts preserves inode & clears both files when disabled",
+		ok_r3 == true and ino3 == ino1
+		and body_m3:find("0.0.0.0", 1, true) == nil
+		and body_l3:find("0.0.0.0", 1, true) == nil)
+end
+
+-- ---------- 10. zora.traffic.devicetraffic ----------
+do
+	local trm = require "zora.traffic"
+	local dt_hist = tmpdir .. "/devicetraffic-hist.json"
+	local dt_live = tmpdir .. "/devicetraffic-live.json"
+	local dt_now = os.time({ year = 2026, month = 6, day = 15, hour = 14, min = 30, sec = 0 })
+
+	trm.setup({
+		HIST_TMP = dt_hist,
+		HIST_FILE = dt_hist,
+		LIVE_FILE = dt_live,
+		now_fn = function() return dt_now end,
+	})
+
+	local bad_ips = { "", "   ", "not-an-ip", "192.168.1.999", "192.168.1.10/24", "2001:db8::1", 123 }
+	local all_bad_ok = true
+	for _, bip in ipairs(bad_ips) do
+		local r = trm.devicetraffic(bip)
+		if not (type(r) == "table" and r.ok == false and r.error == "invalid ip"
+			and type(r.days) == "table" and #r.days == 0
+			and type(r.hours) == "table" and #r.hours == 0
+			and type(r.available_days) == "table" and #r.available_days == 0) then
+			all_bad_ok = false
+		end
+	end
+	local r_nil = trm.devicetraffic(nil)
+	check("traffic.devicetraffic rejects invalid IPs with ok=false and empty arrays",
+		all_bad_ok and r_nil and r_nil.ok == false and #r_nil.days == 0 and #r_nil.hours == 0 and #r_nil.available_days == 0)
+
+	jsonm.save(dt_hist, {
+		updated = dt_now,
+		days = {
+			["2026-06-15"] = { du = 50, dd = 50, pu = 0, pd = 0, dev = { ["192.168.1.99"] = { 50, 50, 0, 0 } } },
+			["2026-06-14"] = { du = 100, dd = 200, pu = 300, pd = 400, dev = { ["192.168.1.10"] = { 100, 200, 300, 400 } } },
+			["2026-06-13"] = { du = 10, dd = 20, pu = 0, pd = 0, dev = { ["192.168.1.99"] = { 10, 20, 0, 0 } } },
+			["2026-06-01"] = { du = 50, dd = 60, pu = 70, pd = 80, dev = { ["192.168.1.10"] = { 50, 60, 70, 80 } } },
+		},
+		hours = {
+			["2026-06-15 10"] = { dev = { ["192.168.1.10"] = { 5, 10, 15, 20 } } },
+			["2026-06-14 15"] = { dev = { ["192.168.1.10"] = { 60, 120, 200, 200 } } },
+			["2026-06-14 09"] = { dev = { ["192.168.1.99"] = { 10, 10, 0, 0 } } },
+			["2026-06-14 08"] = { dev = { ["192.168.1.10"] = { 40, 80, 100, 200 } } },
+		},
+	})
+
+	local res_all = trm.devicetraffic(" 192.168.1.10 ")
+	check("traffic.devicetraffic returns metadata & retention",
+		res_all and res_all.ok == true and res_all.ip == "192.168.1.10"
+		and res_all.today == "2026-06-15" and res_all.now_hour == "14"
+		and res_all.retention and res_all.retention.days == 30 and res_all.retention.hours == 168)
+
+	check("traffic.devicetraffic sorts days descending, includes today even if 0, skips absent past days",
+		#res_all.days == 3
+		and res_all.days[1].day == "2026-06-15" and res_all.days[1].total == 0
+		and res_all.days[2].day == "2026-06-14"
+		and res_all.days[2].direct == 300 and res_all.days[2].proxy == 700
+		and res_all.days[2].up == 400 and res_all.days[2].dn == 600 and res_all.days[2].total == 1000
+		and res_all.days[3].day == "2026-06-01" and res_all.days[3].total == 260)
+
+	check("traffic.devicetraffic returns available_days descending from hist.hours",
+		#res_all.available_days == 2
+		and res_all.available_days[1] == "2026-06-15"
+		and res_all.available_days[2] == "2026-06-14")
+
+	check("traffic.devicetraffic returns all non-zero hours ascending when day omitted",
+		#res_all.hours == 3
+		and res_all.hours[1].key == "2026-06-14 08" and res_all.hours[1].day == "2026-06-14" and res_all.hours[1].hour == "08"
+		and res_all.hours[1].direct == 120 and res_all.hours[1].proxy == 300
+		and res_all.hours[1].up == 140 and res_all.hours[1].dn == 280 and res_all.hours[1].total == 420
+		and res_all.hours[2].key == "2026-06-14 15" and res_all.hours[2].total == 580
+		and res_all.hours[3].key == "2026-06-15 10" and res_all.hours[3].total == 50)
+
+	local res_day = trm.devicetraffic("192.168.1.10", " 2026-06-14 ")
+	check("traffic.devicetraffic filters hours by day (including 0-byte existing buckets)",
+		res_day and res_day.ok == true and #res_day.hours == 3
+		and res_day.hours[1].key == "2026-06-14 08" and res_day.hours[1].total == 420
+		and res_day.hours[2].key == "2026-06-14 09" and res_day.hours[2].total == 0
+		and res_day.hours[3].key == "2026-06-14 15" and res_day.hours[3].total == 580
+		and #res_day.available_days == 2)
+
+	local res_old = trm.devicetraffic("192.168.1.10", "2026-06-01")
+	check("traffic.devicetraffic returns empty hours for daily-only day",
+		res_old and res_old.ok == true and #res_old.hours == 0 and #res_old.days == 3)
+
+	trm.setup({})
+end
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 

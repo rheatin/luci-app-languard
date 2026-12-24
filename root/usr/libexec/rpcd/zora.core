@@ -95,6 +95,7 @@ if arg[1] == "list" then
 		expire      = {},
 		honkpoll    = {},
 		trafficlive = { range = "", day = "", start_at = "", end_at = "" },
+		devicetraffic = { ip = "", day = "" },
 		trafficreset = {},
 		limitlist   = {},
 		limitset    = { ip = "", mac = "", up_mbps = "", down_mbps = "", ct_limit = "",
@@ -3191,6 +3192,7 @@ do
 		})
 		IDX.traffic = trm
 		methods.trafficlive = trm.trafficlive
+		methods.devicetraffic = trm.devicetraffic
 		methods.trafficreset = trm.trafficreset
 		methods.limitlist   = trm.limitlist
 		methods.limitset    = trm.limitset
@@ -5630,6 +5632,7 @@ local HANDLERS = {
 	prefsset           = { f = function() return methods.prefsset(req.payload) end },
 	honkpoll           = { f = function() return methods.honkpoll() end },
 	trafficlive        = { f = function() return methods.trafficlive and methods.trafficlive(req.range, req.day, req.start_at, req.end_at) or err("traffic module missing") end, arrays = { "devices", "series", "daily", "live_ring" } },
+	devicetraffic      = { f = function() return methods.devicetraffic and methods.devicetraffic(req.ip, req.day) or err("traffic module missing") end, arrays = { "days", "hours", "available_days", "hourly_days" } },
 	trafficreset       = { f = function() return methods.trafficreset and methods.trafficreset() or err("traffic module missing") end },
 	limitlist          = { f = function() return methods.limitlist and methods.limitlist() or err("traffic module missing") end, arrays = { "rules" } },
 	limitset           = { f = function() return methods.limitset and methods.limitset(req.ip, req.mac, req.up_mbps, req.down_mbps, req.ct_limit, req.days, req.start, req.stop, req.enabled, req.note) or err("traffic module missing") end },
