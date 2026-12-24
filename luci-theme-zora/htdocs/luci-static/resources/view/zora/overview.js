@@ -445,7 +445,7 @@ return view.extend({
 		];
 
 		var dashIdx = -1, healthIdx = -1, invIdx = -1;
-		var appsIdx = -1, qosListIdx = -1, logsIdx = -1, tagIdx = -1, flowsIdx = -1;
+		var appsIdx = -1, qosListIdx = -1, logsIdx = -1, tagIdx = -1;
 		var snapIdx = -1, snapWants = [];
 
 		if (needSlow) {
@@ -491,8 +491,6 @@ return view.extend({
 			if (this.isWidgetVisible('qos')) {
 				tagIdx = jobs.length;
 				jobs.push(safeCall(zrpc.callTagView()));
-				flowsIdx = jobs.length;
-				jobs.push(safeCall(zrpc.callFlows()));
 			}
 		}
 
@@ -528,7 +526,6 @@ return view.extend({
 				if (qosListIdx >= 0) self.qosRules = (res[qosListIdx] && res[qosListIdx].rules) || [];
 				if (logsIdx >= 0) self.logEntries = (res[logsIdx] && res[logsIdx].entries) || [];
 				if (tagIdx >= 0) self.tagData = res[tagIdx] || {};
-				if (flowsIdx >= 0) self.flowsData = res[flowsIdx] || {};
 			}
 			return { didSlow: needSlow };
 		}, function(err) {
@@ -2787,8 +2784,42 @@ return view.extend({
 		var fl = this.flowsData || {};
 		var classes = Array.isArray(tv.classes) ? tv.classes : [];
 		var rules = Array.isArray(tv.rules) ? tv.rules : [];
-		var flows = Array.isArray(fl.flows) ? fl.flows : [];
-		var directTagged = flows.filter(function(f) { return (f.dscp || 0) > 0; }).slice(0, 10);
+		var hasMarked = Array.isArray(tv.marked_flows);
+		var markedFlows = hasMarked
+			? tv.marked_flows
+			: (Array.isArray(fl.flows) ? fl.flows.filter(function(f) { return (f.dscp || 0) > 0; }) : []);
+		var markedTotal = hasMarked
+			? (Number(tv.marked_total) || markedFlows.length)
+			: markedFlows.length;
+		var topFlows = markedFlows.slice(0, 10);
+
+		var dscpTiers = [];
+		if (Array.isArray(tv.dscp)) {
+			tv.dscp.forEach(function(item) {
+				if (!item) return;
+				var nm = String(item.name || '').toLowerCase();
+				var cnt = Number(item.count || 0);
+				if (!nm || nm === 'cs0' || Number(item.dscp) === 0 || cnt <= 0) return;
+				dscpTiers.push({ name: nm.toUpperCase(), count: cnt });
+			});
+		} else if (tv.dscp && typeof tv.dscp === 'object') {
+			Object.keys(tv.dscp).forEach(function(k) {
+				var nm = String(k || '').toLowerCase();
+				var cnt = Number(tv.dscp[k] || 0);
+				if (!nm || nm === 'cs0' || cnt <= 0) return;
+				dscpTiers.push({ name: nm.toUpperCase(), count: cnt });
+			});
+		}
+		dscpTiers.sort(function(a, b) { return b.count - a.count; });
+		var dscpStripText = dscpTiers.map(function(t) { return t.name + ' ' + t.count; }).join(' · ');
+
+		var dscpCls = function(name) {
+			var u = String(name || '').toUpperCase();
+			if (u === 'EF' || u === 'CS5') return ' is-ok';
+			if (u === 'CS4' || u === 'AF41') return ' is-accent';
+			if (u === 'AF11' || u === 'CS2') return ' is-warn';
+			return ' is-muted';
+		};
 
 		var maxClassBytes = 1;
 		classes.forEach(function(c) { if ((c.bytes || 0) > maxClassBytes) maxClassBytes = c.bytes; });
@@ -2808,14 +2839,20 @@ return view.extend({
 					}).join('') : '<div class="zora-muted-note">' + Ltxt('未检测到 HFSC 队列', 'No HFSC queues detected') + '</div>') +
 				'</div>' +
 				'<div>' +
-					'<div class="zora-field-label">' + Ltxt('活跃 DSCP 标记流', 'Active DSCP Flows') + ' (' + directTagged.length + ' / ' + flows.length + ')</div>' +
-					(directTagged.length ? directTagged.map(function(f) {
-						var rawOut = zrpc.stripEmoji(f.outbound || 'direct') || 'direct';
-						var dispOut = rawOut.toLowerCase() === 'direct' ? 'Direct' : rawOut;
-						return '<div class="zora-audit-row">' +
-							'<span class="badge-pill is-accent mono">' + esc((f.dscp_name || 'cs0').toUpperCase()) + '</span>' +
-							'<span class="mono zora-audit-ip">' + esc(f.domain || f.dst || f.src || '-') + '</span>' +
-							'<span class="zora-muted-note mono">' + esc(dispOut) + '</span>' +
+					'<div class="zora-field-label">' + Ltxt('活跃 DSCP 标记流', 'Active DSCP Flows') + ' (' + Math.min(10, markedFlows.length) + ' / ' + markedTotal + ')</div>' +
+					(dscpStripText ? '<div class="zora-qos-dscp-strip mono tabular" title="' + esc(dscpStripText) + '">' + esc(dscpStripText) + '</div>' : '') +
+					(topFlows.length ? topFlows.map(function(f) {
+						var dscpName = String(f.dscp_name || (typeof f.dscp === 'string' ? f.dscp : '') || 'cs0').toUpperCase();
+						var dstHost = String(f.dst || '');
+						var dport = (f.dport !== undefined && f.dport !== null && String(f.dport) !== '') ? String(f.dport) : '';
+						var dstLabel = dstHost + (dport ? ':' + dport : '');
+						var target = (f.domain && String(f.domain).trim()) ? String(f.domain).trim() : (dstLabel || String(f.src || '-'));
+						var proto = String(f.proto || f.network || '').toUpperCase();
+						var rowTitle = (proto ? proto + ' ' : '') + String(f.src || '') + ' → ' + dstLabel;
+						return '<div class="zora-audit-row" title="' + esc(rowTitle) + '">' +
+							'<span class="badge-pill' + dscpCls(dscpName) + ' mono">' + esc(dscpName) + '</span>' +
+							'<span class="mono zora-audit-ip">' + esc(target) + '</span>' +
+							'<span class="zora-qos-flow-bytes mono tabular">' + esc(fmtBytesCompact(f.bytes || 0)) + '</span>' +
 						'</div>';
 					}).join('') : '<div class="zora-muted-note">' + Ltxt('当前无活跃高优标记流', 'No active DSCP-marked flows') + '</div>') +
 				'</div>' +
