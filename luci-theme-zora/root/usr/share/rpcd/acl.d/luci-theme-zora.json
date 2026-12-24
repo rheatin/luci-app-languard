@@ -50,7 +50,8 @@
 					"devicetimeline",
 					"updatecheck",
 					"updatestatus",
-					"wallpaperget"
+					"wallpaperget",
+					"evloglist"
 				],
 				"system": [
 					"board",
@@ -129,7 +130,10 @@
 					"sigadd",
 					"sigdel",
 					"updateapply",
-					"wallpaperrefresh"
+					"wallpaperrefresh",
+					"logclear",
+					"evlogclear",
+					"evlogdebug"
 				]
 			},
 			"uci": [

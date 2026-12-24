@@ -57,7 +57,8 @@
 					"devicetimeline",
 					"updatecheck",
 					"updatestatus",
-					"wallpaperget"
+					"wallpaperget",
+					"evloglist"
 				]
 			}
 		},
@@ -143,7 +144,9 @@
 					"proxyselect",
 					"autodirectact",
 					"updateapply",
-					"wallpaperrefresh"
+					"wallpaperrefresh",
+					"evlogclear",
+					"evlogdebug"
 				]
 			}
 		}

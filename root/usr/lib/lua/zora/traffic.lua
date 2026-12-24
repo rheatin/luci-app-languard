@@ -40,6 +40,7 @@ local ALERT_CFG_FILE = "/etc/zora/alert_cfg.json"
 local CPU_STAT_FILE  = "/tmp/zora-cpu-stat"
 local WAN_PULSE_FILE = "/tmp/zora-wan-pulse.json"
 local WAN_PULSE_ALT  = "/tmp/zora-wanpulse.json"
+local STUN_CACHE     = "/tmp/zora-stun-cache.json"
 
 local _hist_mem = nil
 local _gw_static = nil
@@ -1873,6 +1874,9 @@ function M.syshealth()
 		svc("zorawatch", "Zora Watcher", "p=$(awk '{print $1}' /var/run/zora-watch.pid 2>/dev/null); [ -n \"$p\" ] && kill -0 \"$p\" 2>/dev/null && echo \"$p\""),
 	}
 
+	local st = load_json(D.STUN_CACHE or STUN_CACHE, function() return nil end)
+	local stun_cached = (type(st) == "table" and type(st.verdict) == "string" and st.verdict ~= "") and st or nil
+
 	return {
 		success = true,
 		ts = now,
@@ -1926,6 +1930,7 @@ function M.syshealth()
 				proxy_ms = latest.proxy_ms,
 				dns_ms = latest.dns_ms,
 			} or nil,
+			stun = stun_cached,
 		},
 		services = services,
 		qos = {
@@ -1938,8 +1943,46 @@ end
 
 -- ---- RPC: 一键 Fullcone STUN 自检 ----
 function M.stuncheck()
-	local py = [[
+	local now_pre = (D.now_fn and D.now_fn()) or os.time()
+	local wp = load_json(WAN_PULSE_FILE, function()
+		return load_json(WAN_PULSE_ALT, function() return nil end)
+	end)
+	local wp_ts = wp and (tonumber(wp.ts) or 0) or 0
+	local wp_fresh = (wp ~= nil and (now_pre - wp_ts) <= 600)
+	local wan_dev = detect_wan_dev(wp)
+	local wan_ip = ""
+	if wan_dev ~= "" then
+		local ip_out = sys.exec("ip -4 addr show dev " .. shq(wan_dev) .. " 2>/dev/null") or ""
+		wan_ip = ip_out:match("inet%s+(%d+%.%d+%.%d+%.%d+)") or ""
+	end
+	if wan_ip == "" and wp_fresh and type(wp.wan_ip) == "string" and wp.wan_ip ~= "" then
+		wan_ip = wp.wan_ip
+	end
+
+	local py = [=[
 import socket, struct, os, json
+
+def is_public_ipv4(ip):
+    if not ip:
+        return False
+    try:
+        p = [int(x) for x in ip.split(".")]
+        if len(p) != 4 or any(x < 0 or x > 255 for x in p):
+            return False
+        a, b = p[0], p[1]
+        if a in (0, 10, 127) or a >= 224:
+            return False
+        if a == 172 and 16 <= b <= 31:
+            return False
+        if a == 192 and b == 168:
+            return False
+        if a == 169 and b == 254:
+            return False
+        if a == 100 and 64 <= b <= 127:
+            return False
+        return True
+    except Exception:
+        return False
 
 servers = [
     ("stun.chat.bilibili.com", 3478, "CN"),
@@ -1950,21 +1993,18 @@ servers = [
     ("stun.l.google.com", 19302, "INTL"),
 ]
 
+wan_ip = os.environ.get("ZORA_WAN_IP", "").strip()
+wan_is_pub = is_public_ipv4(wan_ip)
+
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.settimeout(2.2)
 sock.bind(("0.0.0.0", 0))
 local_port = sock.getsockname()[1]
 
 results = []
-ports = set()
-ips = set()
-cn_ports = set()
-cn_ips = set()
-intl_ports = set()
-intl_ips = set()
 
 for host, port, region in servers:
-    rec = {"server": f"{host}:{port}", "region": region, "ok": False, "mapped": "", "ip": "", "port": 0, "error": ""}
+    rec = {"server": f"{host}:{port}", "region": region, "ok": False, "mapped": "", "ip": "", "port": 0, "proxied": False, "error": ""}
     try:
         txid = os.urandom(12)
         req = struct.pack("!HHI12s", 0x0001, 0, 0x2112A442, txid)
@@ -1980,21 +2020,11 @@ for host, port, region in servers:
                     mp = struct.unpack("!H", val[2:4])[0] ^ 0x2112
                     mip = socket.inet_ntoa(bytes(b ^ c for b, c in zip(val[4:8], struct.pack("!I", 0x2112A442))))
                     rec.update(ok=True, mapped=f"{mip}:{mp}", ip=mip, port=mp)
-                    ports.add(mp); ips.add(mip)
-                    if region == "CN":
-                        cn_ports.add(mp); cn_ips.add(mip)
-                    else:
-                        intl_ports.add(mp); intl_ips.add(mip)
                     break
                 elif atype == 0x0001 and alen >= 8 and val[1] == 0x01:
                     mp = struct.unpack("!H", val[2:4])[0]
                     mip = socket.inet_ntoa(val[4:8])
                     rec.update(ok=True, mapped=f"{mip}:{mp}", ip=mip, port=mp)
-                    ports.add(mp); ips.add(mip)
-                    if region == "CN":
-                        cn_ports.add(mp); cn_ips.add(mip)
-                    else:
-                        intl_ports.add(mp); intl_ips.add(mip)
                     break
                 off += 4 + ((alen + 3) & ~3)
             if not rec["ok"]:
@@ -2004,49 +2034,86 @@ for host, port, region in servers:
     results.append(rec)
 
 sock.close()
-ok_cnt = sum(1 for r in results if r["ok"])
-cn_ok = sum(1 for r in results if r["ok"] and r["region"] == "CN")
-intl_ok = sum(1 for r in results if r["ok"] and r["region"] == "INTL")
-# Judge NAT type on direct CN endpoints separately so proxy-routed INTL probes
-# (e.g. Google/Cloudflare via honk/OpenClash) do not cause false Symmetric verdicts.
-if cn_ok >= 2:
-    judge_ports, judge_ips = cn_ports, cn_ips
-    fullcone = (len(cn_ports) == 1 and len(cn_ips) == 1)
-    intl_diverged = bool(intl_ok > 0 and (intl_ips != cn_ips or intl_ports != cn_ports))
-    if fullcone:
-        verdict = "EIM / Fullcone consistent (INTL routed differently)" if intl_diverged else "EIM / Fullcone consistent"
-    else:
-        verdict = f"Symmetric / divergent ({len(cn_ports)} direct ports)"
-    ok_flag = True
-elif ok_cnt >= 2:
-    judge_ports, judge_ips = ports, ips
-    fullcone = (len(ports) == 1 and len(ips) == 1)
-    intl_diverged = False
-    verdict = "EIM / Fullcone consistent" if fullcone else f"Symmetric / divergent ({len(ports)} ports)"
-    ok_flag = True
+
+# Filter out STUN probes intercepted by a transparent proxy (e.g. honk) so
+# proxy egress IP/port does not trigger a false Symmetric NAT verdict.
+ok_res = [r for r in results if r["ok"]]
+all_ports = {r["port"] for r in ok_res}
+all_ips = {r["ip"] for r in ok_res}
+cn_res = [r for r in ok_res if r["region"] == "CN"]
+intl_res = [r for r in ok_res if r["region"] == "INTL"]
+cn_ok = len(cn_res)
+intl_ok = len(intl_res)
+cn_ports = {r["port"] for r in cn_res}
+cn_ips = {r["ip"] for r in cn_res}
+intl_ports = {r["port"] for r in intl_res}
+intl_ips = {r["ip"] for r in intl_res}
+
+if wan_is_pub:
+    for r in ok_res:
+        if r["ip"] and r["ip"] != wan_ip:
+            r["proxied"] = True
 else:
-    judge_ports, judge_ips = ports, ips
+    ip_counts = {}
+    for r in ok_res:
+        if r["ip"]:
+            ip_counts[r["ip"]] = ip_counts.get(r["ip"], 0) + 1
+    if ip_counts:
+        maj_ip, maj_cnt = max(ip_counts.items(), key=lambda kv: kv[1])
+        if maj_cnt >= 2:
+            outliers = [r for r in ok_res if r["ip"] != maj_ip]
+            if len(outliers) == 1 and outliers[0]["region"] == "INTL":
+                outliers[0]["proxied"] = True
+
+direct_ok = [r for r in results if r["ok"] and not r.get("proxied")]
+direct_cn = [r for r in direct_ok if r["region"] == "CN"]
+proxied_cnt = sum(1 for r in results if r["ok"] and r.get("proxied"))
+intl_diverged = bool(intl_ok > 0 and cn_ok > 0 and (intl_ips != cn_ips or intl_ports != cn_ports))
+
+# Judge NAT type on direct WAN endpoints (excluding proxied replies). Prefer
+# direct CN endpoints when >=2 reply so proxy-routed or TPROXY-redialed INTL
+# probes (e.g. Google/Cloudflare via honk/OpenClash) never cause false Symmetric verdicts.
+if len(direct_cn) >= 2:
+    judge_set = direct_cn
+    judge_ports = {r["port"] for r in judge_set}
+    judge_ips = {r["ip"] for r in judge_set}
+    fullcone = (len(judge_ports) == 1 and len(judge_ips) == 1)
+    ok_flag = True
+    verdict = "EIM / Fullcone consistent" if fullcone else f"Symmetric / divergent ({len(judge_ports)} direct ports)"
+elif len(direct_ok) >= 2:
+    judge_set = direct_ok
+    judge_ports = {r["port"] for r in judge_set}
+    judge_ips = {r["ip"] for r in judge_set}
+    fullcone = (len(judge_ports) == 1 and len(judge_ips) == 1)
+    ok_flag = True
+    verdict = "EIM / Fullcone consistent" if fullcone else f"Symmetric / divergent ({len(judge_ports)} direct ports)"
+else:
+    judge_ports = {r["port"] for r in direct_ok}
+    judge_ips = {r["ip"] for r in direct_ok}
     fullcone = False
-    intl_diverged = False
-    verdict = "inconclusive"
     ok_flag = False
+    verdict = "inconclusive"
 
 print(json.dumps({
     "success": True,
     "local_port": local_port,
+    "wan_ip": wan_ip,
     "ok": ok_flag,
     "fullcone": fullcone,
     "verdict": verdict,
     "unique_ports": len(judge_ports),
     "unique_ips": len(judge_ips),
-    "all_unique_ports": len(ports),
-    "all_unique_ips": len(ips),
+    "all_unique_ports": len(all_ports),
+    "all_unique_ips": len(all_ips),
     "cn_ok": cn_ok,
     "intl_ok": intl_ok,
     "intl_diverged": intl_diverged,
+    "ok_count": len(direct_ok),
+    "total_count": len([r for r in results if not r.get("proxied")]),
+    "proxied_count": proxied_cnt,
     "results": results,
 }))
-]]
+]=]
 	local pid = tostring(nixio.getpid())
 	local tmp = "/tmp/zora-stun." .. pid .. ".py"
 	local out_f = "/tmp/zora-stun." .. pid .. ".out"
@@ -2055,14 +2122,59 @@ print(json.dumps({
 	f:write(py)
 	f:close()
 	os.remove(out_f)
-	os.execute("python3 " .. shq(tmp) .. " > " .. shq(out_f) .. " 2>/dev/null")
+	os.execute("ZORA_WAN_IP=" .. shq(wan_ip) .. " python3 " .. shq(tmp) .. " > " .. shq(out_f) .. " 2>/dev/null")
 	local rf = io.open(out_f, "r")
 	local raw = rf and rf:read("*a") or ""
 	if rf then rf:close() end
 	os.remove(tmp)
 	os.remove(out_f)
 	local ok, doc = pcall(jsonc.parse, raw)
-	if ok and type(doc) == "table" then return doc end
+	if ok and type(doc) == "table" then
+		if doc.success then
+			local now = (D.now_fn and D.now_fn()) or os.time()
+			local res = type(doc.results) == "table" and doc.results or {}
+			local ok_cnt, total_cnt, proxied_cnt, cn_cnt, intl_cnt = 0, 0, 0, 0, 0
+			for i = 1, #res do
+				if type(res[i]) == "table" then
+					if res[i].ok then
+						if res[i].region == "CN" then
+							cn_cnt = cn_cnt + 1
+						elseif res[i].region == "INTL" then
+							intl_cnt = intl_cnt + 1
+						end
+					end
+					if res[i].proxied then
+						if res[i].ok then proxied_cnt = proxied_cnt + 1 end
+					else
+						total_cnt = total_cnt + 1
+						if res[i].ok then ok_cnt = ok_cnt + 1 end
+					end
+				end
+			end
+			if doc.ok_count == nil then doc.ok_count = ok_cnt end
+			if doc.total_count == nil then doc.total_count = total_cnt end
+			if doc.proxied_count == nil then doc.proxied_count = proxied_cnt end
+			if doc.cn_ok == nil then doc.cn_ok = cn_cnt end
+			if doc.intl_ok == nil then doc.intl_ok = intl_cnt end
+			doc.ts = now
+			save_json(D.STUN_CACHE or STUN_CACHE, {
+				ts = now,
+				ok = doc.ok == true,
+				fullcone = doc.fullcone == true,
+				verdict = doc.verdict,
+				unique_ports = tonumber(doc.unique_ports) or 0,
+				unique_ips = tonumber(doc.unique_ips) or 0,
+				ok_count = tonumber(doc.ok_count) or ok_cnt,
+				total_count = tonumber(doc.total_count) or total_cnt,
+				proxied_count = tonumber(doc.proxied_count) or proxied_cnt,
+				cn_ok = tonumber(doc.cn_ok) or cn_cnt,
+				intl_ok = tonumber(doc.intl_ok) or intl_cnt,
+				intl_diverged = doc.intl_diverged == true,
+				local_port = tonumber(doc.local_port) or 0,
+			})
+		end
+		return doc
+	end
 	return D.err("stun probe failed")
 end
 

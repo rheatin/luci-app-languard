@@ -1102,6 +1102,107 @@ do
 	check("traffic.devicetraffic returns empty hours for daily-only day",
 		res_old and res_old.ok == true and #res_old.hours == 0 and #res_old.days == 3)
 
+	-- 10b. STUN verdict cache persistence in tmpfs & surfacing in syshealth().gateway.stun
+	local stun_cache_f = tmpdir .. "/zora-stun-cache.json"
+	local stun_now = dt_now + 120
+	trm.setup({
+		STUN_CACHE = stun_cache_f,
+		now_fn = function() return stun_now end,
+		err = deps.err,
+	})
+
+	local sh_empty = trm.syshealth()
+	check("traffic.syshealth omits gateway.stun when cache file is absent",
+		sh_empty and sh_empty.success == true and type(sh_empty.gateway) == "table" and sh_empty.gateway.stun == nil)
+
+	local mock_stun_out = jsonc.stringify({
+		success = true,
+		local_port = 45678,
+		ok = true,
+		fullcone = true,
+		verdict = "EIM / Fullcone consistent",
+		unique_ports = 1,
+		unique_ips = 1,
+		results = {
+			{ server = "stun1:3478", region = "CN", ok = true, mapped = "1.2.3.4:45678", ip = "1.2.3.4", port = 45678, error = "" },
+			{ server = "stun2:3478", region = "CN", ok = true, mapped = "1.2.3.4:45678", ip = "1.2.3.4", port = 45678, error = "" },
+			{ server = "stun3:3478", region = "CN", ok = false, mapped = "", ip = "", port = 0, error = "timed out" },
+			{ server = "stun4:3478", region = "INTL", ok = true, mapped = "1.2.3.4:45678", ip = "1.2.3.4", port = 45678, error = "" },
+			{ server = "stun5:3478", region = "INTL", ok = true, mapped = "1.2.3.4:45678", ip = "1.2.3.4", port = 45678, error = "" },
+			{ server = "stun6:19302", region = "INTL", ok = false, mapped = "", ip = "", port = 0, error = "timed out" },
+		},
+	})
+	os.execute = function(cmd)
+		local outp = type(cmd) == "string" and cmd:match(">%s+'([^']+)'") or nil
+		if outp then
+			local fh = io.open(outp, "w")
+			if fh then fh:write(mock_stun_out); fh:close() end
+		end
+		return 0
+	end
+	local ok_st, st_res = pcall(trm.stuncheck)
+	os.execute = orig_exec
+	check("traffic.stuncheck attaches ts/ok_count/total_count and saves compact tmpfs cache",
+		ok_st and type(st_res) == "table" and st_res.success == true
+		and st_res.ts == stun_now and st_res.ok_count == 4 and st_res.total_count == 6)
+
+	local sh_cached = trm.syshealth()
+	local gs = sh_cached and sh_cached.gateway and sh_cached.gateway.stun or nil
+	check("traffic.syshealth surfaces cached STUN verdict on gateway.stun",
+		type(gs) == "table"
+		and gs.ok == true and gs.fullcone == true
+		and gs.verdict == "EIM / Fullcone consistent"
+		and gs.ok_count == 4 and gs.total_count == 6 and gs.proxied_count == 0
+		and gs.unique_ports == 1 and gs.unique_ips == 1
+		and gs.local_port == 45678 and gs.ts == stun_now
+		and gs.results == nil)
+
+	-- STUN with proxied outlier persists proxied_count and excludes proxied from ok_count/total_count
+	local mock_stun_proxied = jsonc.stringify({
+		success = true,
+		local_port = 45679,
+		wan_ip = "116.1.2.3",
+		ok = true,
+		fullcone = true,
+		verdict = "EIM / Fullcone consistent",
+		unique_ports = 1,
+		unique_ips = 1,
+		ok_count = 4,
+		total_count = 5,
+		proxied_count = 1,
+		results = {
+			{ server = "stun.chat.bilibili.com:3478", region = "CN", ok = true, mapped = "116.1.2.3:45679", ip = "116.1.2.3", port = 45679, proxied = false, error = "" },
+			{ server = "stun.miwifi.com:3478", region = "CN", ok = false, mapped = "", ip = "", port = 0, proxied = false, error = "timed out" },
+			{ server = "stun.douyucdn.cn:18000", region = "CN", ok = true, mapped = "116.1.2.3:45679", ip = "116.1.2.3", port = 45679, proxied = false, error = "" },
+			{ server = "stun.voipbuster.com:3478", region = "INTL", ok = true, mapped = "116.1.2.3:45679", ip = "116.1.2.3", port = 45679, proxied = false, error = "" },
+			{ server = "stun.cloudflare.com:3478", region = "INTL", ok = true, mapped = "116.1.2.3:45679", ip = "116.1.2.3", port = 45679, proxied = false, error = "" },
+			{ server = "stun.l.google.com:19302", region = "INTL", ok = true, mapped = "34.1.2.3:61000", ip = "34.1.2.3", port = 61000, proxied = true, error = "" },
+		},
+	})
+	os.execute = function(cmd)
+		local outp = type(cmd) == "string" and cmd:match(">%s+'([^']+)'") or nil
+		if outp then
+			local fh = io.open(outp, "w")
+			if fh then fh:write(mock_stun_proxied); fh:close() end
+		end
+		return 0
+	end
+	local ok_stp, st_prox = pcall(trm.stuncheck)
+	os.execute = orig_exec
+	local sh_prox = trm.syshealth()
+	local gsp = sh_prox and sh_prox.gateway and sh_prox.gateway.stun or nil
+	check("traffic.stuncheck persists proxied_count=1 and direct ok_count/total_count in tmpfs cache",
+		ok_stp and type(st_prox) == "table" and st_prox.fullcone == true
+		and st_prox.ok_count == 4 and st_prox.total_count == 5 and st_prox.proxied_count == 1
+		and st_prox.cn_ok == 2 and st_prox.intl_ok == 3
+		and type(gsp) == "table" and gsp.fullcone == true and gsp.proxied_count == 1
+		and gsp.ok_count == 4 and gsp.total_count == 5 and gsp.cn_ok == 2 and gsp.intl_ok == 3)
+
+	jsonm.save(stun_cache_f, { ts = stun_now, verdict = "" })
+	local sh_bad = trm.syshealth()
+	check("traffic.syshealth ignores cached STUN entry with empty verdict",
+		sh_bad and sh_bad.gateway and sh_bad.gateway.stun == nil)
+
 	trm.setup({})
 end
 
@@ -1199,7 +1300,12 @@ end
 	local r_cidr_alias = appsm.sigadd("APPLE-CN", "", "", "cdn.apple-cn.example", "114.94.64.0/24")
 	check("sigadd accepts CIDR + alias host", r_cidr_alias and r_cidr_alias.success == true)
 
-	-- 11c. feeds.merge_geosite preserves manual=true / ip sigs across daily refresh
+	-- 11c. feeds.merge_geosite preserves manual=true / ip sigs across daily refresh,
+	-- skips CHINA-LIST, and prunes previously imported feed-owned CHINA-LIST
+	cls_apps.apps[#cls_apps.apps + 1] = {
+		id = 3, name = "CHINA-LIST", class = "other", feed = "7", generic = true,
+		sigs = { { proto = "tcp", dport = "", host = "cn", dict = "" } },
+	}
 	feedm.setup({
 		load_apps = function() return cls_apps end,
 		save_apps = function(d) cls_apps = d; return true end,
@@ -1209,6 +1315,7 @@ end
 		{
 			["APPLE-CN"] = { "apple.com.cn", "new-feed.apple.cn" },
 			["APPLE"] = { "apple.com" },
+			["CHINA-LIST"] = { "cn", "qq.com", "baidu.com" },
 		})
 	local sl_after = appsm.siglist("APPLE-CN")
 	local has_new_feed, has_manual_ip, has_prom_ip = false, false, false
@@ -1221,8 +1328,14 @@ end
 			has_prom_ip = true
 		end
 	end
+	local has_china_list = false
+	for _, a in ipairs(cls_apps.apps or {}) do
+		if a.name == "CHINA-LIST" then has_china_list = true end
+	end
 	check("feeds.merge_geosite refreshes feed domains while preserving manual/IP sigs",
 		updated == 2 and has_new_feed and has_manual_ip and has_prom_ip)
+	check("feeds.merge_geosite skips CHINA-LIST and prunes previously imported CHINA-LIST",
+		skipped == 1 and has_china_list == false)
 
 	-- 11d. Real zora.core IDX.build / classify_flow / IDX.ip_alias on generic=true app
 	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
@@ -1264,6 +1377,56 @@ end
 			local app_dom, conf_dom = classify_fn(cls_apps, "tcp", 443, "114.94.64.6", "appleconnect.apple.com")
 			check("classify_flow matches combined host+ip signature by host on APPLE-CN",
 				app_dom ~= nil and app_dom.name == "APPLE-CN" and conf_dom == "high")
+
+			-- 11e. Bare TLD guard & suffix-over-label priority (CHINA-LIST "cn" & Bilibili 4K MCDN/PCDN)
+			local prio_apps = {
+				seq = 4,
+				apps = {
+					{
+						id = 1, name = "CHINA-LIST", class = "other", feed = "16", generic = true,
+						sigs = {
+							{ proto = "tcp", dport = "", host = "cn", dict = "" },
+							{ proto = "tcp", dport = "", host = "xn--fiqs8s", dict = "" },
+							{ proto = "tcp", dport = "", host = "weirdtld", dict = "" },
+						},
+					},
+					{
+						id = 2, name = "BareAppleLabel", class = "other", curated = true, generic = false,
+						sigs = {
+							{ proto = "tcp", dport = "", host = "apple", dict = "" },
+						},
+					},
+					{
+						id = 3, name = "APPLE-CN", class = "other", feed = "16", generic = true,
+						sigs = {
+							{ proto = "tcp", dport = "", host = "appleconnect.apple.com", dict = "", manual = true },
+						},
+					},
+					{
+						id = 4, name = "哔哩哔哩", class = "video", curated = true, generic = false,
+						sigs = {
+							{ proto = "", dport = "", host = "bilivideo.cn", dict = "" },
+							{ proto = "", dport = "", host = "mcdn.bilivideo.cn", dict = "" },
+							{ proto = "", dport = "", host = "edge.mountaintoys.cn", dict = "" },
+							{ proto = "", dport = "", host = "mountaintoys.cn", dict = "" },
+							{ proto = "", dport = "", host = "kuiniuca.com", dict = "" },
+						},
+					},
+				},
+			}
+			local b1 = classify_fn(prio_apps, "tcp", 443, "1.2.3.4", "upos-sz-mirror.bilivideo.cn")
+			local b2 = classify_fn(prio_apps, "tcp", 443, "1.2.3.4", "xy123.mcdn.bilivideo.cn")
+			local b3 = classify_fn(prio_apps, "tcp", 443, "1.2.3.4", "ebf529o.edge.mountaintoys.cn")
+			local cn_other = classify_fn(prio_apps, "tcp", 443, "1.2.3.4", "unrelated.example.cn")
+			local weird_other = classify_fn(prio_apps, "tcp", 443, "1.2.3.4", "unrelated.example.weirdtld")
+			check("classify_flow matches Bilibili 4K CDN/MCDN/PCDN domains and is never hijacked by bare 'cn' TLD",
+				b1 ~= nil and b1.name == "哔哩哔哩"
+				and b2 ~= nil and b2.name == "哔哩哔哩"
+				and b3 ~= nil and b3.name == "哔哩哔哩"
+				and cn_other == nil and weird_other == nil)
+			local ac_prio = classify_fn(prio_apps, "tcp", 443, "114.94.64.6", "appleconnect.apple.com")
+			check("classify_flow suffix_match beats bare idx.label (appleconnect.apple.com -> APPLE-CN over 'apple')",
+				ac_prio ~= nil and ac_prio.name == "APPLE-CN")
 
 			-- End-to-end check with modules.liveflows using ip_alias + classify_flow
 			local orig_eng = mock_engine
@@ -1313,8 +1476,355 @@ end
 			check("modules.liveflows resolves domain=appleconnect.apple.com and app=APPLE-CN for 114.94.64.6",
 				row ~= nil and row.dst_ip == "114.94.64.6"
 				and row.domain == "appleconnect.apple.com" and row.app == "APPLE-CN")
+
+			-- 11f. Geosite bare-token filter, skip list, alias pruning & curated zero-hijack classification
+			do
+				local pb_s = core_src:find("local function pb_varint(", 1, true)
+				local pb_e = core_src:find("-- Domain types:", 1, true)
+				local pb_loader = pb_s and pb_e and loadstring(core_src:sub(pb_s, pb_e - 1) .. "\nreturn pb_field\n", "zora_pb")
+				local pb_field_fn = pb_loader and pb_loader()
+				check("zora.core pb_field compiles for geosite_categories test", type(pb_field_fn) == "function")
+
+				local function enc_varint(n)
+					local out = {}
+					while n >= 128 do
+						out[#out + 1] = string.char((n % 128) + 128)
+						n = math.floor(n / 128)
+					end
+					out[#out + 1] = string.char(n)
+					return table.concat(out)
+				end
+				local function enc_bytes(tag, b)
+					return enc_varint(tag * 8 + 2) .. enc_varint(#b) .. b
+				end
+				local function enc_uint(tag, v)
+					return enc_varint(tag * 8) .. enc_varint(v)
+				end
+				local function enc_geosite_entry(code, items)
+					local parts = { enc_bytes(1, code) }
+					for _, it in ipairs(items) do
+						parts[#parts + 1] = enc_bytes(2, enc_uint(1, it[1]) .. enc_bytes(2, it[2]))
+					end
+					return enc_bytes(1, table.concat(parts))
+				end
+
+				local gs_blob = table.concat({
+					enc_geosite_entry("ALIBABA", {
+						{ 2, "alipay" }, { 2, "taobao" }, { 2, "tmall" }, { 2, "alibaba" },
+						{ 2, "alibabagroup.com" }, { 3, "cdn.alibaba.com" }, { 0, "ali-substr" },
+					}),
+					enc_geosite_entry("GOOGLE-REGISTRY-TLD", {
+						{ 2, "app" }, { 2, "dev" }, { 2, "day" },
+					}),
+					enc_geosite_entry("BARE-ONLY", {
+						{ 2, "cn" }, { 2, "apple" }, { 3, "google" },
+					}),
+				})
+
+				local curated_db = {
+					seq = 4,
+					apps = {
+						{
+							id = 1, name = "GOOGLE-REGISTRY-TLD", class = "other", feed = "16", generic = true,
+							sigs = { { proto = "tcp", dport = "", host = "app", dict = "" } },
+						},
+						{
+							id = 2, name = "CONNECTIVITY-CHECK", class = "other", feed = "16", generic = true,
+							sigs = { { proto = "tcp", dport = "", host = "connectivitycheck.gstatic.com", dict = "" } },
+						},
+						{
+							id = 3, name = "WIN-SPY", class = "other", feed = "16", generic = true,
+							sigs = { { proto = "tcp", dport = "", host = "telemetry.microsoft.com", dict = "" } },
+						},
+						{
+							id = 4, name = "APPLE-CN", class = "other", feed = "16", generic = true,
+							sigs = {
+								{ proto = "tcp", dport = "", host = "apple.com.cn", dict = "" },
+								{ proto = "", dport = "", host = "", ip = "114.94.64.6", dict = "", manual = true },
+							},
+						},
+					},
+				}
+
+				feedm.setup({
+					pb_field = pb_field_fn,
+					load_apps = function() return curated_db end,
+					save_apps = function(d) curated_db = d; return true end,
+				})
+
+				local parsed_cats = feedm.geosite_categories(gs_blob)
+				check("feeds.geosite_categories drops dot-free bare tokens and bare-only categories",
+					type(parsed_cats) == "table"
+					and type(parsed_cats["ALIBABA"]) == "table"
+					and #parsed_cats["ALIBABA"] == 2
+					and parsed_cats["ALIBABA"][1] == "alibabagroup.com"
+					and parsed_cats["ALIBABA"][2] == "cdn.alibaba.com"
+					and parsed_cats["GOOGLE-REGISTRY-TLD"] == nil
+					and parsed_cats["BARE-ONLY"] == nil)
+
+				check("feeds.is_routing_geosite skips google-registry-tld, connectivity-check, win-spy & *-tld",
+					feedm.is_routing_geosite("google-registry-tld") == true
+					and feedm.is_routing_geosite("connectivity-check") == true
+					and feedm.is_routing_geosite("win-spy") == true
+					and feedm.is_routing_geosite("custom-tld") == true
+					and feedm.is_routing_geosite("apple-cn") == false)
+
+				-- Seed all curated presets (v5, 101 presets), then add legacy feed twins to verify merge_geosite pruning
+				appsm.seed_presets(curated_db, false)
+				check("app_presets bumped to version 5 with 101 curated presets",
+					presetsm.version == 5 and #presetsm.presets == 101 and curated_db.preset_ver == 5)
+
+				curated_db.seq = curated_db.seq + 1
+				curated_db.apps[#curated_db.apps + 1] = {
+					id = curated_db.seq, name = "BILIBILI-GAME", class = "other", feed = "16", generic = false,
+					sigs = {
+						{ proto = "tcp", dport = "", host = "biligame.com", dict = "" },
+						{ proto = "", dport = "", host = "manual.biligame.test", ip = "198.51.100.10", dict = "", manual = true },
+					},
+				}
+				curated_db.seq = curated_db.seq + 1
+				curated_db.apps[#curated_db.apps + 1] = {
+					id = curated_db.seq, name = "GOOGLE-DEEPMIND", class = "other", feed = "16", generic = false,
+					sigs = { { proto = "tcp", dport = "", host = "deepmind.com", dict = "" } },
+				}
+
+				feedm.merge_geosite({ id = 16, cls = "other" }, {
+					["GOOGLE-REGISTRY-TLD"] = { "app", "dev", "day", "registry.google" },
+					["CONNECTIVITY-CHECK"] = { "connectivitycheck.gstatic.com" },
+					["WIN-SPY"] = { "telemetry.microsoft.com" },
+					["ALIBABA"] = { "alipay", "taobao", "alibabagroup.com" },
+					["GOOGLE"] = { "google", "app", "google.com", "googleapis.com" },
+					["APPLE"] = { "apple", "apple.com" },
+					["APPLE-CN"] = { "apple.com.cn" },
+					["BILIBILI-GAME"] = { "biligame.com" },
+					["GOOGLE-DEEPMIND"] = { "deepmind.com" },
+				})
+
+				local by_n = {}
+				local bare_feed_cnt = 0
+				for _, a in ipairs(curated_db.apps) do
+					by_n[a.name] = a
+					if a.feed then
+						for _, sg in ipairs(a.sigs or {}) do
+							if sg.host and sg.host ~= "" and not sg.host:find(".", 1, true) then
+								bare_feed_cnt = bare_feed_cnt + 1
+							end
+						end
+					end
+				end
+
+				local acn_has_ip = false
+				for _, sg in ipairs((by_n["APPLE-CN"] and by_n["APPLE-CN"].sigs) or {}) do
+					if sg.ip == "114.94.64.6" and sg.manual == true then acn_has_ip = true end
+				end
+				local bili_migrated_manual = false
+				for _, sg in ipairs((by_n["哔哩哔哩"] and by_n["哔哩哔哩"].sigs) or {}) do
+					if sg.ip == "198.51.100.10" and sg.manual == true then bili_migrated_manual = true end
+				end
+				check("feeds.merge_geosite prunes skipped/aliased feed apps, drops bare tokens & preserves manual/IP sigs",
+					bare_feed_cnt == 0
+					and by_n["GOOGLE-REGISTRY-TLD"] == nil
+					and by_n["CONNECTIVITY-CHECK"] == nil
+					and by_n["WIN-SPY"] == nil
+					and by_n["BILIBILI-GAME"] == nil
+					and by_n["GOOGLE-DEEPMIND"] == nil
+					and acn_has_ip == true
+					and bili_migrated_manual == true)
+
+				-- Curated zero-hijack classification checks across all target domains
+				local function cls_name(h)
+					local a = classify_fn(curated_db, "tcp", 443, "1.2.3.4", h)
+					return a and a.name or nil
+				end
+				check("curated zero-hijack classification matches Slack, 支付宝, Gemini, Steam, HuggingFace & Webex",
+					cls_name("app.slack.com") == "Slack"
+					and cls_name("mobilegw-sibling.alipay.com") == "支付宝"
+					and cls_name("aistudio.google.com") == "Gemini"
+					and cls_name("daily-cloudcode-pa.googleapis.com") == "Gemini"
+					and cls_name("dl.steam.clngaa.com") == "Steam"
+					and cls_name("us.aws.cdn.hf.co") == "HuggingFace"
+					and cls_name("locus-a.wbx2.com") == "Webex")
+			end
 		end
 	end
+end)()
+
+-- ---------- 12. zora.evlog ----------
+;(function()
+	local evm = require "zora.evlog"
+	local ev_dir = tmpdir .. "/evlog"
+	os.execute("mkdir -p " .. ev_dir .. " 2>/dev/null")
+	local ev_file = ev_dir .. "/events.log"
+	local dbg_flag = ev_dir .. "/debug.flag"
+	local login_f = ev_dir .. "/login.log"
+	local audit_f = ev_dir .. "/block-audit.log"
+	local ad_f = ev_dir .. "/autodirect.log"
+	local upd_f = ev_dir .. "/update.log"
+
+	local fake_now = 1775800000
+	evm.setup({
+		STATE_DIR = ev_dir,
+		EVLOG_FILE = ev_file,
+		DEBUG_FLAG = dbg_flag,
+		LOGIN_LOG = login_f,
+		AUDIT_LOG = audit_f,
+		AUTODIRECT_LOG = ad_f,
+		UPDATE_LOG = upd_f,
+		lock = jsonm.lock,
+		unlock = jsonm.unlock,
+		skip_syslog = true,
+		now_fn = function() return fake_now end,
+	})
+
+	-- 12a. debug fast-path skips when disabled, writes when enabled
+	check("evlog.debug_enabled defaults to false", evm.debug_enabled() == false)
+	local skip_ok = evm.append("debug", "daemon", "honkpoll", "should skip", { ms = 3 })
+	check("evlog.append skips debug when disabled (zero I/O)",
+		skip_ok == false and nfs.stat(ev_file) == nil)
+
+	local dbg_on = evm.debug_set(true)
+	check("evlog.debug_set(true) enables debug and logs info entry",
+		dbg_on and dbg_on.ok == true and dbg_on.success == true and dbg_on.debug == true and evm.debug_enabled() == true)
+
+	fake_now = fake_now + 1
+	local dbg_w = evm.append("debug", "daemon", "honkpoll", "poll ok\r\nline2", { ms = 4, tag = "trace_alpha" })
+	check("evlog.append writes debug when enabled and sanitizes newlines", dbg_w == true)
+
+	local dbg_off = evm.debug_set(false)
+	check("evlog.debug_set(false) disables debug",
+		dbg_off and dbg_off.ok == true and dbg_off.debug == false and evm.debug_enabled() == false)
+
+	fake_now = fake_now + 1
+	check("evlog.append skips debug again after disable",
+		evm.append("debug", "daemon", "honkpoll", "ignored again") == false)
+
+	-- 12b. append error/warn/info + mirrored auth entry + synthetic historical logs
+	fake_now = fake_now + 1
+	evm.append("error", "action", "qosadd", "invalid dscp", { ip = "192.168.1.99", ms = 7 })
+	local auth_ts = fake_now + 1
+	evm.append("warn", "auth", "ssh_failure", evm.format_auth_msg("203.0.113.5", "root", "bad password"),
+		{ ip = "203.0.113.5", user = "root", kind = "ssh", result = "failure" }, auth_ts)
+
+	-- Synthetic login.log (contains 1 duplicate of mirrored entry + 1 unique success entry)
+	local lf = io.open(login_f, "w")
+	lf:write(tostring(auth_ts) .. "|ssh|failure|203.0.113.5|root|bad password\n")
+	lf:write(tostring(auth_ts - 5) .. "|luci|success|192.168.1.10|root|auth=cookie\n")
+	lf:close()
+
+	-- Synthetic block-audit.log
+	local af = io.open(audit_f, "w")
+	af:write("2026-04-10 10:00:00\tblock\taa:bb:cc:dd:ee:01\t192.168.1.50\tmanual\n")
+	af:close()
+
+	-- Synthetic autodirect.log
+	local adf = io.open(ad_f, "w")
+	adf:write("[2026-04-10 02:00:01] INFO run start\n")
+	adf:write("[2026-04-10 02:00:02] WARN restoring pre-run honk source\n")
+	adf:write("[2026-04-10 02:00:03] ERROR honk API unreachable\n")
+	adf:close()
+
+	-- Synthetic zora-update.log
+	local uf = io.open(upd_f, "w")
+	uf:write("[2026-04-10 03:00:00] update started\n")
+	uf:close()
+
+	local all_res = evm.list({ limit = 250 })
+	check("evlog.list merges ring + login.log + block-audit + autodirect + update and deduplicates mirrored auth",
+		all_res and all_res.ok == true and all_res.success == true
+		and all_res.total == 11
+		and all_res.counts.all == 11
+		and all_res.counts.error == 2
+		and all_res.counts.warn == 2
+		and all_res.counts.info == 6
+		and all_res.counts.debug == 1
+		and all_res.sources.auth == 2
+		and all_res.sources.action == 4
+		and all_res.sources.daemon == 4
+		and all_res.sources.system == 1)
+
+	-- Verify newline sanitization on the debug entry and descending ts order
+	local found_sanitized = false
+	local sorted_ok = true
+	for i, e in ipairs(all_res.entries) do
+		if i > 1 and all_res.entries[i - 1].ts < e.ts then sorted_ok = false end
+		if e.event == "honkpoll" and e.level == "debug" then
+			found_sanitized = (e.msg == "poll ok line2") and (not e.msg:find("[\r\n]"))
+		end
+	end
+	check("evlog.list sorts descending by ts and preserves sanitized JSONL msg", sorted_ok and found_sanitized)
+
+	-- 12c. Filter by level, source, and substring q (including meta) while counts stay pre-filter
+	local err_only = evm.list({ level = "error" })
+	check("evlog.list filters by level=error while keeping accurate pre-filter counts",
+		err_only and err_only.total == 2 and #err_only.entries == 2
+		and err_only.counts.all == 11 and err_only.counts.error == 2 and err_only.sources.daemon == 4)
+
+	local auth_only = evm.list({ source = "auth" })
+	check("evlog.list filters by source=auth",
+		auth_only and auth_only.total == 2 and auth_only.entries[1].source == "auth"
+		and auth_only.entries[1].event == "ssh_failure" and auth_only.entries[1].level == "warn"
+		and auth_only.entries[2].event == "luci_success" and auth_only.entries[2].level == "info")
+
+	local q_meta = evm.list({ q = "TRACE_ALPHA" })
+	check("evlog.list case-insensitive substring q matches serialized meta",
+		q_meta and q_meta.total == 1 and q_meta.entries[1].event == "honkpoll" and q_meta.counts.debug == 1)
+
+	-- 12d. Synthetic syslog merge when skip_syslog=false
+	evm.setup({
+		STATE_DIR = ev_dir,
+		EVLOG_FILE = ev_file,
+		DEBUG_FLAG = dbg_flag,
+		LOGIN_LOG = login_f,
+		AUDIT_LOG = audit_f,
+		AUTODIRECT_LOG = ad_f,
+		UPDATE_LOG = upd_f,
+		skip_syslog = false,
+		fetch_syslog = function()
+			return table.concat({
+				"Fri Apr 10 12:00:01 2026 daemon.err honk[421]: NFQUEUE listener failed",
+				"Fri Apr 10 12:00:02 2026 daemon.warn dnsmasq[100]: warning cache full",
+				"Fri Apr 10 12:00:03 2026 user.info unrelated[99]: ignore me",
+			}, "\n")
+		end,
+		now_fn = function() return fake_now end,
+	})
+	local sys_res = evm.list({ source = "system" })
+	check("evlog.list merges matching syslog lines with inferred error/warn levels and ignores unrelated",
+		sys_res and sys_res.total == 3 and sys_res.counts.error == 3 and sys_res.counts.warn == 3)
+
+	-- 12e. Hysteresis trim keeps ring bounded and clear() resets cleanly
+	local ring_f = ev_dir .. "/ring.log"
+	evm.setup({
+		STATE_DIR = ev_dir .. "/empty_state",
+		EVLOG_FILE = ring_f,
+		DEBUG_FLAG = dbg_flag,
+		UPDATE_LOG = ev_dir .. "/no_update.log",
+		MAX_LINES = 8,
+		TRIM_LINES = 12,
+		TRIM_BYTES = 262144,
+		lock = jsonm.lock,
+		unlock = jsonm.unlock,
+		skip_syslog = true,
+		now_fn = function() return fake_now end,
+	})
+	for i = 1, 15 do
+		fake_now = fake_now + 1
+		evm.append("info", "action", "ev_" .. tostring(i), "msg_" .. tostring(i))
+	end
+	local trimmed = evm.list({ limit = 100 })
+	local leftover_tmp = os.execute("ls " .. ring_f .. ".*.tmp >/dev/null 2>&1") == 0
+	check("evlog hysteresis trim bounds ring size and retains newest entries without leftover .tmp",
+		trimmed and trimmed.total == 11 and trimmed.entries[1].event == "ev_15"
+		and trimmed.entries[trimmed.total].event == "ev_5" and leftover_tmp == false)
+
+	local clr = evm.clear()
+	local after_clr = evm.list({ limit = 100 })
+	check("evlog.clear resets ring and writes single auditable info entry",
+		clr and clr.ok == true and clr.success == true
+		and after_clr and after_clr.total == 1
+		and after_clr.entries[1].level == "info"
+		and after_clr.entries[1].event == "evlog_clear"
+		and after_clr.entries[1].msg == "event log cleared")
 end)()
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

@@ -155,6 +155,9 @@ if arg[1] == "list" then
 		updatestatus     = {},
 		wallpaperget     = {},
 		wallpaperrefresh = { force = "" },
+		evloglist        = { level = "", source = "", q = "", limit = "" },
+		evlogclear       = {},
+		evlogdebug       = { enabled = "" },
 	})
 	s2 = s2:gsub(':%[%]', ':{}')
 	io.write(s2)
@@ -1209,6 +1212,17 @@ IDX.audit = function(kind, mac, ip, note)
 	end
 end
 
+IDX.GENERIC_TLDS = {
+	cn = true, com = true, net = true, org = true, io = true,
+	gov = true, edu = true, top = true, wang = true, cc = true,
+	tv = true, me = true, co = true, uk = true, jp = true,
+	hk = true, tw = true, us = true, de = true, eu = true,
+	ru = true, kr = true, sg = true, au = true, fr = true,
+	info = true, biz = true, xyz = true, vip = true, club = true,
+	site = true, online = true, shop = true, app = true, dev = true,
+	ai = true, cloud = true,
+}
+
 function IDX.build(apps)
 	local idx = {
 		suffix = {}, suffix_manual = {}, label = {}, substr = {}, port = {},
@@ -1241,8 +1255,11 @@ function IDX.build(apps)
 					end
 				elseif not h:find(".", 1, true) then
 					-- a bare label like "xiaohongshu" matches any host that
-					-- carries it as one of its labels
-					idx.label[h] = idx.label[h] or a
+					-- carries it as one of its non-TLD labels; skip generic TLDs
+					-- and punycode TLDs so routing feeds cannot hijack *.cn etc.
+					if not IDX.GENERIC_TLDS[h] and h:sub(1, 4) ~= "xn--" then
+						idx.label[h] = idx.label[h] or a
+					end
 				else
 					idx.substr[#idx.substr + 1] = { host = h, app = a, proto = sig.proto }
 					-- "*.googlevideo.com" is how the feed writes a domain rule;
@@ -1370,25 +1387,33 @@ local function classify_flow(apps, proto, port, ip, host)
 	local memo = IDX.memo
 	if host and host ~= "" and memo and memo[host] then return memo[host][1], memo[host][2] end
 	if host and host ~= "" then
-		-- a bare label is the most specific thing there is: the curated
-		-- library names apps that way and must not lose to a bundle category
-		-- that happens to own the same domain
-		local h = host:lower()
-		local pos = 1
-		while true do
-			local a = idx.label[h:sub(pos, (h:find(".", pos, true) or (#h + 1)) - 1)]
-			if a then
-				if memo then memo[host] = { a, "high" } end
-				return a, "high"
-			end
-			local dot = h:find(".", pos, true)
-			if not dot then break end
-			pos = dot + 1
-		end
-		local a = IDX.suffix_match(idx, host)
+		local h = host:lower():gsub("%.+$", "")
+		local a = IDX.suffix_match(idx, h)
 		if a then
 			if memo then memo[host] = { a, "high" } end
 			return a, "high"
+		end
+		-- Bare label fallback: check non-TLD segments only (skip the rightmost
+		-- dot-separated token so a TLD never hijacks unrelated domains).
+		local pos = 1
+		while true do
+			local dot = h:find(".", pos, true)
+			if not dot then
+				if pos == 1 then
+					local la = idx.label[h]
+					if la then
+						if memo then memo[host] = { la, "high" } end
+						return la, "high"
+					end
+				end
+				break
+			end
+			local la = idx.label[h:sub(pos, dot - 1)]
+			if la then
+				if memo then memo[host] = { la, "high" } end
+				return la, "high"
+			end
+			pos = dot + 1
 		end
 		for _, s in ipairs(idx.substr) do
 			if s.host ~= "" and h:find(s.host, 1, true) then
@@ -3147,7 +3172,16 @@ ntfm.setup({
 	events = { "auto_block", "new_device", "expire", "final_fallback", "dep_down", "dep_up", "daily_report", "sys_alert", "qos_alert" },
 	shq = function(v) return shq(v) end,
 })
-notify_event = function(e, t, b) return ntfm.event(e, t, b) end
+notify_event = function(e, t, b)
+	if IDX.evlog then
+		local msg = tostring(t or "")
+		if b and b ~= "" then
+			msg = (msg ~= "" and (msg .. ": ") or "") .. tostring(b)
+		end
+		pcall(IDX.evlog.append, "info", "daemon", "notify_" .. tostring(e or "event"), msg)
+	end
+	return ntfm.event(e, t, b)
+end
 load_notify = ntfm.load
 methods.notifyget = ntfm.get
 methods.notifyadd = ntfm.add
@@ -3906,6 +3940,14 @@ function methods.logevent(epoch, kind, result, ip, user, detail)
 	if not ip or ip == "" then return err("ip required") end
 	if not log_append(epoch, kind, result, ip, user, detail) then
 		return err("cannot write log")
+	end
+	if IDX.evlog then
+		local k = tostring(kind or "")
+		local r = tostring(result or "")
+		local lv = (r == "failure") and "warn" or "info"
+		local ev = (k ~= "" and k or "auth") .. "_" .. (r ~= "" and r or "event")
+		local msg = IDX.evlog.format_auth_msg(ip, user, detail)
+		pcall(IDX.evlog.append, lv, "auth", ev, msg, { ip = ip, user = user, kind = k, result = r }, epoch)
 	end
 	return ok({})
 end
@@ -5080,6 +5122,9 @@ function methods.tick()
 	-- a flow lasts long enough that one sample every five minutes is plenty
 	if now - (tonumber(fst.last) or 0) >= 300 then
 		fp = fingerprint_scan(load_apps(), now)
+		if IDX.evlog and IDX.evlog.debug_enabled() then
+			pcall(IDX.evlog.append, "debug", "daemon", "fingerprintscan", "ok", type(fp) == "table" and fp or nil)
+		end
 		fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
 		fst.last = now
 		save_json_map(FINGERPRINT_FILE, fst)
@@ -5614,6 +5659,59 @@ do
 		err = err,
 		proxy = IDX.proxy,
 	})
+	local ok_ev, evm = pcall(require, "zora.evlog")
+	if ok_ev and evm then
+		evm.setup({
+			jsonc = jsonc,
+			nixio = nixio,
+			fs = fs,
+			STATE_DIR = STATE_DIR,
+			LOGIN_LOG = LOG_FILE,
+			lock = lock_acquire,
+			unlock = lock_release,
+			fetch_syslog = function()
+				return fetch_log("logread 2>/dev/null | grep -Ei 'zora-watch|honk|dnsmasq|dropbear|uhttpd|oom|out of memory' | tail -n 80")
+			end,
+		})
+		IDX.evlog = evm
+	end
+	local SENSITIVE_KEYS = {
+		token = true, password = true, passwd = true, secret = true,
+		private_key = true, apikey = true, api_key = true, authorization = true,
+	}
+	IDX.now_ms = function()
+		if nixio and nixio.gettimeofday then
+			local s, us = nixio.gettimeofday()
+			if s then return s * 1000 + math.floor((us or 0) / 1000) end
+		end
+		return math.floor(os.clock() * 1000)
+	end
+	IDX.evlog_meta = function(req_tbl, redact_map, ms)
+		local meta = { ms = ms }
+		if type(req_tbl) == "table" then
+			local args, has = {}, false
+			for k, v in pairs(req_tbl) do
+				if v ~= nil and v ~= "" then
+					local ks = tostring(k)
+					local kl = ks:lower()
+					if (redact_map and redact_map[ks]) or SENSITIVE_KEYS[kl] then
+						args[ks] = "[REDACTED]"
+					elseif type(v) == "string" then
+						local s = v:gsub("[\r\n\t]+", " ")
+						if #s > 120 then s = s:sub(1, 117) .. "..." end
+						args[ks] = s
+					elseif type(v) == "number" or type(v) == "boolean" then
+						args[ks] = v
+					else
+						args[ks] = type(v)
+					end
+					has = true
+				end
+			end
+			if has then meta.args = args end
+		end
+		return meta
+	end
 end
 
 function methods.wanpulsesample()
@@ -5654,147 +5752,150 @@ local HANDLERS = {
 	-- list 是原来的第一个分支(if 而非 elseif),单独补在这里
 	list               = { f = function() return methods.list(req.probe) end, arrays = { "devices" } },
 	status             = { f = function() return methods.status() end },
-	block              = { f = function() return methods.block(req.mac, req.host, req.ip, req.source, req.minutes) end },
-	unblock            = { f = function() return methods.unblock(req.mac) end },
-	unblock_all        = { f = function() return methods.unblock_all(req.confirm) end },
-	rename             = { f = function() return methods.rename(req.mac, req.name) end },
-	sync               = { f = function() return methods.sync() end },
+	block              = { f = function() return methods.block(req.mac, req.host, req.ip, req.source, req.minutes) end, audit = "action" },
+	unblock            = { f = function() return methods.unblock(req.mac) end, audit = "action" },
+	unblock_all        = { f = function() return methods.unblock_all(req.confirm) end, audit = "action" },
+	rename             = { f = function() return methods.rename(req.mac, req.name) end, audit = "action" },
+	sync               = { f = function() return methods.sync() end, audit = "action" },
 	iplist             = { f = function() return methods.iplist(req.limit, req.cat) end, arrays = { "ips" } },
-	ipadd              = { f = function() return methods.ipadd(req.ip, req.note, req.source, req.fast, req.evidence) end },
-	ipdel              = { f = function() return methods.ipdel(req.ip) end },
-	ipflush            = { f = function() return methods.ipflush(req.confirm) end },
+	ipadd              = { f = function() return methods.ipadd(req.ip, req.note, req.source, req.fast, req.evidence) end, audit = "action" },
+	ipdel              = { f = function() return methods.ipdel(req.ip) end, audit = "action" },
+	ipflush            = { f = function() return methods.ipflush(req.confirm) end, audit = "action" },
 	proxylist          = { f = function() return methods.proxylist() end, arrays = { "proxies" } },
-	proxyadd           = { f = function() return methods.proxyadd(req.ip) end },
-	proxydel           = { f = function() return methods.proxydel(req.ip) end },
+	proxyadd           = { f = function() return methods.proxyadd(req.ip) end, audit = "action" },
+	proxydel           = { f = function() return methods.proxydel(req.ip) end, audit = "action" },
 	logevent           = { f = function() return methods.logevent(req.epoch, req.kind, req.result, req.ip, req.user, req.detail) end },
 	loglist            = { f = function() return methods.loglist(req.limit) end, arrays = { "entries" } },
-	logclear           = { f = function() return methods.logclear() end },
+	logclear           = { f = function() return methods.logclear() end, audit = "action" },
+	evloglist          = { f = function() return IDX.evlog and IDX.evlog.list({ level = req.level, source = req.source, q = req.q, limit = req.limit }) or err("evlog module missing") end, arrays = { "entries" } },
+	evlogclear         = { f = function() return IDX.evlog and IDX.evlog.clear() or err("evlog module missing") end },
+	evlogdebug         = { f = function() return IDX.evlog and IDX.evlog.debug_set(req.enabled) or err("evlog module missing") end, audit = "action" },
 	grouplist          = { f = function() return methods.grouplist() end, arrays = { "groups" } },
-	groupadd           = { f = function() return methods.groupadd(req.name, req.macs) end },
-	groupdel           = { f = function() return methods.groupdel(req.id) end },
-	groupset           = { f = function() return methods.groupset(req.id, req.macs) end },
-	curfew             = { f = function() return methods.curfew(req.id, req.minutes) end },
+	groupadd           = { f = function() return methods.groupadd(req.name, req.macs) end, audit = "action" },
+	groupdel           = { f = function() return methods.groupdel(req.id) end, audit = "action" },
+	groupset           = { f = function() return methods.groupset(req.id, req.macs) end, audit = "action" },
+	curfew             = { f = function() return methods.curfew(req.id, req.minutes) end, audit = "action" },
 	portlist           = { f = function() return methods.portlist() end, arrays = { "rules" } },
-	portadd            = { f = function() return methods.portadd(req.mac, req.proto, req.port, req.note) end },
-	portdel            = { f = function() return methods.portdel(req.id) end },
-	porttoggle         = { f = function() return methods.porttoggle(req.id, req.enabled) end },
+	portadd            = { f = function() return methods.portadd(req.mac, req.proto, req.port, req.note) end, audit = "action" },
+	portdel            = { f = function() return methods.portdel(req.id) end, audit = "action" },
+	porttoggle         = { f = function() return methods.porttoggle(req.id, req.enabled) end, audit = "action" },
 	notifyget          = { f = function() return methods.notifyget() end, arrays = { "channels", "event_names" } },
-	notifyadd          = { f = function() return methods.notifyadd(req.type_, req.name, req.url, req.token, req.chat) end },
-	notifydel          = { f = function() return methods.notifydel(req.id) end },
-	notifytoggle       = { f = function() return methods.notifytoggle(req.id, req.enabled) end },
-	notifyevents       = { f = function() return methods.notifyevents(req.events) end },
-	notifytest         = { f = function() return methods.notifytest(req.id) end },
-	expire             = { f = function() return methods.expire() end, arrays = { "expired" } },
+	notifyadd          = { f = function() return methods.notifyadd(req.type_, req.name, req.url, req.token, req.chat) end, audit = "action", redact = { token = true, url = true, password = true, private_key = true } },
+	notifydel          = { f = function() return methods.notifydel(req.id) end, audit = "action" },
+	notifytoggle       = { f = function() return methods.notifytoggle(req.id, req.enabled) end, audit = "action" },
+	notifyevents       = { f = function() return methods.notifyevents(req.events) end, audit = "action" },
+	notifytest         = { f = function() return methods.notifytest(req.id) end, audit = "action" },
+	expire             = { f = function() return methods.expire() end, arrays = { "expired" }, audit = "daemon" },
 	tickcfg            = { f = function() return methods.tickcfg() end },
-	tickset            = { f = function() return methods.tickset(req.on_) end },
-	tick               = { f = function() return methods.tick() end, arrays = { "expired" } },
+	tickset            = { f = function() return methods.tickset(req.on_) end, audit = "action" },
+	tick               = { f = function() return methods.tick() end, arrays = { "expired" }, audit = "daemon" },
 	schedlist          = { f = function() return methods.schedlist() end, arrays = { "rules" } },
-	schedadd           = { f = function() return methods.schedadd(req.mac, req.days, req.start, req.stop, req.name) end },
-	scheddel           = { f = function() return methods.scheddel(req.id) end },
-	schedtoggle        = { f = function() return methods.schedtoggle(req.id, req.enabled) end },
-	schedeval          = { f = function() return methods.schedeval() end },
+	schedadd           = { f = function() return methods.schedadd(req.mac, req.days, req.start, req.stop, req.name) end, audit = "action" },
+	scheddel           = { f = function() return methods.scheddel(req.id) end, audit = "action" },
+	schedtoggle        = { f = function() return methods.schedtoggle(req.id, req.enabled) end, audit = "action" },
+	schedeval          = { f = function() return methods.schedeval() end, audit = "daemon" },
 	probe              = { f = function() return methods.probe() end },
-	knownadd           = { f = function() return methods.knownadd(req.mac) end },
+	knownadd           = { f = function() return methods.knownadd(req.mac) end, audit = "action" },
 	knownlist          = { f = function() return methods.knownlist() end, arrays = { "pending" } },
 	wllist             = { f = function() return methods.wllist() end, arrays = { "macs" } },
-	wladd              = { f = function() return methods.wladd(req.mac) end },
-	wldel              = { f = function() return methods.wldel(req.mac) end },
-	fix                = { f = function() return methods.fix(req.id) end },
+	wladd              = { f = function() return methods.wladd(req.mac) end, audit = "action" },
+	wldel              = { f = function() return methods.wldel(req.mac) end, audit = "action" },
+	fix                = { f = function() return methods.fix(req.id) end, audit = "action" },
 	blockaudit         = { f = function() return methods.blockaudit(req.limit) end },
 	panicstate         = { f = function() return methods.panicstate() end },
-	panic              = { f = function() return methods.panic(req.on_) end },
+	panic              = { f = function() return methods.panic(req.on_) end, audit = "action" },
 	ipv6get            = { f = function() return methods.ipv6get() end },
-	ipv6set            = { f = function() return methods.ipv6set(req.on_) end },
+	ipv6set            = { f = function() return methods.ipv6set(req.on_) end, audit = "action" },
 	trend              = { f = function() return methods.trend() end, arrays = { "hourly", "daily" } },
 	portpresets        = { f = function() return methods.portpresets() end, arrays = { "presets" } },
-	porttemplate       = { f = function() return methods.porttemplate(req.macs, req.preset) end },
+	porttemplate       = { f = function() return methods.porttemplate(req.macs, req.preset) end, audit = "action" },
 	feedlist           = { f = function() return methods.feedlist() end, arrays = { "feeds" } },
-	feedadd            = { f = function() return methods.feedadd(req.name, req.url, req.interval, req.kind, req.cls) end },
-	feeddel            = { f = function() return methods.feeddel(req.id) end },
-	feedrefresh        = { f = function() return methods.feedrefresh(req.id) end },
-	feedset            = { f = function() return methods.feedset(req.id, req.interval) end },
+	feedadd            = { f = function() return methods.feedadd(req.name, req.url, req.interval, req.kind, req.cls) end, audit = "action", redact = { url = true, token = true } },
+	feeddel            = { f = function() return methods.feeddel(req.id) end, audit = "action" },
+	feedrefresh        = { f = function() return methods.feedrefresh(req.id) end, audit = "action" },
+	feedset            = { f = function() return methods.feedset(req.id, req.interval) end, audit = "action" },
 	applist            = { f = function() return methods.applist() end, arrays = { "apps" } },
 	appstats           = { f = function() return methods.appstats(req.range) end, arrays = { "apps", "dev", "proxy", "nodes", "hosts" } },
-	appseed            = { f = function() return methods.appseed() end, arrays = {} },
+	appseed            = { f = function() return methods.appseed() end, arrays = {}, audit = "action" },
 	prefsget           = { f = function() return methods.prefsget() end },
-	prefsset           = { f = function() return methods.prefsset(req.payload) end },
-	honkpoll           = { f = function() return methods.honkpoll() end },
+	prefsset           = { f = function() return methods.prefsset(req.payload) end, audit = "action", redact = { payload = true, token = true, password = true, private_key = true } },
+	honkpoll           = { f = function() return methods.honkpoll() end, audit = "daemon" },
 	trafficlive        = { f = function() return methods.trafficlive and methods.trafficlive(req.range, req.day, req.start_at, req.end_at) or err("traffic module missing") end, arrays = { "devices", "series", "daily", "live_ring" } },
 	devicetraffic      = { f = function() return methods.devicetraffic and methods.devicetraffic(req.ip, req.day) or err("traffic module missing") end, arrays = { "days", "hours", "available_days", "hourly_days" } },
-	trafficreset       = { f = function() return methods.trafficreset and methods.trafficreset() or err("traffic module missing") end },
+	trafficreset       = { f = function() return methods.trafficreset and methods.trafficreset() or err("traffic module missing") end, audit = "action" },
 	limitlist          = { f = function() return methods.limitlist and methods.limitlist() or err("traffic module missing") end, arrays = { "rules" } },
-	limitset           = { f = function() return methods.limitset and methods.limitset(req.ip, req.mac, req.up_mbps, req.down_mbps, req.ct_limit, req.days, req.start, req.stop, req.enabled, req.note) or err("traffic module missing") end },
-	limitdel           = { f = function() return methods.limitdel and methods.limitdel(req.ip) or err("traffic module missing") end },
+	limitset           = { f = function() return methods.limitset and methods.limitset(req.ip, req.mac, req.up_mbps, req.down_mbps, req.ct_limit, req.days, req.start, req.stop, req.enabled, req.note) or err("traffic module missing") end, audit = "action" },
+	limitdel           = { f = function() return methods.limitdel and methods.limitdel(req.ip) or err("traffic module missing") end, audit = "action" },
 	syshealth          = { f = function() return methods.syshealth and methods.syshealth() or err("traffic module missing") end, arrays = { "services" } },
 	alertcfgget        = { f = function() return methods.alertcfgget and methods.alertcfgget() or err("traffic module missing") end },
-	alertcfgset        = { f = function() return methods.alertcfgset and methods.alertcfgset(req.report_hour, req.report_top, req.ct_pct, req.mem_avail_mb, req.oom_enabled, req.sys_cooldown_min, req.qos_check_down, req.qos_rt_drop_min, req.qos_cooldown_min) or err("traffic module missing") end },
+	alertcfgset        = { f = function() return methods.alertcfgset and methods.alertcfgset(req.report_hour, req.report_top, req.ct_pct, req.mem_avail_mb, req.oom_enabled, req.sys_cooldown_min, req.qos_check_down, req.qos_rt_drop_min, req.qos_cooldown_min) or err("traffic module missing") end, audit = "action" },
 	stuncheck          = { f = function() return methods.stuncheck and methods.stuncheck() or err("traffic module missing") end, arrays = { "results" } },
 	gameqosget       = { f = function() return methods.gameqosget() end, arrays = { "devices", "extra_ports" } },
-	qosrefresh       = { f = function() return methods.qosrefresh() end },
+	qosrefresh       = { f = function() return methods.qosrefresh() end, audit = "daemon" },
 	tagview          = { f = function() return methods.tagview() end, arrays = { "rules", "classes", "dscp" } },
 	flows            = { f = function() return methods.flows() end, arrays = { "flows", "by_outbound", "by_dscp" } },
 	groupfinals      = { f = function() return methods.groupfinals() end, arrays = { "groups" } },
 	probeurl         = { f = function() return methods.probeurl(req.host) end },
-	gameqosset       = { f = function() return methods.gameqosset(req.enabled, req.devices, req.extra_ports, req.interval) end },
-	sample_start       = { f = function() return methods.sample_start(req.duration) end },
-	sample_stop        = { f = function() return methods.sample_stop() end },
+	gameqosset       = { f = function() return methods.gameqosset(req.enabled, req.devices, req.extra_ports, req.interval) end, audit = "action" },
+	sample_start       = { f = function() return methods.sample_start(req.duration) end, audit = "action" },
+	sample_stop        = { f = function() return methods.sample_stop() end, audit = "action" },
 	sample_result      = { f = function() return methods.sample_result() end, arrays = { "groups" } },
-	sample_save        = { f = function() return methods.sample_save(req.name, req.proto, req.dport, req.prefix, req.cls) end },
+	sample_save        = { f = function() return methods.sample_save(req.name, req.proto, req.dport, req.prefix, req.cls) end, audit = "action" },
 	qoslist            = { f = function() return methods.qoslist() end, arrays = { "rules" } },
-	qosadd             = { f = function() return methods.qosadd(req.ip, req.app, req.dscp) end },
-	qosdel             = { f = function() return methods.qosdel(req.id) end },
-	appimport          = { f = function() return methods.appimport(req.text) end },
+	qosadd             = { f = function() return methods.qosadd(req.ip, req.app, req.dscp) end, audit = "action" },
+	qosdel             = { f = function() return methods.qosdel(req.id) end, audit = "action" },
+	appimport          = { f = function() return methods.appimport(req.text) end, audit = "action", redact = { text = true, payload = true } },
 	siglist            = { f = function() return methods.siglist(req.name) end, arrays = { "sigs" } },
-	sigadd             = { f = function() return methods.sigadd(req.name, req.proto, req.dport, req.host, req.ip) end },
-	sigdel             = { f = function() return methods.sigdel(req.name, req.idx) end },
-	appdel             = { f = function() return methods.appdel(req.id) end },
-	appreset           = { f = function() return methods.appreset(req.confirm) end },
-	devmerge           = { f = function() return methods.devmerge(req.mac, req.into) end },
-	devunmerge         = { f = function() return methods.devunmerge(req.mac) end },
+	sigadd             = { f = function() return methods.sigadd(req.name, req.proto, req.dport, req.host, req.ip) end, audit = "action" },
+	sigdel             = { f = function() return methods.sigdel(req.name, req.idx) end, audit = "action" },
+	appdel             = { f = function() return methods.appdel(req.id) end, audit = "action" },
+	appreset           = { f = function() return methods.appreset(req.confirm) end, audit = "action" },
+	devmerge           = { f = function() return methods.devmerge(req.mac, req.into) end, audit = "action" },
+	devunmerge         = { f = function() return methods.devunmerge(req.mac) end, audit = "action" },
 	domainlist         = { f = function() return methods.domainlist() end, arrays = { "domains" } },
 	domainhits         = { f = function() return methods.domainhits(req.limit) end, arrays = { "hits" } },
-	domaintogglelog    = { f = function() return methods.domaintogglelog(req.on_) end },
-	domainadd          = { f = function() return methods.domainadd(req.name) end },
-	domaindel          = { f = function() return methods.domaindel(req.name) end },
-	domaintoggle       = { f = function() return methods.domaintoggle(req.on_) end },
-	ensure_dnsmasq     = { f = function() return methods.ensure_dnsmasq() end },
-	exportfile         = { f = function() return methods.exportfile() end },
-	importfile         = { f = function() return methods.importfile(req.name) end },
+	domaintogglelog    = { f = function() return methods.domaintogglelog(req.on_) end, audit = "action" },
+	domainadd          = { f = function() return methods.domainadd(req.name) end, audit = "action" },
+	domaindel          = { f = function() return methods.domaindel(req.name) end, audit = "action" },
+	domaintoggle       = { f = function() return methods.domaintoggle(req.on_) end, audit = "action" },
+	ensure_dnsmasq     = { f = function() return methods.ensure_dnsmasq() end, audit = "action" },
+	exportfile         = { f = function() return methods.exportfile() end, audit = "action" },
+	importfile         = { f = function() return methods.importfile(req.name) end, audit = "action", redact = { payload = true, text = true, token = true, password = true, private_key = true } },
 	exportconfig       = { f = function() return methods.exportconfig() end },
-	importconfig       = { f = function() return methods.importconfig(req.payload) end },
+	importconfig       = { f = function() return methods.importconfig(req.payload) end, audit = "action", redact = { payload = true, token = true, url = true, text = true, password = true, private_key = true } },
 	dashboard          = { f = function() return methods.dashboard() end, arrays = { "recent", "health_failing" } },
 	selfcheck          = { f = function() return methods.selfcheck() end, arrays = { "checks" } },
 	geoinfo            = { f = function() return methods.geoinfo(req.ip) end },
-	scan               = { f = function() return methods.scan() end },
+	scan               = { f = function() return methods.scan() end, audit = "action" },
 	autoget            = { f = function() return methods.autoget() end },
-	autoset            = { f = function() return methods.autoset(req.enabled, req.threshold, req.window, req.ttl, req.ssh_password, req.ssh_user, req.web_auth) end },
+	autoset            = { f = function() return methods.autoset(req.enabled, req.threshold, req.window, req.ttl, req.ssh_password, req.ssh_user, req.web_auth) end, audit = "action" },
 	wgget              = { f = function() return methods.wgget() end, arrays = { "peers", "addresses", "allowed_ips" } },
-	wgadd              = { f = function() return methods.wgadd(req.name) end },
-	wgdel              = { f = function() return methods.wgdel(req.pubkey) end },
-	wgservice          = { f = function() return methods.wgservice(req.action) end },
-	wgset              = { f = function() return methods.wgset(req.listen_port, req.address, req.mtu) end, arrays = { "addresses" } },
-	wgpeerips          = { f = function() return methods.wgpeerips(req.pubkey, req.allowed_ips) end, arrays = { "allowed_ips" } },
-	wgrename           = { f = function() return methods.wgrename(req.pubkey, req.name) end },
-	wgkeygen           = { f = function() return methods.wgkeygen() end },
+	wgadd              = { f = function() return methods.wgadd(req.name) end, audit = "action" },
+	wgdel              = { f = function() return methods.wgdel(req.pubkey) end, audit = "action" },
+	wgservice          = { f = function() return methods.wgservice(req.action) end, audit = "action" },
+	wgset              = { f = function() return methods.wgset(req.listen_port, req.address, req.mtu) end, arrays = { "addresses" }, audit = "action" },
+	wgpeerips          = { f = function() return methods.wgpeerips(req.pubkey, req.allowed_ips) end, arrays = { "allowed_ips" }, audit = "action" },
+	wgrename           = { f = function() return methods.wgrename(req.pubkey, req.name) end, audit = "action" },
+	wgkeygen           = { f = function() return methods.wgkeygen() end, audit = "action", redact = { private_key = true } },
 	capabilities       = { f = function() return IDX.modules.capabilities(false) end },
 	modules_snapshot   = { f = function() return IDX.modules.modules_snapshot(req.wants) end, arrays = { "devices", "slots", "events", "addresses", "peers", "allowed_ips" } },
 	proxyledger        = { f = function() return IDX.modules.proxyledger() end, arrays = { "groups", "nodes", "hosts" } },
-	proxybudgetset     = { f = function() return IDX.modules.proxybudgetset(req.payload) end },
+	proxybudgetset     = { f = function() return IDX.modules.proxybudgetset(req.payload) end, audit = "action", redact = { payload = true } },
 	autodirectview     = { f = function() return IDX.modules.autodirectview() end, arrays = { "candidates", "priorities" } },
-	autodirectact      = { f = function() return IDX.modules.autodirectact(req.action, req.target) end },
+	autodirectact      = { f = function() return IDX.modules.autodirectact(req.action, req.target) end, audit = "action" },
 	liveflows          = { f = function() return IDX.modules.liveflows(req.limit, req.mode, req.ip) end, arrays = { "flows" } },
 	wanpulse           = { f = function() return IDX.modules.wanpulse() end, arrays = { "samples", "ip_changes" } },
-	wanpulsesample     = { f = function() return methods.wanpulsesample() end },
+	wanpulsesample     = { f = function() return methods.wanpulsesample() end, audit = "daemon" },
 	ingressradar       = { f = function() return IDX.modules.ingressradar() end, arrays = { "countries", "recent_blocks", "pending" } },
 	dnsradar           = { f = function() return IDX.modules.dnsradar() end, arrays = { "hits", "top_clients", "samples" } },
 	proxymap           = { f = function() return IDX.modules.proxymap() end, arrays = { "egress_nodes", "egress_regions", "trusted_proxies", "attack_countries", "peers", "allowed_ips", "addresses", "regions", "groups", "top_hosts", "nodes", "sample_hosts" } },
-	proxyselect        = { f = function() return IDX.modules.proxyselect(req.group, req.node) end },
+	proxyselect        = { f = function() return IDX.modules.proxyselect(req.group, req.node) end, audit = "action" },
 	devicetimeline     = { f = function() return IDX.presence and IDX.presence.view() or err("presence module missing") end, arrays = { "devices", "slots", "events" } },
 	updatecheck        = { f = function() return methods.updatecheck(req.force) end },
-	updateapply        = { f = function() return methods.updateapply(req.version) end },
+	updateapply        = { f = function() return methods.updateapply(req.version) end, audit = "action" },
 	updatestatus       = { f = function() return methods.updatestatus() end },
 	wallpaperget       = { f = function() return methods.wallpaperget() end },
-	wallpaperrefresh   = { f = function() return methods.wallpaperrefresh(req.force) end },
+	wallpaperrefresh   = { f = function() return methods.wallpaperrefresh(req.force) end, audit = "action" },
 }
 
 
@@ -5808,7 +5909,36 @@ if arg[1] == "call" then
 		reply({ success = false, error = "method not found: " .. tostring(name) })
 		os.exit(1)
 	end
-	local res = h.f()
+	local t0 = IDX.now_ms and IDX.now_ms() or 0
+	local ok_run, res = pcall(h.f)
+	local ms = (IDX.now_ms and IDX.now_ms() or 0) - t0
+	if ms < 0 then ms = 0 end
+	if not ok_run then
+		local emsg = tostring(res)
+		if IDX.evlog then
+			pcall(IDX.evlog.append, "error",
+				h.audit == "daemon" and "daemon" or "action",
+				name, emsg, { ms = ms })
+		end
+		reply({ success = false, ok = false, error = emsg })
+		return
+	end
+	if IDX.evlog and h.audit then
+		local failed = (type(res) == "table" and (res.success == false or res.ok == false))
+		if h.audit == "action" then
+			local lv = failed and "error" or "info"
+			local msg = failed and tostring(res.error or res.msg or "failed") or "ok"
+			local meta = IDX.evlog_meta and IDX.evlog_meta(req, h.redact, ms) or { ms = ms }
+			pcall(IDX.evlog.append, lv, "action", name, msg, meta)
+		elseif h.audit == "daemon" then
+			if failed then
+				local msg = tostring(res.error or res.msg or "failed")
+				pcall(IDX.evlog.append, "error", "daemon", name, msg, { ms = ms })
+			elseif IDX.evlog.debug_enabled() then
+				pcall(IDX.evlog.append, "debug", "daemon", name, "ok", { ms = ms })
+			end
+		end
+	end
 	if h.arrays then reply_list(res, h.arrays) return end
 	reply(res)
 else
