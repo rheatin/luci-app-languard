@@ -314,12 +314,46 @@ jobs:
             return os.remove(path)
           end
           function M.stat(path, field)
-            local f = io.open(path, "rb")
-            if not f then return nil end
-            local sz = f:seek("end")
-            f:close()
-            if field == "size" then return sz end
-            return { size = sz }
+            if type(path) ~= "string" or path == "" then return nil end
+            local p = io.popen("stat -c '%F|%s|%Y|%i' -- " .. shq(path) .. " 2>/dev/null")
+            if not p then return nil end
+            local line = p:read("*l")
+            p:close()
+            if not line or line == "" then return nil end
+            local ftype, sz, mt, ino = line:match("^([^|]+)|(%d+)|(%d+)|(%d+)$")
+            if not ftype then return nil end
+            local typ = "other"
+            if ftype == "directory" then typ = "dir"
+            elseif ftype:find("regular", 1, true) then typ = "reg"
+            elseif ftype:find("link", 1, true) then typ = "lnk"
+            elseif ftype == "fifo" then typ = "fifo"
+            elseif ftype:find("character", 1, true) then typ = "chr"
+            elseif ftype:find("block", 1, true) then typ = "blk"
+            elseif ftype == "socket" then typ = "sock" end
+            local info = {
+              type = typ,
+              size = tonumber(sz) or 0,
+              mtime = tonumber(mt) or 0,
+              ino = tonumber(ino) or 0,
+            }
+            if field then return info[field] end
+            return info
+          end
+          function M.chmod(path, mode)
+            if type(path) ~= "string" or path == "" then return nil end
+            return os.execute("chmod " .. shq(tostring(mode or "644")) .. " -- " .. shq(path) .. " >/dev/null 2>&1") == 0
+          end
+          function M.dir(path)
+            if M.stat(path, "type") ~= "dir" then return nil end
+            local p = io.popen("ls -A -- " .. shq(path) .. " 2>/dev/null")
+            if not p then return nil end
+            local items, i = {}, 0
+            for name in p:lines() do items[#items + 1] = name end
+            p:close()
+            return function()
+              i = i + 1
+              return items[i]
+            end
           end
           return M
           EOF
