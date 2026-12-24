@@ -10763,3 +10763,424 @@ html[data-darkmode="true"] {
 			margin-left: 0;
 		}
 	}
+
+	/* ======================================================================
+	   PER-DEVICE APP USAGE (SCREEN-TIME) & APPS CARD EXPANDABLE BREAKDOWN
+	   ====================================================================== */
+	.zora-insp-tabs {
+		width: 100%;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		flex-shrink: 0;
+	}
+	.zora-insp-tabs .seg-btn {
+		justify-content: center;
+		width: 100%;
+	}
+	.zora-insp-pane {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		flex: 1;
+		min-height: 0;
+	}
+	.zora-insp-pane.is-hidden {
+		display: none;
+	}
+
+	.zora-da-controls {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.zora-da-kpis {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 8px;
+	}
+	.zora-da-kpi {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 9px 12px;
+		border-radius: 12px;
+		background: var(--surface-well);
+		border: 1px solid var(--hairline);
+		box-shadow: var(--well-shadow);
+	}
+	.zora-da-kpi-lbl {
+		font-size: 11px;
+		color: var(--ink-muted);
+	}
+	.zora-da-kpi strong {
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--ink-primary);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.zora-da-active-strip {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		padding: 7px 10px;
+		border-radius: 11px;
+		background: var(--ok-soft);
+		border: 1px solid var(--hairline);
+	}
+	.zora-da-active-lbl {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 11.5px;
+		font-weight: 600;
+		color: var(--ok);
+		white-space: nowrap;
+	}
+	.zora-da-live-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--ok);
+		flex-shrink: 0;
+	}
+	.zora-da-active-pills {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		flex-wrap: wrap;
+	}
+	.zora-da-live-pill {
+		font-size: 11px;
+		font-weight: 500;
+		color: var(--ink-primary);
+		background: var(--surface-pure);
+		border: 1px solid var(--hairline);
+		border-radius: 999px;
+		padding: 1px 8px;
+		white-space: nowrap;
+	}
+
+	.zora-da-section {
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+	.zora-da-sec-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: 11.5px;
+		font-weight: 600;
+		color: var(--ink-secondary);
+	}
+
+	.zora-da-share-bar {
+		display: flex;
+		align-items: stretch;
+		gap: 2px;
+		height: 10px;
+		padding: 2px;
+		border-radius: 999px;
+		background: var(--surface-well);
+		box-shadow: var(--well-shadow);
+		overflow: hidden;
+	}
+	.zora-da-share-seg {
+		display: block;
+		height: 100%;
+		border-radius: 999px;
+		min-width: 3px;
+		transition: width 240ms var(--ease-out);
+	}
+	.zora-da-legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px 10px;
+	}
+	.zora-da-leg-item {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 11px;
+		color: var(--ink-secondary);
+		min-width: 0;
+	}
+	.zora-da-leg-name {
+		max-width: 96px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--ink-primary);
+		font-weight: 500;
+	}
+	.zora-da-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex-shrink: 0;
+	}
+
+	.zora-da-hours-well {
+		padding: 10px 10px 7px;
+		border-radius: 12px;
+		background: var(--surface-well);
+		border: 1px solid var(--hairline);
+		box-shadow: var(--well-shadow);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.zora-da-hours-bars {
+		display: grid;
+		grid-template-columns: repeat(24, minmax(0, 1fr));
+		gap: 3px;
+		height: 76px;
+		align-items: end;
+	}
+	.zora-da-hour-col {
+		height: 100%;
+		display: flex;
+		align-items: flex-end;
+		border-radius: 4px;
+		padding: 0 0.5px;
+		transition: background-color 140ms var(--ease-out);
+	}
+	.zora-da-hour-stack {
+		width: 100%;
+		display: flex;
+		flex-direction: column-reverse;
+		border-radius: 3px 3px 1px 1px;
+		overflow: hidden;
+		min-height: 0;
+		transition: height 220ms var(--ease-out);
+	}
+	.zora-da-hour-seg {
+		width: 100%;
+		display: block;
+		flex-shrink: 0;
+	}
+	.zora-da-hours-axis {
+		display: flex;
+		justify-content: space-between;
+		font-size: 10.5px;
+		color: var(--ink-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-da-hour-col:hover {
+			background: var(--surface-recessed-hover);
+		}
+	}
+
+	.zora-da-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0;
+		border-radius: 12px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+		overflow: hidden;
+	}
+	.zora-da-row {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		padding: 8px 10px;
+		border-bottom: 1px solid var(--hairline);
+		transition: background-color 140ms var(--ease-out);
+	}
+	.zora-da-row:last-child {
+		border-bottom: none;
+	}
+	.zora-da-row.is-blocked {
+		background: var(--danger-soft);
+	}
+	.zora-da-row-mid {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.zora-da-row-top {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
+		flex-wrap: wrap;
+	}
+	.zora-da-row-name {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink-primary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.zora-da-row-meta {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 11px;
+		color: var(--ink-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.zora-da-act-btn {
+		flex-shrink: 0;
+		border: 1px solid var(--hairline);
+		background: var(--surface-pure);
+		color: var(--ink-secondary);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 4px 10px;
+		border-radius: 999px;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+	}
+	.zora-da-act-btn.is-blocked {
+		color: var(--danger);
+		background: var(--danger-soft);
+		border-color: var(--danger);
+	}
+	.zora-da-act-btn:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-da-act-btn:not(:disabled):hover {
+			color: var(--danger);
+			background: var(--danger-soft);
+			border-color: var(--danger);
+		}
+		.zora-da-act-btn.is-blocked:not(:disabled):hover {
+			color: var(--ok);
+			background: var(--ok-soft);
+			border-color: var(--ok);
+		}
+	}
+
+	/* Apps Card: Expandable Per-App Breakdown & By-Device View */
+	.zora-app-item {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+	.zora-app-row.is-clickable {
+		cursor: pointer;
+		padding: 4px 6px;
+		margin: -4px -6px;
+		border-radius: 10px;
+		transition: background-color 140ms var(--ease-out);
+	}
+	.zora-app-chev {
+		display: inline-flex;
+		align-items: center;
+		color: var(--ink-muted);
+		flex-shrink: 0;
+		transition: transform 180ms var(--ease-out);
+	}
+	.zora-app-item.is-expanded .zora-app-chev {
+		transform: rotate(90deg);
+		color: var(--ink-primary);
+	}
+	.zora-apps-sub {
+		font-size: 11px;
+		color: var(--ink-muted);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.zora-apps-expand {
+		margin-left: 38px;
+		padding: 4px 6px;
+		border-radius: 10px;
+		background: var(--surface-well);
+		border: 1px solid var(--hairline);
+		box-shadow: var(--well-shadow);
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.zora-apps-dev-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 6px;
+		border-radius: 8px;
+		cursor: pointer;
+		font-size: 12px;
+		color: var(--ink-primary);
+		transition: background-color 140ms var(--ease-out);
+	}
+	.zora-apps-dev-name {
+		font-weight: 500;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
+	}
+	.zora-apps-dev-meta {
+		margin-left: auto;
+		font-size: 11px;
+		color: var(--ink-secondary);
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+	.zora-apps-expand-empty {
+		padding: 6px 8px;
+		font-size: 11.5px;
+		color: var(--ink-muted);
+	}
+	.zora-apps-dev-card {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 10px;
+		border-radius: 12px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+		cursor: pointer;
+		transition: background-color 140ms var(--ease-out);
+	}
+	.zora-apps-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+		padding-left: 40px;
+	}
+	.zora-apps-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 2px 7px;
+		border-radius: 999px;
+		background: var(--surface-well);
+		border: 1px solid var(--hairline);
+		font-size: 11px;
+		color: var(--ink-secondary);
+		white-space: nowrap;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-app-row.is-clickable:hover,
+		.zora-apps-dev-row:hover,
+		.zora-apps-dev-card:hover {
+			background: var(--surface-recessed-hover);
+		}
+	}
+	@media (max-width: 760px) {
+		.zora-apps-expand {
+			margin-left: 14px;
+		}
+		.zora-apps-chips {
+			padding-left: 0;
+		}
+		.zora-da-hours-bars {
+			gap: 2px;
+			height: 64px;
+		}
+	}

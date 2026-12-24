@@ -14,6 +14,14 @@ function M.setup(deps)
 	D = deps or {}
 end
 
+local function norm_mac(m)
+	if type(m) ~= "string" then return nil end
+	m = m:gsub("^%s+", ""):gsub("%s+$", ""):lower():gsub("%-", ":")
+	if not m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then return nil end
+	if m == "00:00:00:00:00:00" then return nil end
+	return m
+end
+
 local function shq(v)
 	if D.shq then return D.shq(v) end
 	return jsonm.shq(v)
@@ -436,24 +444,68 @@ function M.appstats(range)
 	local dev_list = (D.collect_devices_lite and D.collect_devices_lite())
 		or (D.collect_devices and D.collect_devices()) or {}
 	for _, d in ipairs(dev_list) do
-		if d.ip then by_ip[d.ip] = d end
+		if d.ip and d.ip ~= "" then by_ip[d.ip] = d end
+	end
+
+	local custom_names = {}
+	if D.load_names then
+		local raw_n = D.load_names()
+		if type(raw_n) == "table" then
+			for k, v in pairs(raw_n) do
+				local nm = norm_mac(k)
+				if nm and type(v) == "string" and v ~= "" then
+					custom_names[nm] = v
+				end
+			end
+		end
+	end
+
+	local ip_mac_map = {}
+	if D.ip_to_mac then
+		local raw_m = D.ip_to_mac()
+		if type(raw_m) == "table" then
+			for ipk, mv in pairs(raw_m) do
+				local nm = norm_mac(mv)
+				if type(ipk) == "string" and ipk ~= "" and nm then
+					ip_mac_map[ipk] = nm
+				end
+			end
+		end
+	end
+	if D.KNOWN_FILE and D.load_json_map then
+		local known = D.load_json_map(D.KNOWN_FILE, function() return {} end)
+		if type(known) == "table" then
+			for mk, entry in pairs(known) do
+				local nm = norm_mac(mk)
+				if nm and type(entry) == "table" and type(entry.last_ip) == "string" and entry.last_ip ~= "" then
+					if not ip_mac_map[entry.last_ip] then
+						ip_mac_map[entry.last_ip] = nm
+					end
+				end
+			end
+		end
 	end
 
 	local devs, per_app = {}, {}
 	for ip, m in pairs(dev) do
 		local d = by_ip[ip]
+		local d_mac = (d and norm_mac(d.mac)) or ip_mac_map[ip] or nil
+		local custom = (d_mac and custom_names[d_mac] and custom_names[d_mac] ~= "" and custom_names[d_mac]) or nil
+		local d_host = (d and type(d.host) == "string" and d.host ~= "" and d.host) or nil
+		local d_vendor = (d and type(d.vendor) == "string" and d.vendor ~= "" and d.vendor) or nil
+		local d_name = custom or d_host or d_vendor or d_mac or nil
 		local row = { ip = ip, bytes = 0, apps = {},
-		              mac = d and d.mac or nil,
-		              name = d and (d.host or d.mac) or nil,
-		              vendor = d and d.vendor or nil }
+		              mac = d_mac,
+		              name = d_name,
+		              vendor = d_vendor }
 		for name, bytes in pairs(m) do
 			row.bytes = row.bytes + bytes
 			row.apps[#row.apps + 1] = { name = name, bytes = bytes }
 			per_app[name] = per_app[name] or {}
 			per_app[name][#per_app[name] + 1] = {
 				ip = ip, bytes = bytes,
-				name = d and (d.host or d.mac) or nil,
-				mac = d and d.mac or nil,
+				name = d_name,
+				mac = d_mac,
 			}
 		end
 		table.sort(row.apps, function(a, b) return a.bytes > b.bytes end)
@@ -749,6 +801,9 @@ function M.qosadd(ip, app, dscp)
 	end
 	if dscp and dscp ~= "block" and D.QOS_LEVELS[dscp] == nil then
 		return D.err("unknown class")
+	end
+	if dscp == "block" and ip and ip ~= "" and D.is_trusted_proxy and D.is_trusted_proxy(ip) then
+		return D.err("cannot block trusted proxy")
 	end
 	local d = D.load_qos()
 	for _, r in ipairs(d.rules) do

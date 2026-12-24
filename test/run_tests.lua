@@ -2143,6 +2143,224 @@ end)()
 		and ren_body:find("IDX%.presence%.update_name") ~= nil)
 end)()
 
+-- ---------- 15. zora.devapps (per-device Screen-Time usage + dual-plane honk blocking) ----------
+;(function()
+	local devapps = require "zora.devapps"
+	local da_dir = tmpdir .. "/devapps_test"
+	os.execute("mkdir -p " .. da_dir .. " 2>/dev/null")
+	local da_tmp = da_dir .. "/zora-devapps.json"
+	local da_ckpt = da_dir .. "/devapps.json"
+	local da_appstat = da_dir .. "/appstats.json"
+	local da_known = da_dir .. "/known_devices.json"
+	local da_qos = {
+		seq = 3,
+		rules = {
+			{ id = 11, ip = "192.168.1.100", app = "YouTube", action = "block" },
+			{ id = 12, ip = "192.168.1.100", app = "Bilibili", action = "dscp", dscp = "af41" },
+			{ id = 13, ip = "", app = "TikTok", action = "block" },
+		},
+	}
+
+	local t_base = os.time({ year = 2026, month = 6, day = 15, hour = 14, min = 10, sec = 10 })
+	local cur_now = t_base
+
+	devapps.setup({
+		jsonm = jsonm,
+		DEVAPPS_TMP = da_tmp,
+		DEVAPPS_FILE = da_ckpt,
+		APPSTAT_FILE = da_appstat,
+		KNOWN_FILE = da_known,
+		collect_devices_lite = function() return {} end, -- offline device test
+		ip_to_mac = function() return { ["192.168.1.100"] = "aa:bb:cc:dd:ee:10" } end,
+		load_names = function() return { ["AA:BB:CC:DD:EE:10"] = "ENICS" } end,
+		load_qos = function() return da_qos end,
+		now_fn = function() return cur_now end,
+		ok = deps.ok,
+		err = deps.err,
+	})
+
+	-- 15a. Heartbeat filter (< 6144 B in a minute does NOT count an active minute)
+	devapps.record_batch(t_base, {
+		{ ip = "192.168.1.100", app = "YouTube", bytes = 3000 },
+		{ ip = "192.168.1.100", app = "BackgroundPing", bytes = 2048 },
+	})
+	local v1 = devapps.view("192.168.1.100", "", "today", t_base + 5)
+	local by_app1 = {}
+	for _, a in ipairs(v1.apps or {}) do by_app1[a.name] = a end
+	check("devapps 6KB/min heartbeat filter ignores <6144B for active minutes",
+		v1 and v1.success == true
+		and by_app1["YouTube"] and by_app1["YouTube"].bytes == 3000 and by_app1["YouTube"].mins == 0
+		and by_app1["BackgroundPing"] and by_app1["BackgroundPing"].mins == 0)
+
+	-- 15b. Crossing 6144B in same minute counts exactly 1 minute; extra bytes in same minute deduped
+	devapps.record_batch(t_base + 15, {
+		{ ip = "192.168.1.100", app = "YouTube", bytes = 3144 }, -- 3000 + 3144 == 6144
+	})
+	devapps.record_batch(t_base + 30, {
+		{ ip = "192.168.1.100", app = "YouTube", bytes = 50000 }, -- still minute 14:10 -> must NOT add 2nd min
+	})
+	local v2 = devapps.view("192.168.1.100", "", "today", t_base + 35)
+	local by_app2 = {}
+	for _, a in ipairs(v2.apps or {}) do by_app2[a.name] = a end
+	check("devapps counts 1 active minute at 6144B and deduplicates within the same minute",
+		by_app2["YouTube"] and by_app2["YouTube"].bytes == 56144 and by_app2["YouTube"].mins == 1)
+
+	-- 15c. Next minute + another hour (15:05) + 900s checkpoint
+	local t_min2 = t_base + 60 -- 14:11:10
+	devapps.record_batch(t_min2, {
+		{ ip = "192.168.1.100", app = "YouTube", bytes = 7000 },
+		{ ip = "192.168.1.100", app = "Bilibili", bytes = 12000 },
+	})
+	local t_hr15 = t_base + 3300 -- 15:05:10 (>= 900s later -> triggers checkpoint)
+	devapps.record_batch(t_hr15, {
+		{ ip = "192.168.1.100", app = "Bilibili", bytes = 25000 },
+	})
+	local ckpt_doc = jsonm.load(da_ckpt, function() return nil end)
+	check("devapps checkpoints atomically to persistent file after 900s",
+		type(ckpt_doc) == "table" and tonumber(ckpt_doc.last_ckpt) == t_hr15)
+
+	-- 15d. appstats.json byte floor merge + offline names.json + active_now + qos join + 24h array
+	jsonm.save(da_appstat, {
+		day = "2026-06-15",
+		apps = { YouTube = 200000, TikTok = 90000 },
+		dev = {
+			["192.168.1.100"] = {
+				YouTube = 200000, -- higher than devapps (63144) -> floor lifts to 200000
+				TikTok = 90000,   -- absent in devapps -> appears immediately from appstats floor
+			},
+		},
+		hist = {
+			["2026-06-14"] = {
+				apps = { YouTube = 40000 },
+				dev = { ["192.168.1.100"] = { YouTube = 40000 } },
+			},
+		},
+	})
+
+	local v3 = devapps.view("192.168.1.100", "", "today", t_hr15 + 30)
+	local by_app3 = {}
+	for _, a in ipairs(v3.apps or {}) do by_app3[a.name] = a end
+	check("devapps.view resolves offline custom name ENICS via ip_to_mac + names.json",
+		v3.ip == "192.168.1.100" and v3.mac == "aa:bb:cc:dd:ee:10" and v3.name == "ENICS")
+	check("devapps.view merges appstats byte floor and preserves active minutes",
+		by_app3["YouTube"] and by_app3["YouTube"].bytes == 200000 and by_app3["YouTube"].mins == 2
+		and by_app3["TikTok"] and by_app3["TikTok"].bytes == 90000 and by_app3["TikTok"].mins == 0
+		and by_app3["Bilibili"] and by_app3["Bilibili"].bytes == 37000 and by_app3["Bilibili"].mins == 2)
+	check("devapps.view marks active_now within 90s and excludes older apps",
+		by_app3["Bilibili"].active == true and by_app3["YouTube"].active == false
+		and #v3.active_now == 1 and v3.active_now[1] == "Bilibili")
+	check("devapps.view joins qos.json blocked, dscp, rule_id, and global_blocked",
+		by_app3["YouTube"].blocked == true and by_app3["YouTube"].rule_id == 11
+		and by_app3["Bilibili"].blocked == false and by_app3["Bilibili"].dscp == "af41" and by_app3["Bilibili"].rule_id == 12
+		and by_app3["TikTok"].blocked == false and by_app3["TikTok"].global_blocked == true)
+	check("devapps.view returns 24 hourly buckets with accurate 14h and 15h totals",
+		type(v3.hours) == "table" and #v3.hours == 24
+		and v3.hours[1].hour == "00" and v3.hours[24].hour == "23"
+		and v3.hours[15].hour == "14" and v3.hours[15].total_bytes == 77192 and v3.hours[15].total_mins == 3
+		and v3.hours[16].hour == "15" and v3.hours[16].total_bytes == 25000 and v3.hours[16].total_mins == 1)
+
+	local v_yday = devapps.view("", "AA:BB:CC:DD:EE:10", "yesterday", t_hr15 + 30)
+	check("devapps.view supports MAC-only lookup and yesterday appstats floor",
+		v_yday.ip == "192.168.1.100" and v_yday.name == "ENICS" and v_yday.total_bytes == 40000)
+
+	-- 15e. Rolling 7-day pruning
+	for d_off = 1, 9 do
+		local ts = t_base + d_off * 86400
+		devapps.record_batch(ts, { { ip = "192.168.1.100", app = "YouTube", bytes = 8000 } })
+	end
+	local pruned_doc = jsonm.load(da_tmp, function() return {} end)
+	local day_cnt = 0
+	for _ in pairs(pruned_doc.days or {}) do day_cnt = day_cnt + 1 end
+	check("devapps prunes rolling history to at most 7 days",
+		day_cnt == 7 and pruned_doc.days["2026-06-15"] == nil and pruned_doc.days["2026-06-24"] ~= nil)
+
+	-- 15f. apps.appstats resolves offline custom name ENICS in dev[] and per_app[], and qosadd blocks trusted proxy
+	appsm.setup({
+		APPSTAT_FILE = da_appstat,
+		APPIPS_FILE = appips_f,
+		PREFS_FILE = prefs_f,
+		QOS_FILE = qos_f,
+		KNOWN_FILE = da_known,
+		QOS_LEVELS = deps.QOS_LEVELS,
+		load_apps = deps.load_apps,
+		save_apps = deps.save_apps,
+		load_appips = deps.load_appips,
+		load_qos = deps.load_qos,
+		apply_qos = deps.apply_qos,
+		collect_devices = function() return {} end,
+		collect_devices_lite = function() return {} end,
+		load_names = function() return { ["AA:BB:CC:DD:EE:10"] = "ENICS" } end,
+		ip_to_mac = function() return { ["192.168.1.100"] = "aa:bb:cc:dd:ee:10" } end,
+		is_trusted_proxy = function(ip) return ip == "192.168.1.5" end,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+		normalize_ip = netm.normalize_ip,
+		trim = deps.trim,
+		sig_usable = deps.sig_usable,
+		ok = deps.ok,
+		err = deps.err,
+	})
+	local as_res = appsm.appstats("week")
+	check("apps.appstats resolves offline custom name ENICS in dev[] and per_app[]",
+		as_res and #as_res.dev == 1 and as_res.dev[1].name == "ENICS" and as_res.dev[1].mac == "aa:bb:cc:dd:ee:10"
+		and as_res.per_app["YouTube"] and as_res.per_app["YouTube"][1].name == "ENICS")
+	local tp_blk = appsm.qosadd("192.168.1.5", "YouTube", "block")
+	check("apps.qosadd refuses to block a trusted proxy IP",
+		tp_blk and tp_blk.success == false)
+
+	-- 15g. Dual-plane honk zora.dae routing renderer + trusted_proxies protection
+	local sample_apps = {
+		apps = {
+			{
+				name = "YouTube",
+				sigs = {
+					{ host = "youtube.com" },
+					{ host = "googlevideo.com" },
+					{ host = "bad host; inject" }, -- must be filtered out
+					{ host = "1.2.3.4" },          -- IP must be filtered out
+					{ host = "nodot" },            -- single label must be filtered out
+				},
+			},
+			{ name = "TikTok", sigs = { { host = "tiktok.com" }, { host = "tiktokcdn.com" } } },
+			{ name = "GameA", sigs = { { host = "gamea.example.com" } } },
+		},
+	}
+	local sample_qos = {
+		rules = {
+			{ id = 1, ip = "192.168.1.100", app = "YouTube", action = "block" },
+			{ id = 2, ip = "192.168.1.5", app = "YouTube", action = "block" },     -- trusted proxy: MUST skip
+			{ id = 3, ip = "192.168.1.0/24", app = "YouTube", action = "block" },  -- CIDR contains trusted proxy .5: MUST skip
+			{ id = 4, ip = "", app = "TikTok", action = "block" },
+			{ id = 5, ip = "", app = "GameA", action = "dscp", dscp = "ef" },
+		},
+	}
+	local sample_ips = { GameA = { "203.0.113.10", "198.18.0.5" } }
+	local tmap = { ["192.168.1.5"] = true }
+	local dae_body, dip_n, blk_n = devapps.render_honk_routing(
+		sample_qos, sample_ips, sample_apps,
+		function(ip) return tmap[ip] == true end,
+		tmap
+	)
+	local pos_blk = dae_body:find("sip(192.168.1.100) && domain(suffix: googlevideo.com, suffix: youtube.com) -> block", 1, true)
+	local pos_glb = dae_body:find("domain(suffix: tiktok.com, suffix: tiktokcdn.com) -> block", 1, true)
+	local pos_dip = dae_body:find("dip(203.0.113.10) && !dport(53) -> direct(must)", 1, true)
+	check("devapps.render_honk_routing emits per-device & global block rules before direct bypass",
+		dip_n == 1 and blk_n == 2
+		and pos_blk ~= nil and pos_glb ~= nil and pos_dip ~= nil
+		and pos_blk < pos_dip and pos_glb < pos_dip)
+	check("devapps.render_honk_routing never blocks trusted proxy IP or CIDR containing it and filters invalid hosts",
+		dae_body:find("192.168.1.5", 1, true) == nil
+		and dae_body:find("192.168.1.0/24", 1, true) == nil
+		and dae_body:find("inject", 1, true) == nil
+		and dae_body:find("1.2.3.4", 1, true) == nil
+		and dae_body:find("nodot", 1, true) == nil
+		and dae_body:find("198.18.0.5", 1, true) == nil)
+
+	local empty_dae, e_dip, e_blk = devapps.render_honk_routing({ rules = {} }, sample_ips, sample_apps, nil, {})
+	check("devapps.render_honk_routing reconciles cleanly to empty template when all rules removed",
+		e_dip == 0 and e_blk == 0 and empty_dae:find("no per-app QoS addresses learned yet", 1, true) ~= nil)
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))

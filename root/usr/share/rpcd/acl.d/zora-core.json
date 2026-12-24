@@ -58,7 +58,8 @@
 					"updatecheck",
 					"updatestatus",
 					"wallpaperget",
-					"evloglist"
+					"evloglist",
+					"devapps"
 				]
 			}
 		},

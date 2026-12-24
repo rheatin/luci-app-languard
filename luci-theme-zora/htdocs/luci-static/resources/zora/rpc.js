@@ -44,6 +44,7 @@ var callPanic = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'panic', 
 
 var callAppList = rpc.declare({ object: 'zora.core', method: 'applist' });
 var callAppStats = rpc.declare({ object: 'zora.core', method: 'appstats', params: ['range'] });
+var callDevApps = rpc.declare({ object: 'zora.core', method: 'devapps', params: ['ip', 'mac', 'range'] });
 var callQosList = rpc.declare({ object: 'zora.core', method: 'qoslist' });
 var callQosAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'qosadd', params: ['ip', 'app', 'dscp'] }));
 var callQosDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'qosdel', params: ['id'] }));
@@ -644,6 +645,7 @@ return baseclass.extend({
 	callPanic: callPanic,
 	callAppList: callAppList,
 	callAppStats: callAppStats,
+	callDevApps: callDevApps,
 	callQosList: callQosList,
 	callQosAdd: callQosAdd,
 	callQosDel: callQosDel,

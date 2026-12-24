@@ -158,6 +158,7 @@ if arg[1] == "list" then
 		evloglist        = { level = "", source = "", q = "", limit = "" },
 		evlogclear       = {},
 		evlogdebug       = { enabled = "" },
+		devapps          = { ip = "", mac = "", range = "" },
 	})
 	s2 = s2:gsub(':%[%]', ':{}')
 	io.write(s2)
@@ -1919,6 +1920,7 @@ local function collect_app_stats(now)
 
 	local counted = 0
 	local proxy_dirty = false
+	local devapps_batch = {}
 
 	for _, f in pairs(flows) do
 		local delta = (f.up or 0) + (f.dn or 0)
@@ -1968,6 +1970,7 @@ local function collect_app_stats(now)
 			if app and conf == "high" then
 				learn_app_ip(app.name, remote_ip)
 				record(st, app.name, dev_ip, delta, conf)
+				devapps_batch[#devapps_batch + 1] = { ip = dev_ip, app = app.name, bytes = delta }
 				counted = counted + delta
 			end
 		end
@@ -2011,6 +2014,7 @@ local function collect_app_stats(now)
 					if app and conf == "high" then
 						learn_app_ip(app.name, remote_ip)
 						record(st, app.name, dev_ip, delta, conf)
+						devapps_batch[#devapps_batch + 1] = { ip = dev_ip, app = app.name, bytes = delta }
 						counted = counted + delta
 					end
 				end
@@ -2020,6 +2024,9 @@ local function collect_app_stats(now)
 
 	if counted > 0 or day_rolled or proxy_dirty then
 		save_json_map(APPSTAT_FILE, st)
+	end
+	if #devapps_batch > 0 and IDX.devapps and IDX.devapps.record_batch then
+		pcall(IDX.devapps.record_batch, now, devapps_batch)
 	end
 	if IDX.appips_dirty then
 		save_json_map(APPIPS_FILE, IDX.appips)
@@ -2878,15 +2885,17 @@ function render_qos_rules()
 		end
 		local label = (rapp ~= "" and rapp or "device") .. (rip and ("@" .. rip) or "")
 		if #conds > 0 and r.action == "block" then
-			-- drop is terminal across tables, so it also stops the client's
-			-- packet before honk can redirect it
-			block_lines[#block_lines + 1] = string.format(
-				"\t\t%s counter drop comment \"block:%s\"", table.concat(conds, " "), label)
-			if rip and rapp ~= "" then
-				local name = set_name_for(rapp)
+			if not (rip and is_trusted_proxy(rip)) then
+				-- drop is terminal across tables, so it also stops the client's
+				-- packet before honk can redirect it
 				block_lines[#block_lines + 1] = string.format(
-					"\t\tip saddr @%s ip daddr %s counter drop comment \"block:%s\"",
-					name, rip, label)
+					"\t\t%s counter drop comment \"block:%s\"", table.concat(conds, " "), label)
+				if rip and rapp ~= "" then
+					local name = set_name_for(rapp)
+					block_lines[#block_lines + 1] = string.format(
+						"\t\tip saddr @%s ip daddr %s counter drop comment \"block:%s\"",
+						name, rip, label)
+				end
 			end
 		elseif #conds > 0 then
 			dscp_lines[#dscp_lines + 1] = string.format(
@@ -2952,29 +2961,38 @@ end
 
 -- 只在内容真的变了才重写,否则每次 tick 都会触发一次无谓的重载
 local function apply_bypass()
-	local list = bypass_addresses()
-	local body
-	if #list == 0 then
-		body = "routing {\n    # zora: no per-app QoS addresses learned yet\n}\n"
+	local body, count
+	if IDX.devapps and IDX.devapps.render_honk_routing then
+		local tmap = load_json_map(PROXY_FILE, function() return {} end)
+		local dip_n, blk_n
+		body, dip_n, blk_n = IDX.devapps.render_honk_routing(
+			load_qos(), load_appips(), load_apps(), is_trusted_proxy, tmap)
+		count = (dip_n or 0) + (blk_n or 0)
 	else
-		local parts = {}
-		for _, ip in ipairs(list) do parts[#parts + 1] = ip end
-		body = "routing {\n    # zora: 每应用 QoS 需要这些地址直连\n    dip(" ..
-		       table.concat(parts, ", ") .. ") && !dport(53) -> direct(must)\n}\n"
+		local list = bypass_addresses()
+		count = #list
+		if #list == 0 then
+			body = "routing {\n    # zora: no per-app QoS addresses learned yet\n}\n"
+		else
+			local parts = {}
+			for _, ip in ipairs(list) do parts[#parts + 1] = ip end
+			body = "routing {\n    # zora: 每应用 QoS 需要这些地址直连\n    dip(" ..
+			       table.concat(parts, ", ") .. ") && !dport(53) -> direct(must)\n}\n"
+		end
 	end
 	local old = read_all(BYPASS_INC) or ""
-	if old == body then return #list end
+	if old == body then return count end
 	fs.mkdirr("/etc/honk/inc")
 	local tmp = BYPASS_INC .. "." .. tostring(nixio.getpid()) .. ".tmp"
 	local f = io.open(tmp, "w")
-	if not f then return #list end
+	if not f then return count end
 	local okw = f:write(body)
 	local okc = f:close()
-	if not okw or okc == false then os.remove(tmp); return #list end
-	if not os.rename(tmp, BYPASS_INC) then os.remove(tmp); return #list end
+	if not okw or okc == false then os.remove(tmp); return count end
+	if not os.rename(tmp, BYPASS_INC) then os.remove(tmp); return count end
 	-- honk 只认 SIGHUP;它能保住现有连接,不像重启会断掉所有人的会话
 	sys.call("kill -HUP $(pidof honk-core) 2>/dev/null")
-	return #list
+	return count
 end
 
 function apply_qos()
@@ -3320,9 +3338,15 @@ appm = require "zora.apps"
 appm.setup({
 	APPSTAT_FILE = APPSTAT_FILE,
 	APPIPS_FILE = APPIPS_FILE, PREFS_FILE = STATE_DIR .. "/ui_prefs.json",
+	KNOWN_FILE = KNOWN_FILE,
 	QOS_FILE = QOS_FILE, QOS_LEVELS = QOS_LEVELS,
 	SAMPLE_PCAP = SAMPLE_PCAP, SAMPLE_STATE = SAMPLE_STATE,
 	dedup_sigs = IDX.dedup_sigs,
+	load_names = function() return load_names() end,
+	ip_to_mac = function()
+		return IDX.presence and IDX.presence.ip_to_mac and IDX.presence.ip_to_mac() or {}
+	end,
+	is_trusted_proxy = function(v) return is_trusted_proxy(v) end,
 	invalidate_appips = function() IDX.appips = nil; IDX.appip_rev = nil end,
 	invalidate_idx = function() IDX.cache = nil; IDX.src = nil end,
 	learn_app_ip = function(app, ip)
@@ -5713,6 +5737,25 @@ do
 		})
 		IDX.presence = prsm
 	end
+	local ok_da, dam = pcall(require, "zora.devapps")
+	if ok_da and dam then
+		dam.setup({
+			jsonm = jsonm,
+			load_names = function() return load_names() end,
+			ip_to_mac = function()
+				return IDX.presence and IDX.presence.ip_to_mac and IDX.presence.ip_to_mac() or {}
+			end,
+			collect_devices_lite = function() return IDX.collect_devices_lite() end,
+			load_qos = function() return load_qos() end,
+			APPSTAT_FILE = APPSTAT_FILE,
+			KNOWN_FILE = KNOWN_FILE,
+			DEVAPPS_TMP = "/tmp/zora-devapps.json",
+			DEVAPPS_FILE = STATE_DIR .. "/devapps.json",
+			ok = ok,
+			err = err,
+		})
+		IDX.devapps = dam
+	end
 	IDX.modules = require "zora.modules"
 	IDX.modules.setup({
 		STATE_DIR = STATE_DIR,
@@ -5974,6 +6017,7 @@ local HANDLERS = {
 	proxymap           = { f = function() return IDX.modules.proxymap() end, arrays = { "egress_nodes", "egress_regions", "trusted_proxies", "attack_countries", "peers", "allowed_ips", "addresses", "regions", "groups", "top_hosts", "nodes", "sample_hosts" } },
 	proxyselect        = { f = function() return IDX.modules.proxyselect(req.group, req.node) end, audit = "action" },
 	devicetimeline     = { f = function() return IDX.presence and IDX.presence.view() or err("presence module missing") end, arrays = { "devices", "slots", "events" } },
+	devapps            = { f = function() return IDX.devapps and IDX.devapps.view(req.ip, req.mac, req.range) or err("devapps module missing") end, arrays = { "apps", "hours", "active_now" } },
 	updatecheck        = { f = function() return methods.updatecheck(req.force) end },
 	updateapply        = { f = function() return methods.updateapply(req.version) end, audit = "action" },
 	updatestatus       = { f = function() return methods.updatestatus() end },
