@@ -441,6 +441,8 @@ local mock_engine = { engine = "none", label = "未启用" }
 modm.setup({
 	STATE_DIR = tmpdir,
 	APPSTAT_FILE = mod_appstats_f,
+	AUTODIR_DRY = tmpdir .. "/autodirect-dry.log",
+	autodirect_running = function() return false end,
 	LOGIN_LOG = tmpdir .. "/login.log",
 	PENDING_FILE = tmpdir .. "/pending.json",
 	DOMAIN_FILE = tmpdir .. "/domains.json",
@@ -489,7 +491,54 @@ check("modules liveflows returns direct_only + engine=none when engine=none",
 mock_engine = { engine = "openclash", label = "OpenClash" }
 local ad1 = modm.autodirectview()
 check("modules autodirectview available=true, writable=false on openclash",
-	ad1 and ad1.available == true and ad1.writable == false)
+	ad1 and ad1.available == true and ad1.writable == false
+	and ad1.enabled == false and ad1.run_hour == 2
+	and type(ad1.dry_run) == "table" and ad1.dry_run.running == false
+	and ad1.dry_run.ts == 0 and type(ad1.dry_run.log) == "table" and #ad1.dry_run.log == 0)
+
+do
+	local ad_cfg_path = tmpdir .. "/autodirect.json"
+	jsonm.save(ad_cfg_path, { enabled = false, run_hour = 2, max_new = 40, exclude = { "sffyn.com" } })
+	local en1 = modm.autodirectact("set_enabled", "1")
+	local cfg1 = jsonm.load(ad_cfg_path, function() return {} end)
+	check("modules autodirectact set_enabled=1 persists and preserves other keys",
+		en1 and en1.success == true and en1.ok == true and en1.enabled == true
+		and cfg1.enabled == true and cfg1.max_new == 40
+		and type(cfg1.exclude) == "table" and cfg1.exclude[1] == "sffyn.com")
+
+	local en0 = modm.autodirectact("set_enabled", "0")
+	local cfg0 = jsonm.load(ad_cfg_path, function() return {} end)
+	check("modules autodirectact set_enabled=0 persists enabled=false",
+		en0 and en0.success == true and en0.ok == true and en0.enabled == false
+		and cfg0.enabled == false and cfg0.max_new == 40)
+
+	local en_bad = modm.autodirectact("set_enabled", "maybe")
+	check("modules autodirectact set_enabled rejects invalid value",
+		en_bad and en_bad.success == false)
+
+	local hr_ok = modm.autodirectact("set_hour", "4")
+	local hr_bad1 = modm.autodirectact("set_hour", "24")
+	local hr_bad2 = modm.autodirectact("set_hour", "-1")
+	check("modules autodirectact set_hour validates 0..23 and persists",
+		hr_ok and hr_ok.success == true and hr_ok.ok == true and hr_ok.run_hour == 4
+		and hr_bad1 and hr_bad1.success == false
+		and hr_bad2 and hr_bad2.success == false)
+
+	-- Write 25 lines to dry-run log and verify build_autodirectview returns last 20 lines + mtime
+	local dry_f = io.open(tmpdir .. "/autodirect-dry.log", "w")
+	for i = 1, 25 do dry_f:write("dry line " .. tostring(i) .. "\n") end
+	dry_f:close()
+
+	modm.autodirectact("set_enabled", "1")
+	local ad2 = modm.autodirectview()
+	check("modules autodirectview returns enabled, run_hour, and dry_run tail (20 lines + mtime)",
+		ad2 and ad2.enabled == true and ad2.run_hour == 4
+		and type(ad2.dry_run) == "table" and ad2.dry_run.running == false
+		and type(ad2.dry_run.ts) == "number" and ad2.dry_run.ts > 0
+		and type(ad2.dry_run.log) == "table" and #ad2.dry_run.log == 20
+		and ad2.dry_run.log[1] == "dry line 6" and ad2.dry_run.log[20] == "dry line 25")
+	modm.autodirectact("set_enabled", "0")
+end
 local bset = modm.proxybudgetset('{"kind":"node","name":"HK-01","mult":2,"limit_gb":100}')
 check("modules proxybudgetset persists node budget",
 	bset and bset.success == true and bset.entry and bset.entry.mult == 2 and bset.entry.limit_gb == 100)
