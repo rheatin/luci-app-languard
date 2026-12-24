@@ -76,6 +76,7 @@ return baseclass.extend({
 		this.mountDock();
 		this.syncShellLocale();
 		this.bindGlobalShortcuts();
+		this.bindLiquidGlassSheen();
 		this.scheduleAutoUpdateCheck();
 
 		var self = this;
@@ -424,24 +425,11 @@ return baseclass.extend({
 
 	bindTopbar: function() {
 		var self = this;
-		var btnEdit = document.getElementById('zora-btn-edit-bento');
-		var btnAllMenu = document.getElementById('zora-btn-allmenu');
 		var btnCmd = document.getElementById('zora-btn-cmd');
 		var btnMode = document.getElementById('zora-btn-mode-toggle');
 		var btnLang = document.getElementById('zora-btn-lang-toggle');
 		var btnUpd = document.getElementById('zora-btn-update');
 
-		if (btnEdit) {
-			btnEdit.addEventListener('click', function() {
-				if (self.isZoraRoute()) {
-					window.dispatchEvent(new CustomEvent('zora:toggle-bento-edit'));
-				} else {
-					window.location.href = L.url('admin/zora') + '#edit';
-				}
-			});
-		}
-		if (btnAllMenu)
-			btnAllMenu.addEventListener('click', function() { self.openMenuDrawer(); });
 		if (btnCmd)
 			btnCmd.addEventListener('click', function() { self.openCommandPalette(); });
 		if (btnMode) {
@@ -568,12 +556,6 @@ return baseclass.extend({
 			document.querySelectorAll('[data-zora-nav]').forEach(function(el) {
 				el.classList.toggle('is-active', isZora && !isSettings);
 			});
-		}
-
-		var btnEdit = document.getElementById('zora-btn-edit-bento');
-		if (btnEdit) {
-			btnEdit.hidden = !(isZora && !isSettings);
-			btnEdit.classList.toggle('is-active', isZora && !isSettings && isEdit);
 		}
 
 		var menuDrawer = document.getElementById('zora-menu-drawer');
@@ -1229,20 +1211,6 @@ return baseclass.extend({
 	},
 
 	syncShellLocale: function() {
-		var btnEdit = document.getElementById('zora-btn-edit-bento');
-		if (btnEdit) {
-			btnEdit.title = T('nav.layout_title');
-			btnEdit.setAttribute('aria-label', T('nav.layout'));
-			var editSpan = btnEdit.querySelector('span');
-			if (editSpan) editSpan.textContent = T('nav.layout');
-		}
-		var btnAllMenu = document.getElementById('zora-btn-allmenu');
-		if (btnAllMenu) {
-			btnAllMenu.title = T('nav.menu_title');
-			btnAllMenu.setAttribute('aria-label', T('nav.menu'));
-			var menuSpan = btnAllMenu.querySelector('span');
-			if (menuSpan) menuSpan.textContent = T('nav.menu');
-		}
 		var btnCmd = document.getElementById('zora-btn-cmd');
 		if (btnCmd) {
 			btnCmd.title = T('nav.cmd_title');
@@ -1958,6 +1926,36 @@ return baseclass.extend({
 				}
 			}
 		});
+	},
+
+	bindLiquidGlassSheen: function() {
+		if (!window.matchMedia) return;
+		if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+		var selector = '.zora-topbar, .zora-bottom-dock, .bento-card, .glass-modal';
+		var pending = null;
+		var rafId = 0;
+
+		var flush = function() {
+			rafId = 0;
+			if (!pending) return;
+			var el = pending.el;
+			var rect = el.getBoundingClientRect();
+			if (rect.width > 0 && rect.height > 0) {
+				el.style.setProperty('--lg-x', ((pending.x - rect.left) / rect.width * 100).toFixed(1) + '%');
+				el.style.setProperty('--lg-y', ((pending.y - rect.top) / rect.height * 100).toFixed(1) + '%');
+			}
+			pending = null;
+		};
+
+		document.addEventListener('pointermove', function(ev) {
+			if (ev.pointerType && ev.pointerType !== 'mouse') return;
+			var el = ev.target && ev.target.closest ? ev.target.closest(selector) : null;
+			if (!el) return;
+			pending = { el: el, x: ev.clientX, y: ev.clientY };
+			if (!rafId) rafId = requestAnimationFrame(flush);
+		}, { passive: true });
 	},
 
 	showToast: function(msg, tone) {
