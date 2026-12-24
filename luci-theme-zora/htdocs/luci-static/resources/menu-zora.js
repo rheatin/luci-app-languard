@@ -45,7 +45,8 @@ function getZoraTabs() {
 		{ id: 'settings:feeds',      label: T('nav.settings') + ' · ' + T('settings.feeds_full'),    kbd: 'Feeds',    search: 'settings feeds upload 订阅 黑名单 上传' },
 		{ id: 'settings:qos',        label: T('nav.settings') + ' · ' + T('settings.qos_full'),      kbd: 'QoS',      search: 'settings qos dscp game udp qosmate 分流 优先级' },
 		{ id: 'settings:wg',         label: T('nav.settings') + ' · ' + T('settings.wg_full'),       kbd: 'WG',       search: 'settings wireguard wg-home vpn 隧道 二维码' },
-		{ id: 'settings:system',     label: T('nav.settings') + ' · ' + T('settings.system_full'),   kbd: 'System',   search: 'settings notify bark telegram selfcheck stun backup update 通知 自检 备份 更新' }
+		{ id: 'settings:system',     label: T('nav.settings') + ' · ' + T('settings.system_full'),   kbd: 'System',   search: 'settings notify bark telegram selfcheck stun backup update 通知 自检 备份 更新' },
+		{ id: 'settings:logs',       label: T('nav.settings') + ' · ' + T('settings.logs_full'),     kbd: 'Logs',     search: 'settings logs audit events syslog debug error warn info 日志 审计 登录 调试 错误 告警' }
 	];
 }
 

@@ -1250,7 +1250,7 @@ return view.extend({
 							E('span', { 'class': 'wan-metric tabular' }, [Ltxt('↓', '↓'), E('strong', { 'id': 'zora-wan-dn', 'class': 'tabular' }, '0 B/s')]),
 							E('span', { 'class': 'wan-metric tabular' }, [Ltxt('↑', '↑'), E('strong', { 'id': 'zora-wan-up', 'class': 'tabular' }, '0 B/s')]),
 							E('span', { 'style': 'opacity:0.35;' }, '·'),
-							E('span', { 'id': 'zora-wan-mode', 'style': 'font-size:11px;font-weight:600;color:var(--accent);white-space:nowrap;' }, '4-Way')
+							E('span', { 'id': 'zora-wan-mode', 'style': 'font-size:11px;font-weight:600;color:var(--accent);white-space:nowrap;' }, Ltxt('四维', '4-Way'))
 						])
 					]),
 					E('div', { 'class': 'card-head-right' }, [
@@ -1383,47 +1383,30 @@ return view.extend({
 		}
 
 		if (id === 'orb') {
-			var orbForm = E('form', {
-				'class': 'orb-cmd-row',
-				'submit': function(ev) { ev.preventDefault(); self.handleOrbCommand(); }
-			}, [
-				E('input', {
-					'type': 'text',
-					'class': 'orb-cmd-input',
-					'id': 'zora-orb-input',
-					'placeholder': Ltxt('命令或设备名/IP (sync, dark, qos, wg)...', 'Command or device/IP (sync, dark, qos, wg)...'),
-					'autocomplete': 'off'
-				}),
-				E('button', { 'type': 'submit', 'class': 'orb-send-btn', 'title': T('common.run') })
-			]);
-			orbForm.querySelector('.orb-send-btn').innerHTML =
-				'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.75 20.5 12 3.5 19.25 6.8 12 3.5 4.75Z"/><path d="M6.8 12h6.7"/></svg>';
-
 			var orbStage = E('div', { 'class': 'zora-orb-stage' }, [
 				E('div', { 'class': 'zora-gw-icon zora-orb', 'id': 'zora-orb', 'data-gw-state': 'healthy', 'data-orb-state': 'healthy' })
 			]);
 			orbStage.querySelector('#zora-orb').innerHTML = SVG_GATEWAY_HOST;
 
+			var orbSyncBtn = E('button', {
+				'type': 'button',
+				'class': 'orb-action-pill',
+				'id': 'zora-act-sync',
+				'data-orb-act': 'sync',
+				'title': Ltxt('重新下发并校验防火墙规则', 'Re-apply and verify firewall rules'),
+				'click': function(ev) { self.handleSync(ev.currentTarget); }
+			});
+			orbSyncBtn.innerHTML =
+				'<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>' +
+				'<span>' + esc(Ltxt('刷新规则', 'Sync Rules')) + '</span>';
+
 			var orbSetBtn = E('button', {
 				'type': 'button',
 				'class': 'orb-action-pill',
+				'data-orb-act': 'settings',
 				'click': function() { self.switchSurface('settings', false, 'appearance'); }
 			});
-			orbSetBtn.innerHTML = '<span>' + esc(Ltxt('进入设置', 'Settings')) + '</span>' + SVG_CHEVRON_RIGHT;
-
-			var orbCmdChip = E('button', {
-				'type': 'button',
-				'class': 'orb-mini-chip',
-				'click': function() { if (window.ZoraShell) window.ZoraShell.openCommandPalette(); }
-			});
-			orbCmdChip.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>K</span>';
-
-			var orbEditChip = E('button', {
-				'type': 'button',
-				'class': 'orb-mini-chip',
-				'click': function() { self.setEditMode(!self.editMode); }
-			});
-			orbEditChip.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>' + esc(T('nav.layout')) + '</span>';
+			orbSetBtn.innerHTML = '<span>' + esc(Ltxt('设置', 'Settings')) + '</span>' + SVG_CHEVRON_RIGHT;
 
 			var orbUpdPill = E('button', {
 				'type': 'button',
@@ -1447,6 +1430,11 @@ return view.extend({
 					if (ip) copyText(ip, 'WAN IP');
 					return;
 				}
+				var stunBtn = target && target.closest ? target.closest('[data-orb-stun]') : null;
+				if (stunBtn) {
+					self.handleOrbStunProbe();
+					return;
+				}
 				var capBtn = target && target.closest ? target.closest('[data-cap-sec]') : null;
 				if (capBtn) {
 					var sec = capBtn.getAttribute('data-cap-sec') || '';
@@ -1468,7 +1456,8 @@ return view.extend({
 							E('span', { 'class': 'mono', 'id': 'zora-orb-ver', 'style': 'font-size:11.5px;color:var(--ink-muted);font-weight:500;white-space:nowrap;' }, 'v3.1.0'),
 							E('span', { 'style': 'opacity:0.35;font-size:11px;' }, '·'),
 							orbUpdPill,
-							E('span', { 'id': 'zora-orb-status-pill', 'style': 'display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--ok);white-space:nowrap;' }, T('common.healthy'))
+							E('span', { 'id': 'zora-orb-status-pill', 'style': 'display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--ok);white-space:nowrap;' }, T('common.healthy')),
+							E('span', { 'class': 'orb-live-tag mono tabular', 'id': 'zora-orb-live-tag' }, self.pollSec + 's ' + T('common.live'))
 						]),
 						E('div', { 'class': 'orb-hw-line mono tabular', 'id': 'zora-orb-hw-line' }, 'Load -- · Up --')
 					])
@@ -1491,18 +1480,8 @@ return view.extend({
 								'data-orb-act': 'panic',
 								'click': function(ev) { self.handleTogglePanic(ev.currentTarget); }
 							}, [ E('span', { 'class': 'pill-dot' }), E('span', {}, Ltxt('陌生隔离', 'Lockdown')) ]),
+							orbSyncBtn,
 							orbSetBtn
-						]),
-						E('div', { 'class': 'orb-cmd-box' }, [
-							orbForm,
-							E('div', { 'class': 'orb-cmd-toolbar' }, [
-								E('div', { 'class': 'orb-mini-btns' }, [
-									orbCmdChip,
-									E('button', { 'type': 'button', 'class': 'orb-mini-chip', 'click': function() { self.handleSync(); } }, Ltxt('同步内核', 'Sync')),
-									orbEditChip
-								]),
-								E('span', { 'class': 'orb-live-tag tabular', 'id': 'zora-orb-live-tag' }, self.pollSec + 's ' + T('common.live'))
-							])
 						])
 					])
 				])
@@ -1597,7 +1576,7 @@ return view.extend({
 								self.updateTrendHeader();
 								self.updateTrendCard();
 							}
-						}, '4-Way')
+						}, Ltxt('四维', '4-Way'))
 					])
 				]),
 				trendBody
@@ -1853,7 +1832,7 @@ return view.extend({
 		var modeEl = this.byId('zora-wan-mode');
 		if (dnEl) dnEl.textContent = fmtRate(s.dn_bps);
 		if (upEl) upEl.textContent = fmtRate(s.up_bps);
-		if (modeEl) modeEl.textContent = honkOn ? '4-Way' : '2-Way';
+		if (modeEl) modeEl.textContent = honkOn ? Ltxt('四维', '4-Way') : Ltxt('二维', '2-Way');
 
 		var rngBtn = this.byId('zora-cl-range-btn');
 		if (rngBtn) rngBtn.textContent = this.getRangePillText();
@@ -1921,8 +1900,8 @@ return view.extend({
 			var pPD = sumAll > 0 ? (pd * 100 / sumAll) : 0;
 			var pPU = sumAll > 0 ? (pu * 100 / sumAll) : 0;
 
-			var wanDirectLive = Ltxt('直连速率 下', 'Direct Dn ') + fmtRate(s.direct_dn_bps || 0) + Ltxt(' 上', ' Up ') + fmtRate(s.direct_up_bps || 0);
-			var wanProxyLive = honkOn ? (Ltxt(' · 代理速率 下', ' · Proxy Dn ') + fmtRate(s.proxy_dn_bps || 0) + Ltxt(' 上', ' Up ') + fmtRate(s.proxy_up_bps || 0)) : '';
+			var wanDirectLive = T('common.direct') + ' ↓ ' + fmtRate(s.direct_dn_bps || 0) + ' ↑ ' + fmtRate(s.direct_up_bps || 0);
+			var wanProxyLive = honkOn ? (' · ' + T('common.proxy') + ' ↓ ' + fmtRate(s.proxy_dn_bps || 0) + ' ↑ ' + fmtRate(s.proxy_up_bps || 0)) : '';
 
 			splitEl.innerHTML =
 				'<div class="split-metrics tabular">' +
@@ -1937,11 +1916,9 @@ return view.extend({
 				'</div>' +
 				'<div class="split-metrics tabular">' +
 					'<div class="split-metric-group">' +
-						'<span class="split-metric"><span class="split-legend-dot" style="background:var(--direct-down)"></span>' + Ltxt('直连 下', 'Direct Dn ') + fmtBytes(dd) + '</span>' +
-						'<span class="split-metric"><span class="split-legend-dot" style="background:var(--direct-up)"></span>' + Ltxt('上', 'Up ') + fmtBytes(du) + '</span>' +
+						'<span class="split-metric"><span class="split-legend-dot" style="background:var(--direct-down)"></span>' + T('common.direct') + ' ↓ ' + fmtBytes(dd) + ' ↑ ' + fmtBytes(du) + '</span>' +
 						(honkOn
-							? '<span class="split-metric"><span class="split-legend-dot" style="background:var(--proxy-down)"></span>' + Ltxt('代理 下', 'Proxy Dn ') + fmtBytes(pd) + '</span>' +
-							  '<span class="split-metric"><span class="split-legend-dot" style="background:var(--proxy-up)"></span>' + Ltxt('上', 'Up ') + fmtBytes(pu) + '</span>'
+							? '<span class="split-metric"><span class="split-legend-dot" style="background:var(--proxy-down)"></span>' + T('common.proxy') + ' ↓ ' + fmtBytes(pd) + ' ↑ ' + fmtBytes(pu) + '</span>'
 							: '') +
 					'</div>' +
 				'</div>';
@@ -2111,14 +2088,14 @@ return view.extend({
 			if (d.blocked) {
 				statusPill = '<button type="button" class="flow-status-pill is-blocked" style="cursor:pointer;" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" title="' + esc(Ltxt('点击打开设备详情解除断网', 'Click to inspect & unblock')) + '"><span class="pill-mini-dot"></span>' + Ltxt('已断网', 'Blocked') + '</button>';
 			} else if (hasRule) {
-				var limTxt = (r.down_mbps || 0) > 0 ? (Ltxt('下', 'Dn ') + r.down_mbps + 'M') : ((r.up_mbps || 0) > 0 ? (Ltxt('上', 'Up ') + r.up_mbps + 'M') : ('CT ' + r.ct_limit));
+				var limTxt = (r.down_mbps || 0) > 0 ? ('↓' + r.down_mbps + 'M') : ((r.up_mbps || 0) > 0 ? ('↑' + r.up_mbps + 'M') : ('CT ' + r.ct_limit));
 				statusPill = '<button type="button" class="flow-status-pill is-limit-glass" data-limit-ip="' + esc(d.ip) + '" data-limit-mac="' + esc(d.mac) + '"><span class="pill-mini-dot"></span>' + Ltxt('限速 ', 'Limit ') + esc(limTxt) + '</button>';
 			} else if (d.is_new) {
 				statusPill = '<button type="button" class="flow-status-pill is-new" style="cursor:pointer;" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" title="' + esc(Ltxt('点击打开设备详情审核准入', 'Click to inspect & review device')) + '"><span class="pill-mini-dot"></span>' + Ltxt('待准入', 'Pending') + '</button>';
 			}
 
 			var rateHtml = liveBps > 0
-				? (Ltxt('下 ', 'Dn ') + fmtRate(d.dn_bps) + Ltxt(' · 上 ', ' · Up ') + fmtRate(d.up_bps))
+				? ('↓ ' + fmtRate(d.dn_bps) + ' · ↑ ' + fmtRate(d.up_bps))
 				: '<span class="is-idle">' + Ltxt('空闲 · 0 B/s', 'Idle · 0 B/s') + '</span>';
 			var rateTip = (honkOn && liveBps > 0 && (directLive > 0 || proxyLive > 0))
 				? (T('common.direct') + ' ' + fmtRate(directLive) + ' · ' + T('common.proxy') + ' ' + fmtRate(proxyLive))
@@ -2127,6 +2104,8 @@ return view.extend({
 			var dispName = zrpc.stripEmoji(d.name) || d.ip || d.mac;
 			var subCompact = (d.ip ? esc(d.ip) : (d.mac ? esc(d.mac) : '-')) + ' · ' + d.conns + ' CT';
 			var fullTip = [dispName, d.ip, d.mac, d.conns + ' CT'].filter(Boolean).join(' · ');
+			var splitTip = T('common.direct') + ' ' + fmtBytes(d.direct) + ' (↓ ' + fmtBytes(d.direct_dn) + ' · ↑ ' + fmtBytes(d.direct_up) + ')' +
+				(honkOn ? (' · ' + T('common.proxy') + ' ' + fmtBytes(proxy) + ' (↓ ' + fmtBytes(d.proxy_dn) + ' · ↑ ' + fmtBytes(d.proxy_up) + ')') : '');
 
 			return '<div class="client-card" role="button" tabindex="0" title="' + esc(fullTip) + '" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" data-total="' + d.total + '" data-direct="' + d.direct + '" data-proxy="' + proxy + '" data-live="' + liveBps + '">' +
 				'<div class="client-id">' +
@@ -2136,7 +2115,7 @@ return view.extend({
 						'<span class="client-sub mono tabular">' + subCompact + '</span>' +
 					'</div>' +
 				'</div>' +
-				'<div class="client-bar-zone">' +
+				'<div class="client-bar-zone client-mid">' +
 					'<div class="client-bar-top">' +
 						'<div class="luminous-track" aria-hidden="true">' +
 							(fillPct > 0
@@ -2150,10 +2129,10 @@ return view.extend({
 						'</div>' +
 						statusPill +
 					'</div>' +
-					'<div class="client-breakdown tabular">' +
-						'<span class="cbd-item"><span class="cbd-dot is-direct"></span>' + T('common.direct') + ' <strong>' + fmtBytes(d.direct) + '</strong><span class="cbd-io">' + Ltxt('下', 'Dn ') + fmtBytes(d.direct_dn) + Ltxt(' · 上', ' · Up ') + fmtBytes(d.direct_up) + '</span></span>' +
+					'<div class="client-split-meta tabular" title="' + esc(splitTip) + '">' +
+						'<span class="client-split-item"><span class="split-dot is-dir"></span><span class="client-split-k">' + T('common.direct') + '</span> <strong class="tabular">' + fmtBytes(d.direct) + '</strong><span class="client-split-sub tabular">↓' + fmtBytesCompact(d.direct_dn) + ' ↑' + fmtBytesCompact(d.direct_up) + '</span></span>' +
 						(honkOn
-							? '<span class="cbd-item"><span class="cbd-dot is-proxy"></span>' + T('common.proxy') + ' <strong>' + fmtBytes(proxy) + '</strong><span class="cbd-io">' + Ltxt('下', 'Dn ') + fmtBytes(d.proxy_dn) + Ltxt(' · 上', ' · Up ') + fmtBytes(d.proxy_up) + '</span></span>'
+							? '<span class="client-split-item"><span class="split-dot is-prx"></span><span class="client-split-k">' + T('common.proxy') + '</span> <strong class="tabular">' + fmtBytes(proxy) + '</strong><span class="client-split-sub tabular">↓' + fmtBytesCompact(d.proxy_dn) + ' ↑' + fmtBytesCompact(d.proxy_up) + '</span></span>'
 							: '') +
 					'</div>' +
 				'</div>' +
@@ -2297,6 +2276,38 @@ return view.extend({
 				return '<button type="button" class="orb-svc-chip ' + cls + '" data-cap-sec="' + def.sec + '" title="' + esc(tip + Ltxt(' · 点击进入设置', ' · Open Settings')) + '"><i class="orb-svc-dot" aria-hidden="true"></i>' + def.lbl + '</button>';
 			}).join('') + '<button type="button" class="orb-svc-chip orb-svc-all" data-orb-svc-all="1" title="' + esc(Ltxt('查看全部运行服务探针', 'View all services')) + '">···</button>';
 
+			var stun = this._orbStun || gw.stun || null;
+			var stunBusy = !!this._orbStunBusy;
+			var natDotCls = 'is-idle';
+			var natStatusHtml = '';
+			if (stunBusy) {
+				natStatusHtml = '<span class="orb-nat-val is-idle">' + esc(Ltxt('检测中…', 'Probing…')) + '</span>';
+			} else if (stun && stun.fullcone === true) {
+				natDotCls = 'is-ok';
+				var okCnt = stun.ok_count != null
+					? Number(stun.ok_count)
+					: (Array.isArray(stun.results) ? stun.results.filter(function(r) { return r && r.ok; }).length : null);
+				var totCnt = stun.total_count != null
+					? Number(stun.total_count)
+					: (Array.isArray(stun.results) ? stun.results.length : null);
+				var ratioTxt = (okCnt != null && totCnt != null && totCnt > 0) ? (okCnt + '/' + totCnt) : '';
+				natStatusHtml =
+					'<span class="orb-nat-val is-ok" title="' + esc(stun.verdict || 'Fullcone (NAT1)') + '">Fullcone (NAT1)</span>' +
+					(ratioTxt ? ('<span class="orb-net-meta mono">' + esc(ratioTxt) + '</span>') : '');
+			} else if (stun && stun.ok && !stun.fullcone) {
+				natDotCls = 'is-warn';
+				var uPorts = Number(stun.unique_ports) || 0;
+				var portTxt = uPorts > 0 ? ('(' + uPorts + Ltxt(' 端口', ' ports') + ')') : '';
+				natStatusHtml =
+					'<span class="orb-nat-val is-warn" title="' + esc(stun.verdict || 'Symmetric') + '">Symmetric</span>' +
+					(portTxt ? ('<span class="orb-net-meta">' + esc(portTxt) + '</span>') : '');
+			} else if (stun) {
+				natStatusHtml = '<span class="orb-nat-val is-idle" title="' + esc(stun.verdict || stun.error || '') + '">' + esc(Ltxt('探测失败', 'Inconclusive')) + '</span>';
+			} else {
+				natStatusHtml = '<span class="orb-net-empty">' + esc(Ltxt('未检测', 'Not probed')) + '</span>';
+			}
+			var stunBtnLabel = stun ? Ltxt('重测', 'Re-test') : Ltxt('检测', 'Probe');
+
 			specsEl.innerHTML =
 				'<div class="orb-metric-grid tabular">' +
 					'<div class="orb-metric-cell">' +
@@ -2334,6 +2345,13 @@ return view.extend({
 						'<span class="orb-net-k"><i class="orb-dot is-lan" aria-hidden="true"></i>LAN · <span class="mono">' + esc(lanIp) + '</span></span>' +
 						'<div class="orb-svc-dots" id="zora-orb-svc-dots">' + svcHtml + '</div>' +
 					'</div>' +
+					'<div class="orb-net-row">' +
+						'<span class="orb-net-k"><span class="orb-dot is-nat ' + natDotCls + '" aria-hidden="true"></span>NAT · STUN</span>' +
+						'<span class="orb-net-v tabular">' +
+							natStatusHtml +
+							'<button type="button" class="orb-stun-btn" data-orb-stun="1"' + (stunBusy ? ' disabled' : '') + '>' + esc(stunBtnLabel) + '</button>' +
+						'</span>' +
+					'</div>' +
 				'</div>';
 		}
 
@@ -2355,7 +2373,7 @@ return view.extend({
 		var rngBtn = this.byId('zora-tr-range-btn');
 		if (rngBtn) rngBtn.textContent = this.getRangePillText();
 		var mBtn = this.byId('zora-tr-mode-btn');
-		if (mBtn) mBtn.textContent = this.trendMode === 'direct' ? Ltxt('仅直连', 'Direct') : '4-Way';
+		if (mBtn) mBtn.textContent = this.trendMode === 'direct' ? Ltxt('仅直连', 'Direct') : Ltxt('四维', '4-Way');
 	},
 
 	updateTrendCard: function(isFastTick) {
@@ -2618,7 +2636,7 @@ return view.extend({
 
 		var ipsFmt = blockedIps.toLocaleString ? blockedIps.toLocaleString('en-US') : String(blockedIps);
 		var healHtml =
-			'<div id="zora-sunburst-heal" role="button" tabindex="0" title="' + esc(mismatch ? (nftDetail || Ltxt('点击执行 sync 同步内核状态', 'Click to sync kernel sets')) : Ltxt('点击执行 sync 同步内核状态', 'Click to sync kernel sets')) + '" style="display:flex;flex-direction:column;gap:4px;padding:8px 11px;border-radius:12px;background:' + (mismatch ? 'var(--warn-soft)' : 'var(--surface-recessed)') + ';border:1px solid ' + (mismatch ? 'rgba(217, 144, 11, 0.34)' : 'var(--hairline)') + ';cursor:pointer;margin-bottom:8px;">' +
+			'<div id="zora-sunburst-heal" role="button" tabindex="0" title="' + esc(mismatch ? (nftDetail || Ltxt('点击刷新防火墙规则', 'Click to sync firewall rules')) : Ltxt('点击刷新防火墙规则', 'Click to sync firewall rules')) + '" style="display:flex;flex-direction:column;gap:4px;padding:8px 11px;border-radius:12px;background:' + (mismatch ? 'var(--warn-soft)' : 'var(--surface-recessed)') + ';border:1px solid ' + (mismatch ? 'rgba(217, 144, 11, 0.34)' : 'var(--hairline)') + ';cursor:pointer;margin-bottom:8px;">' +
 				'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">' +
 					'<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:600;color:var(--ink-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
 						'<span style="width:7px;height:7px;border-radius:50%;flex-shrink:0;background:' + (mismatch ? 'var(--warn)' : 'var(--ok)') + ';"></span>' +
@@ -2981,8 +2999,8 @@ return view.extend({
 		var body = document.getElementById('zora-insp-body');
 		body.innerHTML =
 			'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="tabular">' +
-				'<div class="switch-row" style="flex-direction:column;align-items:flex-start;"><strong id="zora-insp-dn" style="font-size:16px;">' + Ltxt('下 ', 'Dn ') + fmtRate(dev.dn_bps) + '</strong><span style="font-size:11px;color:var(--ink-muted);">' + Ltxt('实时下行 · 累计 ', 'Live Dn · Total ') + fmtBytes(dev.dn) + '</span></div>' +
-				'<div class="switch-row" style="flex-direction:column;align-items:flex-start;"><strong id="zora-insp-up" style="font-size:16px;">' + Ltxt('上 ', 'Up ') + fmtRate(dev.up_bps) + '</strong><span style="font-size:11px;color:var(--ink-muted);">' + Ltxt('实时上行 · 累计 ', 'Live Up · Total ') + fmtBytes(dev.up) + '</span></div>' +
+				'<div class="switch-row" style="flex-direction:column;align-items:flex-start;"><strong id="zora-insp-dn" style="font-size:16px;">↓ ' + fmtRate(dev.dn_bps) + '</strong><span style="font-size:11px;color:var(--ink-muted);">' + Ltxt('实时下行 · 累计 ', 'Live Dn · Total ') + fmtBytes(dev.dn) + '</span></div>' +
+				'<div class="switch-row" style="flex-direction:column;align-items:flex-start;"><strong id="zora-insp-up" style="font-size:16px;">↑ ' + fmtRate(dev.up_bps) + '</strong><span style="font-size:11px;color:var(--ink-muted);">' + Ltxt('实时上行 · 累计 ', 'Live Up · Total ') + fmtBytes(dev.up) + '</span></div>' +
 			'</div>' +
 			'<div class="switch-row">' +
 				'<div class="switch-info"><span class="switch-title">' + Ltxt('分流流量分布', 'Traffic Split') + '</span><span class="switch-desc mono">' + T('common.direct') + ' ' + fmtBytes(dev.direct) + ' · ' + T('common.proxy') + ' ' + fmtBytes(dev.proxy) + '</span></div>' +
@@ -3594,8 +3612,8 @@ return view.extend({
 		var dnEl = document.getElementById('zora-insp-dn');
 		var upEl = document.getElementById('zora-insp-up');
 		var ctEl = document.getElementById('zora-insp-conns');
-		if (dnEl) dnEl.textContent = Ltxt('下 ', 'Dn ') + fmtRate(dev.dn_bps);
-		if (upEl) upEl.textContent = Ltxt('上 ', 'Up ') + fmtRate(dev.up_bps);
+		if (dnEl) dnEl.textContent = '↓ ' + fmtRate(dev.dn_bps);
+		if (upEl) upEl.textContent = '↑ ' + fmtRate(dev.up_bps);
 		if (ctEl) ctEl.textContent = 'CT ' + dev.conns;
 	},
 
@@ -4117,11 +4135,12 @@ return view.extend({
 		});
 	},
 
-	handleSync: function() {
+	handleSync: function(btn) {
 		var self = this;
-		toast(Ltxt('正在执行内核 nftables 同步...', 'Syncing kernel nftables...'));
+		if (btn) btn.disabled = true;
+		toast(Ltxt('正在刷新防火墙规则...', 'Syncing firewall rules...'));
 		return zrpc.callSync().then(function() {
-			toast(Ltxt('内核 nftables 与磁盘状态已同步', 'Kernel nftables synced'), 'ok');
+			toast(Ltxt('防火墙规则已刷新同步', 'Firewall rules synced'), 'ok');
 			return Promise.all([
 				self.fetchAllDashboardData(true),
 				safeCall(zrpc.callSelfCheck())
@@ -4130,7 +4149,36 @@ return view.extend({
 			self.selfcheck = res[1] || {};
 			self.updateAllWidgets(true);
 		}).catch(function(err) {
-			toast(Ltxt('同步失败: ', 'Sync failed: ') + (err.message || ''), 'danger');
+			toast(Ltxt('刷新失败: ', 'Sync failed: ') + (err.message || ''), 'danger');
+		}).finally(function() {
+			if (btn) btn.disabled = false;
+		});
+	},
+
+	handleOrbStunProbe: function() {
+		var self = this;
+		if (this._orbStunBusy) return;
+		this._orbStunBusy = true;
+		this.updateOrbCard();
+		return zrpc.callStunCheck().then(function(res) {
+			if (!res || res.success === false) {
+				throw new Error((res && res.error) || Ltxt('STUN 探测失败', 'STUN probe failed'));
+			}
+			self._orbStun = res;
+			if (self.health && self.health.gateway) self.health.gateway.stun = res;
+			if (res.fullcone) {
+				toast(Ltxt('NAT 类型：Fullcone (NAT1)', 'NAT Type: Fullcone (NAT1)'), 'ok');
+			} else if (res.ok) {
+				toast(Ltxt('NAT 类型：Symmetric (' + (res.unique_ports || 0) + ' 端口)', 'NAT Type: Symmetric (' + (res.unique_ports || 0) + ' ports)'), 'warn');
+			} else {
+				toast(Ltxt('NAT 探测失败或无明确结论', 'NAT probe inconclusive'), 'warn');
+			}
+		}).catch(function(err) {
+			self._orbStun = { ok: false, fullcone: false, error: (err && err.message) || '' };
+			toast(Ltxt('STUN 探测失败: ', 'STUN probe failed: ') + ((err && err.message) || ''), 'danger');
+		}).finally(function() {
+			self._orbStunBusy = false;
+			self.updateOrbCard();
 		});
 	},
 
@@ -4160,72 +4208,6 @@ return view.extend({
 		}).then(function() { self.updateAllWidgets(); }).catch(function(err) {
 			toast(Ltxt('隔离操作失败: ', 'Lockdown failed: ') + (err.message || ''), 'danger');
 		}).finally(function() { if (btn) btn.disabled = false; });
-	},
-
-	handleOrbCommand: function() {
-		var inp = document.getElementById('zora-orb-input');
-		if (!inp) return;
-		var raw = inp.value.trim();
-		if (!raw) return;
-		var q = raw.toLowerCase();
-		inp.value = '';
-
-		if (/^cmd$|^help$/.test(q)) {
-			if (window.ZoraShell) window.ZoraShell.openCommandPalette();
-		} else if (/^menu$|^菜单$/.test(q)) {
-			if (window.ZoraShell) window.ZoraShell.openMenuDrawer();
-		} else if (/^dark$|^深色$/.test(q)) {
-			if (window.ZoraShell) window.ZoraShell.setThemePref('dark');
-			toast(Ltxt('已切换至深色模式', 'Switched to Dark mode'));
-		} else if (/^light$|^浅色$/.test(q)) {
-			if (window.ZoraShell) window.ZoraShell.setThemePref('light');
-			toast(Ltxt('已切换至浅色模式', 'Switched to Light mode'));
-		} else if (/^auto$|^自动$/.test(q)) {
-			if (window.ZoraShell) window.ZoraShell.setThemePref('auto');
-			toast(Ltxt('已切换至跟随系统主题', 'Switched to Auto mode'));
-		} else if (/^edit$|^编排$/.test(q)) {
-			this.setEditMode(!this.editMode);
-		} else if (/^sync$|^heal$|^同步$/.test(q)) {
-			this.handleSync();
-		} else if (/^update$|^upgrade$|^更新$/.test(q)) {
-			if (window.ZoraShell && window.ZoraShell.openUpdateModal) window.ZoraShell.openUpdateModal(this.updateInfo);
-		} else if (/^feed$|^feeds$|^订阅$/.test(q)) {
-			this.switchSurface('settings', false, 'feeds');
-		} else if (/^qos$|^dscp$|^游戏$/.test(q)) {
-			this.switchSurface('settings', false, 'qos');
-		} else if (/^wg$|^wireguard$/.test(q)) {
-			this.switchSurface('settings', false, 'wg');
-		} else if (/^guard$|^ip$|^拦截$|^黑名单$/.test(q)) {
-			this.switchSurface('settings', false, 'guard');
-		} else if (/^sys$|^system$|^系统$|^自检$|^备份$/.test(q)) {
-			this.switchSurface('settings', false, 'system');
-		} else if (/^set$|^settings$|^设置$/.test(q)) {
-			this.switchSurface('settings', false, 'appearance');
-		} else if (/^cbi$|^network$/.test(q)) {
-			window.location.href = L.url('admin/network/network');
-		} else {
-			var devs = (this.trafficClients && Array.isArray(this.trafficClients.devices)) ? this.trafficClients.devices : [];
-			var inv = Array.isArray(this.devInv) ? this.devInv : [];
-			var matchDev = function(d) {
-				if (!d) return false;
-				return (d.name || '').toLowerCase().indexOf(q) !== -1 ||
-					(d.host || '').toLowerCase().indexOf(q) !== -1 ||
-					(d.vendor || '').toLowerCase().indexOf(q) !== -1 ||
-					(d.ip || '').toLowerCase().indexOf(q) !== -1 ||
-					(d.mac || '').toLowerCase().indexOf(q) !== -1;
-			};
-			var match = devs.find(matchDev) || inv.find(matchDev);
-			if (match) {
-				this.openInspector(match.ip || '', match.mac || '', false, match);
-			} else if (window.ZoraShell) {
-				window.ZoraShell.openCommandPalette();
-				var cmdInp = document.getElementById('zora-cmd-input');
-				if (cmdInp) {
-					cmdInp.value = raw;
-					cmdInp.dispatchEvent(new Event('input'));
-				}
-			}
-		}
 	},
 
 	bindEvents: function() {

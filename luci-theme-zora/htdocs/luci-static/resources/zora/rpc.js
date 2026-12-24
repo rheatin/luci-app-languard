@@ -160,6 +160,10 @@ var callUpdateApply = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'up
 var callWallpaperGet = rpc.declare({ object: 'zora.core', method: 'wallpaperget' });
 var callWallpaperRefresh = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'wallpaperrefresh', params: ['force'] }));
 
+var callEvLogList = rpc.declare({ object: 'zora.core', method: 'evloglist', params: ['level', 'source', 'q', 'limit'] });
+var callEvLogClear = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'evlogclear', params: [] }));
+var callEvLogDebug = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'evlogdebug', params: ['enabled'] }));
+
 var BENTO_STORAGE_KEY = 'zora_bento_v5';
 var BENTO_PREV_STORAGE_KEY = 'zora_bento_v4';
 var RETIRED_WIDGET_IDS = { caps: true, ingress_radar: true, proxy_ledger: true, wg: true };
@@ -732,6 +736,9 @@ return baseclass.extend({
 	callUpdateApply: callUpdateApply,
 	callWallpaperGet: callWallpaperGet,
 	callWallpaperRefresh: callWallpaperRefresh,
+	callEvLogList: callEvLogList,
+	callEvLogClear: callEvLogClear,
+	callEvLogDebug: callEvLogDebug,
 
 	i18n: zi18n,
 	t: zi18n.t,
