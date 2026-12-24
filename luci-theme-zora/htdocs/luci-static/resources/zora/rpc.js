@@ -127,6 +127,7 @@ var callModulesSnapshot = rpc.declare({ object: 'zora.core', method: 'modules_sn
 var callProxyLedger = rpc.declare({ object: 'zora.core', method: 'proxyledger' });
 var callProxyMap = rpc.declare({ object: 'zora.core', method: 'proxymap' });
 var callDeviceTimeline = rpc.declare({ object: 'zora.core', method: 'devicetimeline' });
+var callDeviceTraffic = rpc.declare({ object: 'zora.core', method: 'devicetraffic', params: ['ip', 'day'] });
 var callAutoDirectView = rpc.declare({ object: 'zora.core', method: 'autodirectview' });
 var callLiveFlows = rpc.declare({ object: 'zora.core', method: 'liveflows', params: ['limit', 'mode', 'ip'] });
 var callWanPulse = rpc.declare({ object: 'zora.core', method: 'wanpulse' });
@@ -336,14 +337,14 @@ function appHue(name) {
 }
 
 var AVATAR_PALETTE = [
-	'#2563EB',
-	'#0D9488',
-	'#475569',
-	'#0284C7',
-	'#D97706',
-	'#059669',
-	'#334155',
-	'#1E40AF'
+	'#4B6B8A',
+	'#3F7A77',
+	'#5A6577',
+	'#4D748E',
+	'#7B6B5A',
+	'#4A7562',
+	'#645E78',
+	'#475569'
 ];
 
 function buildWgTemplate(d, peer, endpoint) {
@@ -701,6 +702,7 @@ return baseclass.extend({
 	callProxyLedger: callProxyLedger,
 	callProxyMap: callProxyMap,
 	callDeviceTimeline: callDeviceTimeline,
+	callDeviceTraffic: callDeviceTraffic,
 	callAutoDirectView: callAutoDirectView,
 	callLiveFlows: callLiveFlows,
 	callWanPulse: callWanPulse,

@@ -91,13 +91,15 @@ return baseclass.extend({
 
 	isZoraRoute: function(pathKey) {
 		var k = pathKey || this.currentPathKey();
-		return k === 'admin/zora' || k === 'admin';
+		return k === 'admin/zora' || k === 'admin' || k === '' || k.indexOf('admin/zora/') === 0 || !!document.getElementById('zora-surface-settings');
 	},
 
 	currentZoraTab: function() {
 		var h = (window.location.hash || '').replace(/^#/, '').toLowerCase();
 		if (h === 'edit') return 'edit';
 		if (h === 'settings' || h.indexOf('settings:') === 0) return 'settings';
+		var settingsSurf = document.getElementById('zora-surface-settings');
+		if (settingsSurf && !settingsSurf.hidden) return 'settings';
 		return 'dashboard';
 	},
 
@@ -228,7 +230,7 @@ return baseclass.extend({
 		nav.appendChild(dashLink);
 
 		this.categories.forEach(function(cat) {
-			var catActive = (pathKey === cat.path || pathKey.indexOf(cat.path + '/') === 0);
+			var catActive = !isZora && (pathKey === cat.path || pathKey.indexOf(cat.path + '/') === 0);
 
 			if (!cat.items.length) {
 				nav.appendChild(E('a', {
@@ -545,9 +547,20 @@ return baseclass.extend({
 		var isSettings = (rawTab === 'settings' || String(rawTab).indexOf('settings:') === 0);
 		var isEdit = (typeof explicitEdit === 'boolean') ? explicitEdit : (rawTab === 'edit');
 
-		document.querySelectorAll('[data-zora-nav]').forEach(function(el) {
-			el.classList.toggle('is-active', isZora && !isSettings);
-		});
+		var topNav = document.getElementById('zora-top-nav');
+		if (topNav) {
+			topNav.querySelectorAll('.tactile-pill').forEach(function(el) {
+				if (el.hasAttribute('data-zora-nav')) {
+					el.classList.toggle('is-active', isZora && !isSettings);
+				} else if (isZora) {
+					el.classList.remove('is-active');
+				}
+			});
+		} else {
+			document.querySelectorAll('[data-zora-nav]').forEach(function(el) {
+				el.classList.toggle('is-active', isZora && !isSettings);
+			});
+		}
 
 		var btnEdit = document.getElementById('zora-btn-edit-bento');
 		if (btnEdit) {
@@ -555,17 +568,27 @@ return baseclass.extend({
 			btnEdit.classList.toggle('is-active', isZora && !isSettings && isEdit);
 		}
 
+		var menuDrawer = document.getElementById('zora-menu-drawer');
+		var menuOpen = !!(menuDrawer && menuDrawer.classList.contains('is-open'));
+		var dockLauncher = document.querySelector('#zora-dock-root [data-dock-launcher]');
+		if (dockLauncher) {
+			dockLauncher.classList.remove('is-launcher');
+			dockLauncher.classList.toggle('is-active', menuOpen);
+		}
+
 		document.querySelectorAll('#zora-dock-root [data-dock-route]').forEach(function(el) {
 			var r = el.getAttribute('data-dock-route');
 			var active = false;
-			if (isZora) {
-				if (r === 'settings') active = isSettings;
-				else if (r === 'edit') active = (!isSettings && isEdit);
-				else if (r === 'dashboard') active = (!isSettings && !isEdit);
-			} else if (pathKey.indexOf('admin/network') === 0) {
-				active = (r === 'network');
-			} else if (pathKey.indexOf('admin/system') === 0) {
-				active = (r === 'system');
+			if (!menuOpen) {
+				if (isZora) {
+					if (r === 'settings') active = isSettings;
+					else if (r === 'edit') active = (!isSettings && isEdit);
+					else if (r === 'dashboard') active = (!isSettings && !isEdit);
+				} else if (pathKey.indexOf('admin/network') === 0) {
+					active = (r === 'network');
+				} else if (pathKey.indexOf('admin/system') === 0) {
+					active = (r === 'system');
+				}
 			}
 			el.classList.toggle('is-active', active);
 		});
@@ -641,7 +664,7 @@ return baseclass.extend({
 
 		var btnAllMenu = E('button', {
 			'type': 'button',
-			'class': 'rail-btn is-launcher',
+			'class': 'rail-btn',
 			'data-tip': T('dock.menu'),
 			'data-dock-launcher': '1',
 			'aria-label': T('dock.menu'),
@@ -1112,6 +1135,7 @@ return baseclass.extend({
 		if (scrim) scrim.classList.add('is-open');
 		if (drawer) drawer.classList.add('is-open');
 		document.body.classList.add('zora-overlay-lock');
+		this.syncActiveNav();
 		if (inp) {
 			inp.value = '';
 			this.renderMenuGrid();
@@ -1225,6 +1249,7 @@ return baseclass.extend({
 		this.syncLangButton();
 		this.syncUpdateBadge(this.updateInfo);
 		this.renderTopNav();
+		this.syncActiveNav();
 
 		var dockRoot = document.getElementById('zora-dock-root');
 		if (dockRoot) {
@@ -1424,6 +1449,7 @@ return baseclass.extend({
 		if (wgModal) wgModal.remove();
 		if (updModal) this.dismissDynamicOverlay(updModal);
 		document.body.classList.remove('zora-overlay-lock');
+		this.syncActiveNav();
 		window.dispatchEvent(new CustomEvent('zora:overlays-close'));
 	},
 

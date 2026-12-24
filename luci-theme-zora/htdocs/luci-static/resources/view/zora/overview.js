@@ -31,6 +31,79 @@ function Ltxt(zh, en) {
 	return zi18n.isEn() ? en : zh;
 }
 
+var APP_NAME_OVERRIDES = {
+	'GOOGLE-DEEPMIND': 'Google DeepMind',
+	'ICLOUD': 'iCloud',
+	'OPENAI': 'OpenAI',
+	'GITHUB': 'GitHub',
+	'YOUTUBE': 'YouTube',
+	'TIKTOK': 'TikTok',
+	'ONEDRIVE': 'OneDrive',
+	'WHATSAPP': 'WhatsApp',
+	'PLAYSTATION': 'PlayStation',
+	'IOS': 'iOS',
+	'IPAD': 'iPad',
+	'IPHONE': 'iPhone',
+	'MACOS': 'macOS'
+};
+
+var APP_WORD_OVERRIDES = {
+	'DEEPMIND': 'DeepMind',
+	'ICLOUD': 'iCloud',
+	'OPENAI': 'OpenAI',
+	'GITHUB': 'GitHub',
+	'YOUTUBE': 'YouTube',
+	'TIKTOK': 'TikTok',
+	'ONEDRIVE': 'OneDrive',
+	'WHATSAPP': 'WhatsApp',
+	'PLAYSTATION': 'PlayStation',
+	'IOS': 'iOS',
+	'MACOS': 'macOS',
+	'AI': 'AI',
+	'TV': 'TV',
+	'CDN': 'CDN',
+	'DNS': 'DNS',
+	'VPN': 'VPN',
+	'API': 'API',
+	'SSH': 'SSH',
+	'NTP': 'NTP',
+	'QUIC': 'QUIC',
+	'HTTP': 'HTTP',
+	'HTTPS': 'HTTPS',
+	'P2P': 'P2P',
+	'QQ': 'QQ',
+	'AWS': 'AWS',
+	'GCP': 'GCP',
+	'IPTV': 'IPTV',
+	'OS': 'OS',
+	'IP': 'IP',
+	'HD': 'HD',
+	'UI': 'UI'
+};
+
+function formatAppName(raw) {
+	var s = zrpc.stripEmoji(raw) || String(raw || '');
+	if (!s) return s;
+	if (/[^\x00-\x7F]/.test(s) || /[a-z]/.test(s) || !/[A-Z]/.test(s)) return s;
+	if (APP_NAME_OVERRIDES[s]) return APP_NAME_OVERRIDES[s];
+	if (APP_WORD_OVERRIDES[s]) return APP_WORD_OVERRIDES[s];
+	return s.split(/[-_\s]+/).filter(Boolean).map(function(w) {
+		if (APP_WORD_OVERRIDES[w]) return APP_WORD_OVERRIDES[w];
+		return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+	}).join(' ');
+}
+
+function fmtBytesCompact(n) {
+	n = Number(n) || 0;
+	var u = ['B', 'K', 'M', 'G', 'T'];
+	var i = 0;
+	while (n >= 1024 && i < u.length - 1) {
+		n /= 1024;
+		i++;
+	}
+	return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + u[i];
+}
+
 var VALID_SORTS = {
 	total_desc: 1, total_asc: 1, proxy_desc: 1, proxy_asc: 1,
 	direct_desc: 1, direct_asc: 1, live_desc: 1
@@ -1169,9 +1242,11 @@ return view.extend({
 						E('h2', { 'class': 'card-title' }, meta.title),
 						E('div', { 'class': 'wan-capsule tabular' }, [
 							E('span', { 'class': 'mono wan-iface' }, 'pppoe-wan'),
-							E('span', { 'class': 'wan-metric' }, [Ltxt('下 ', 'Dn '), E('strong', { 'id': 'zora-wan-dn' }, '0 B/s')]),
-							E('span', { 'class': 'wan-metric' }, [Ltxt('上 ', 'Up '), E('strong', { 'id': 'zora-wan-up' }, '0 B/s')]),
-							E('span', { 'class': 'mode-chip', 'id': 'zora-wan-mode' }, '4-Way')
+							E('span', { 'style': 'opacity:0.35;' }, '·'),
+							E('span', { 'class': 'wan-metric tabular' }, [Ltxt('↓', '↓'), E('strong', { 'id': 'zora-wan-dn', 'class': 'tabular' }, '0 B/s')]),
+							E('span', { 'class': 'wan-metric tabular' }, [Ltxt('↑', '↑'), E('strong', { 'id': 'zora-wan-up', 'class': 'tabular' }, '0 B/s')]),
+							E('span', { 'style': 'opacity:0.35;' }, '·'),
+							E('span', { 'id': 'zora-wan-mode', 'style': 'font-size:11px;font-weight:600;color:var(--accent);white-space:nowrap;' }, '4-Way')
 						])
 					]),
 					E('div', { 'class': 'card-head-right' }, [
@@ -1318,7 +1393,7 @@ return view.extend({
 				E('button', { 'type': 'submit', 'class': 'orb-send-btn', 'title': T('common.run') })
 			]);
 			orbForm.querySelector('.orb-send-btn').innerHTML =
-				'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+				'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.75 20.5 12 3.5 19.25 6.8 12 3.5 4.75Z"/><path d="M6.8 12h6.7"/></svg>';
 
 			var orbStage = E('div', { 'class': 'zora-orb-stage' }, [
 				E('div', { 'class': 'zora-gw-icon zora-orb', 'id': 'zora-orb', 'data-gw-state': 'healthy', 'data-orb-state': 'healthy' })
@@ -1386,9 +1461,10 @@ return view.extend({
 					E('div', { 'class': 'orb-heading-wrap' }, [
 						E('div', { 'class': 'orb-title-row' }, [
 							E('h2', { 'class': 'orb-title', 'id': 'zora-orb-title' }, meta.title),
-							E('span', { 'class': 'badge-pill mono', 'id': 'zora-orb-ver' }, 'v3.1.0'),
+							E('span', { 'class': 'mono', 'id': 'zora-orb-ver', 'style': 'font-size:11.5px;color:var(--ink-muted);font-weight:500;white-space:nowrap;' }, 'v3.1.0'),
+							E('span', { 'style': 'opacity:0.35;font-size:11px;' }, '·'),
 							orbUpdPill,
-							E('span', { 'class': 'badge-pill is-ok', 'id': 'zora-orb-status-pill' }, T('common.healthy'))
+							E('span', { 'id': 'zora-orb-status-pill', 'style': 'display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--ok);white-space:nowrap;' }, T('common.healthy'))
 						]),
 						E('div', { 'class': 'orb-hw-line mono tabular', 'id': 'zora-orb-hw-line' }, 'Load -- · Up --')
 					])
@@ -2053,7 +2129,7 @@ return view.extend({
 					'<span class="dev-avatar is-hero" style="background:' + avatarPalette[idx % avatarPalette.length] + '">' + zrpc.devIconSVG(kind) + '</span>' +
 					'<div class="client-id-text">' +
 						'<span class="client-name">' + esc(dispName) + '</span>' +
-						'<span class="client-sub mono">' + subCompact + '</span>' +
+						'<span class="client-sub mono tabular">' + subCompact + '</span>' +
 					'</div>' +
 				'</div>' +
 				'<div class="client-bar-zone">' +
@@ -2078,8 +2154,8 @@ return view.extend({
 					'</div>' +
 				'</div>' +
 				'<div class="client-metrics tabular">' +
-					'<div class="client-rate"' + (rateTip ? (' title="' + esc(rateTip) + '"') : '') + '>' + rateHtml + '</div>' +
-					'<div class="client-total">' + esc(rangeTag) + ' ' + fmtBytes(tot) + '<span class="client-chevron" aria-hidden="true">' + SVG_CHEVRON_RIGHT + '</span></div>' +
+					'<div class="client-rate tabular"' + (rateTip ? (' title="' + esc(rateTip) + '"') : '') + '>' + rateHtml + '</div>' +
+					'<div class="client-total tabular">' + esc(rangeTag) + ' ' + fmtBytes(tot) + '<span class="client-chevron" aria-hidden="true">' + SVG_CHEVRON_RIGHT + '</span></div>' +
 				'</div>' +
 			'</div>';
 		}).join('');
@@ -2129,16 +2205,18 @@ return view.extend({
 		}
 
 		if (statusPill) {
+			var stColor = 'var(--ok)';
+			var stLabel = T('common.healthy');
 			if (panicOn) {
-				statusPill.textContent = T('common.lockdown');
-				statusPill.className = 'badge-pill is-danger';
+				stColor = 'var(--danger)';
+				stLabel = T('common.lockdown');
 			} else if (mismatch) {
-				statusPill.textContent = T('common.drift');
-				statusPill.className = 'badge-pill is-warn';
-			} else {
-				statusPill.textContent = T('common.healthy');
-				statusPill.className = 'badge-pill is-ok';
+				stColor = 'var(--warn)';
+				stLabel = T('common.drift');
 			}
+			statusPill.className = '';
+			statusPill.style.color = stColor;
+			statusPill.innerHTML = '<span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex-shrink:0;"></span><span>' + esc(stLabel) + '</span>';
 		}
 
 		if (hwLine) {
@@ -2261,12 +2339,12 @@ return view.extend({
 	},
 
 	buildTrendDetailHtml: function(item, isDirectOnly) {
-		return '<span class="ztd-time">' + esc(this.formatTrendDetailTitle(item.pt.label)) + '</span>' +
-			'<span class="ztd-sep">·</span>' +
-			'<span class="ztd-total">' + T('common.total') + ' <strong>' + fmtBytes(item.tot) + '</strong></span>' +
-			'<span class="ztd-seg"><span class="cbd-dot is-direct"></span>' + Ltxt('直连 下', 'Direct Dn ') + fmtBytes(item.dd) + Ltxt(' 上', ' Up ') + fmtBytes(item.du) + '</span>' +
-			(!isDirectOnly ? ('<span class="ztd-seg"><span class="cbd-dot is-proxy"></span>' + Ltxt('代理 下', 'Proxy Dn ') + fmtBytes(item.pd) + Ltxt(' 上', ' Up ') + fmtBytes(item.pu) + '</span>') : '') +
-			'<span class="ztd-drill-link">' + Ltxt('设备明细 ', 'By Client ') + SVG_CHEVRON_RIGHT + '</span>';
+		return '<span class="ztd-time" style="white-space:nowrap;flex-shrink:0;">' + esc(this.formatTrendDetailTitle(item.pt.label)) + '</span>' +
+			'<span class="ztd-sep" style="flex-shrink:0;">·</span>' +
+			'<span class="ztd-total" style="white-space:nowrap;flex-shrink:0;"><strong>' + fmtBytes(item.tot) + '</strong></span>' +
+			'<span class="ztd-seg" style="min-width:0;overflow:hidden;text-overflow:ellipsis;"><span class="cbd-dot is-direct"></span>↓' + fmtBytesCompact(item.dd) + ' ↑' + fmtBytesCompact(item.du) + '</span>' +
+			(!isDirectOnly ? ('<span class="ztd-seg" style="min-width:0;overflow:hidden;text-overflow:ellipsis;"><span class="cbd-dot is-proxy"></span>↓' + fmtBytesCompact(item.pd) + ' ↑' + fmtBytesCompact(item.pu) + '</span>') : '') +
+			'<span class="ztd-drill-link" style="flex-shrink:0;">' + Ltxt('明细 ', 'By Client ') + SVG_CHEVRON_RIGHT + '</span>';
 	},
 
 	updateTrendHeader: function() {
@@ -2361,18 +2439,18 @@ return view.extend({
 				'<div class="zora-trend-kpi">' +
 					'<span class="zora-kpi-lbl"><span class="cbd-dot is-direct"></span>' + T('common.direct') + '</span>' +
 					'<span class="zora-kpi-val">' + fmtBytes(sDirect) + '</span>' +
-					'<span class="zora-kpi-sub">' + Ltxt('下', 'Dn ') + fmtBytes(sDD) + Ltxt(' · 上', ' · Up ') + fmtBytes(sDU) + '</span>' +
+					'<span class="zora-kpi-sub" title="' + esc('↓ ' + fmtBytes(sDD) + ' · ↑ ' + fmtBytes(sDU)) + '">↓' + fmtBytesCompact(sDD) + ' ↑' + fmtBytesCompact(sDU) + '</span>' +
 				'</div>' +
 				(!isDirectOnly ? (
 					'<div class="zora-trend-kpi">' +
 						'<span class="zora-kpi-lbl"><span class="cbd-dot is-proxy"></span>' + T('common.proxy') + '</span>' +
 						'<span class="zora-kpi-val">' + fmtBytes(sProxy) + '</span>' +
-						'<span class="zora-kpi-sub">' + Ltxt('下', 'Dn ') + fmtBytes(sPD) + Ltxt(' · 上', ' · Up ') + fmtBytes(sPU) + '</span>' +
+						'<span class="zora-kpi-sub" title="' + esc('↓ ' + fmtBytes(sPD) + ' · ↑ ' + fmtBytes(sPU)) + '">↓' + fmtBytesCompact(sPD) + ' ↑' + fmtBytesCompact(sPU) + '</span>' +
 					'</div>'
 				) : '') +
 				'<div class="zora-trend-kpi">' +
 					'<span class="zora-kpi-lbl">' + Ltxt('峰值时段', 'Peak Bucket') + '</span>' +
-					'<span class="zora-kpi-val">' + (rawMax > 0 ? (esc(peakLabel) + ' · ' + fmtBytes(rawMax)) : '0 B') + '</span>' +
+					'<span class="zora-kpi-val" title="' + esc(rawMax > 0 ? (peakLabel + ' · ' + fmtBytes(rawMax)) : '0 B') + '">' + (rawMax > 0 ? (esc(peakLabel) + ' · ' + fmtBytesCompact(rawMax)) : '0 B') + '</span>' +
 				'</div>' +
 			'</div>';
 
@@ -2406,7 +2484,7 @@ return view.extend({
 		box.innerHTML =
 			'<div class="zora-trend-chart" id="zora-trend-chart" data-loaded-range="' + esc(t.range || this.trafficRange || 'today') + '">' +
 				kpiHtml +
-				'<div class="zora-trend-detail tabular" id="zora-trend-detail"></div>' +
+				'<div class="zora-trend-detail tabular" id="zora-trend-detail" style="flex-wrap:nowrap;overflow:hidden;gap:7px;"></div>' +
 				'<div class="zora-trend-plot">' +
 					'<div class="zora-trend-yaxis tabular">' +
 						'<span>' + fmtBytes(axisMax) + '</span>' +
@@ -2467,7 +2545,7 @@ return view.extend({
 		var palette = zrpc.AVATAR_PALETTE;
 
 		box.innerHTML = '<div class="zora-app-list">' + top.map(function(a, idx) {
-			var dispName = zrpc.stripEmoji(a.name) || a.name;
+			var dispName = formatAppName(a.name) || a.name;
 			var badgeBg = palette[idx % palette.length];
 			var barColor = proxySet[a.name] ? 'var(--proxy-down)' : 'var(--accent)';
 			var pct = Math.max(4, Math.round((a.bytes || 0) * 100 / maxBytes));
@@ -2534,22 +2612,23 @@ return view.extend({
 			});
 		}
 
+		var ipsFmt = blockedIps.toLocaleString ? blockedIps.toLocaleString('en-US') : String(blockedIps);
 		var healHtml =
-			'<div class="sunburst-card is-compact ' + (mismatch ? 'is-mismatch' : '') + '" id="zora-sunburst-heal" title="' + esc(Ltxt('点击执行 sync 同步内核状态', 'Click to sync kernel sets')) + '">' +
-				'<div class="event-top">' +
-					'<div style="min-width:0;">' +
-						'<div class="event-title">' + (mismatch ? (Ltxt('内核状态偏差 · ', 'Kernel Drift · ') + blockedIps + ' IPs') : ('zora_block · ' + blockedIps + ' IPs')) + '</div>' +
-						'<div class="event-sub">' + esc(mismatch ? (nftDetail || Ltxt('点击运行 sync 修复 nftables', 'Click to run sync and reconcile nftables')) : Ltxt('O(1) nftset 计数 · 受信任反代已豁免', 'O(1) nftset counters · Trusted proxies exempted')) + '</div>' +
-					'</div>' +
-					'<span class="event-badge-white"><span class="pill-mini-dot"></span>' + (mismatch ? Ltxt('需同步', 'Needs Sync') : 'Synced') + '</span>' +
+			'<div id="zora-sunburst-heal" role="button" tabindex="0" title="' + esc(mismatch ? (nftDetail || Ltxt('点击执行 sync 同步内核状态', 'Click to sync kernel sets')) : Ltxt('点击执行 sync 同步内核状态', 'Click to sync kernel sets')) + '" style="display:flex;flex-direction:column;gap:4px;padding:8px 11px;border-radius:12px;background:' + (mismatch ? 'var(--warn-soft)' : 'var(--surface-recessed)') + ';border:1px solid ' + (mismatch ? 'rgba(217, 144, 11, 0.34)' : 'var(--hairline)') + ';cursor:pointer;margin-bottom:8px;">' +
+				'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;">' +
+					'<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:600;color:var(--ink-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+						'<span style="width:7px;height:7px;border-radius:50%;flex-shrink:0;background:' + (mismatch ? 'var(--warn)' : 'var(--ok)') + ';"></span>' +
+						'<span class="tabular" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (mismatch ? (Ltxt('内核偏差 · ', 'Kernel Drift · ') + ipsFmt + ' IPs') : ('zora_block · ' + ipsFmt + ' IPs')) + '</span>' +
+					'</span>' +
+					'<span style="font-size:11px;font-weight:600;flex-shrink:0;color:' + (mismatch ? 'var(--warn)' : 'var(--ok)') + ';white-space:nowrap;">' + (mismatch ? Ltxt('需同步', 'Needs Sync') : Ltxt('已同步', 'Synced')) + '</span>' +
 				'</div>' +
-				'<div class="event-meta-row">' +
-					'<div class="event-chips">' +
-						'<span class="sunburst-chip tabular">' + Ltxt('24h 失败 ', '24h Fails ') + fail24h + '</span>' +
-						'<span class="sunburst-chip tabular">' + Ltxt('自动封禁 ', 'Auto Ban ') + auto24h + '</span>' +
-						'<span class="sunburst-chip tabular">' + Ltxt('ARP 告警 ', 'ARP Alerts ') + arp24h + '</span>' +
-						'<span class="sunburst-chip ' + (realipOk ? '' : 'is-warn') + '">' + Ltxt('反代 Real-IP ', 'Real-IP ') + (realipOk ? Ltxt('正常', 'OK') : Ltxt('异常', 'Warn')) + '</span>' +
-					'</div>' +
+				'<div class="tabular" style="font-size:11px;color:var(--ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+					fail24h + Ltxt(' 失败', ' Fails') + ' · ' +
+					auto24h + Ltxt(' 自动封禁', ' Auto Ban') + ' · ' +
+					arp24h + ' ARP · ' +
+					(realipOk
+						? Ltxt('Real-IP 正常', 'Real-IP OK')
+						: ('<span style="color:var(--danger);font-weight:600;">' + Ltxt('Real-IP 异常', 'Real-IP Warn') + '</span>')) +
 				'</div>' +
 			'</div>';
 
@@ -2626,7 +2705,15 @@ return view.extend({
 		stack.innerHTML = healHtml + tabHtml;
 
 		var heal = this.byId('zora-sunburst-heal');
-		if (heal) heal.addEventListener('click', function() { self.handleSync(); });
+		if (heal) {
+			heal.addEventListener('click', function() { self.handleSync(); });
+			heal.addEventListener('keydown', function(ev) {
+				if (ev.key === 'Enter' || ev.key === ' ') {
+					ev.preventDefault();
+					self.handleSync();
+				}
+			});
+		}
 
 		stack.querySelectorAll('[data-ev-trust]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
@@ -2687,7 +2774,7 @@ return view.extend({
 		box.innerHTML =
 			'<div class="zora-qos-split">' +
 				'<div>' +
-					'<div class="zora-field-label">' + Ltxt('QoSmate 5 级队列 (pppoe-wan)', 'QoSmate 5-Tier Queues (pppoe-wan)') + '</div>' +
+					'<div class="zora-field-label" style="white-space:nowrap;">' + Ltxt('QoSmate 队列 · pppoe-wan', 'QoSmate Queues · pppoe-wan') + '</div>' +
 					(classes.length ? classes.map(function(c) {
 						var pct = Math.max(4, Math.round((c.bytes || 0) * 100 / maxClassBytes));
 						return '<div class="zora-qos-cls-row">' +
@@ -2701,10 +2788,12 @@ return view.extend({
 				'<div>' +
 					'<div class="zora-field-label">' + Ltxt('活跃 DSCP 标记流', 'Active DSCP Flows') + ' (' + directTagged.length + ' / ' + flows.length + ')</div>' +
 					(directTagged.length ? directTagged.map(function(f) {
+						var rawOut = zrpc.stripEmoji(f.outbound || 'direct') || 'direct';
+						var dispOut = rawOut.toLowerCase() === 'direct' ? 'Direct' : rawOut;
 						return '<div class="zora-audit-row">' +
 							'<span class="badge-pill is-accent mono">' + esc((f.dscp_name || 'cs0').toUpperCase()) + '</span>' +
 							'<span class="mono zora-audit-ip">' + esc(f.domain || f.dst || f.src || '-') + '</span>' +
-							'<span class="zora-muted-note mono">' + esc(zrpc.stripEmoji(f.outbound || 'direct') || 'direct') + '</span>' +
+							'<span class="zora-muted-note mono">' + esc(dispOut) + '</span>' +
 						'</div>';
 					}).join('') : '<div class="zora-muted-note">' + Ltxt('当前无活跃高优标记流', 'No active DSCP-marked flows') + '</div>') +
 				'</div>' +
@@ -2851,6 +2940,8 @@ return view.extend({
 
 		this.activeDrawerIp = dev.ip || '';
 		this.activeDrawerMac = dev.mac || '';
+		this._inspHistToken = (this._inspHistToken || 0) + 1;
+		var histToken = this._inspHistToken;
 		var self = this;
 		var r = dev.rule || {};
 		var initD = Number(r.down_mbps || 0);
@@ -2893,6 +2984,7 @@ return view.extend({
 				'<div class="switch-info"><span class="switch-title">' + Ltxt('分流流量分布', 'Traffic Split') + '</span><span class="switch-desc mono">' + T('common.direct') + ' ' + fmtBytes(dev.direct) + ' · ' + T('common.proxy') + ' ' + fmtBytes(dev.proxy) + '</span></div>' +
 				'<span class="badge-pill is-accent" id="zora-insp-conns">CT ' + dev.conns + '</span>' +
 			'</div>' +
+			'<section class="zora-dh-wrap" id="zora-insp-history" aria-label="' + esc(Ltxt('流量时光轴', 'Traffic Timeline')) + '"></section>' +
 			(dev.mac ? (
 				'<div class="switch-row" style="flex-direction:column;align-items:stretch;gap:8px;">' +
 					'<span class="switch-title">' + Ltxt('设备备注名称', 'Client Alias') + '</span>' +
@@ -2927,6 +3019,11 @@ return view.extend({
 				((dev.ip && dev.rule) ? '<button type="button" class="btn-ghost" id="zora-insp-del-btn">' + Ltxt('清除限速规则', 'Clear Limit') + '</button>' : '<span></span>') +
 				'<button type="button" class="btn-tactile is-primary" id="zora-insp-apply-btn">' + Ltxt('保存并下发内核', 'Apply Policy') + '</button>' +
 			'</div>';
+
+		var histEl = document.getElementById('zora-insp-history');
+		if (histEl) {
+			this.mountInspectorHistory(histEl, dev, histToken);
+		}
 
 		var renameBtn = document.getElementById('zora-insp-rename-btn');
 		var renameInp = document.getElementById('zora-insp-rename-inp');
@@ -3093,6 +3190,400 @@ return view.extend({
 		}
 	},
 
+	mountInspectorHistory: function(container, dev, token) {
+		var self = this;
+		var titleTxt = Ltxt('流量时光轴', 'Traffic Timeline');
+		if (!dev || !dev.ip) {
+			container.innerHTML =
+				'<div class="zora-dh-head"><span class="zora-dh-title">' + esc(titleTxt) + '</span></div>' +
+				'<div class="zora-dh-empty">' + esc(Ltxt('该设备暂无历史流量记录', 'No historical traffic recorded yet')) + '</div>';
+			return;
+		}
+
+		container.innerHTML =
+			'<div class="zora-dh-head"><span class="zora-dh-title">' + esc(titleTxt) + '</span></div>' +
+			'<div class="zora-dh-skel" aria-busy="true">' +
+				'<div class="zora-dh-skel-row"><span class="zora-dh-skel-lbl"></span><span class="zora-dh-skel-bar" style="width:76%"></span><span class="zora-dh-skel-val"></span></div>' +
+				'<div class="zora-dh-skel-row"><span class="zora-dh-skel-lbl"></span><span class="zora-dh-skel-bar" style="width:52%"></span><span class="zora-dh-skel-val"></span></div>' +
+				'<div class="zora-dh-skel-row"><span class="zora-dh-skel-lbl"></span><span class="zora-dh-skel-bar" style="width:88%"></span><span class="zora-dh-skel-val"></span></div>' +
+				'<div class="zora-dh-skel-row"><span class="zora-dh-skel-lbl"></span><span class="zora-dh-skel-bar" style="width:38%"></span><span class="zora-dh-skel-val"></span></div>' +
+			'</div>';
+
+		zrpc.callDeviceTraffic(dev.ip, '').then(function(res) {
+			if (self._inspHistToken !== token || !document.body.contains(container)) return;
+			self.renderInspectorHistory(container, res || {});
+		}).catch(function() {
+			if (self._inspHistToken !== token || !document.body.contains(container)) return;
+			container.innerHTML =
+				'<div class="zora-dh-head"><span class="zora-dh-title">' + esc(titleTxt) + '</span></div>' +
+				'<div class="zora-dh-empty">' + esc(Ltxt('历史流量加载失败，请稍后重试', 'Failed to load traffic history')) + '</div>';
+		});
+	},
+
+	renderInspectorHistory: function(container, res) {
+		var pad2 = function(n) { n = Number(n) || 0; return (n < 10 ? '0' : '') + n; };
+		var now = new Date();
+		var fallbackToday = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate());
+		var today = (res && typeof res.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(res.today)) ? res.today : fallbackToday;
+		var nowHour = (res && res.now_hour != null && res.now_hour !== '') ? pad2(res.now_hour) : pad2(now.getHours());
+
+		var prevDayStr = function(ymd) {
+			var p = String(ymd || '').split('-');
+			if (p.length !== 3) return '';
+			var dt = new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]) - 1));
+			return dt.getUTCFullYear() + '-' + pad2(dt.getUTCMonth() + 1) + '-' + pad2(dt.getUTCDate());
+		};
+		var yesterday = prevDayStr(today);
+		var shortMd = function(ymd) {
+			return (typeof ymd === 'string' && ymd.length >= 10) ? ymd.slice(5, 10) : String(ymd || '');
+		};
+		var chipDayLabel = function(ymd) {
+			if (ymd === today) return Ltxt('今天', 'Today');
+			if (ymd === yesterday) return Ltxt('昨天', 'Yest');
+			return shortMd(ymd);
+		};
+		var rowDayLabel = function(ymd) {
+			var md = shortMd(ymd);
+			if (ymd === today) return Ltxt('今天 ', 'Today ') + md;
+			if (ymd === yesterday) return Ltxt('昨天 ', 'Yest ') + md;
+			return md;
+		};
+
+		var normBucket = function(b) {
+			var du = Number(b && b.du) || 0;
+			var dd = Number(b && b.dd) || 0;
+			var pu = Number(b && b.pu) || 0;
+			var pd = Number(b && b.pd) || 0;
+			var direct = (b && b.direct != null) ? (Number(b.direct) || 0) : (du + dd);
+			var proxy = (b && b.proxy != null) ? (Number(b.proxy) || 0) : (pu + pd);
+			var up = (b && b.up != null) ? (Number(b.up) || 0) : (du + pu);
+			var dn = (b && b.dn != null) ? (Number(b.dn) || 0) : (dd + pd);
+			var total = (b && b.total != null) ? (Number(b.total) || 0) : (direct + proxy);
+			return { du: du, dd: dd, pu: pu, pd: pd, direct: direct, proxy: proxy, up: up, dn: dn, total: total };
+		};
+
+		var rawDays = Array.isArray(res.days) ? res.days : [];
+		var rawHours = Array.isArray(res.hours) ? res.hours : [];
+		var rawAvail = Array.isArray(res.available_days) ? res.available_days : [];
+
+		var availSet = {};
+		rawAvail.forEach(function(d) { if (d) availSet[String(d)] = true; });
+
+		var hoursByDay = {};
+		rawHours.forEach(function(h) {
+			if (!h || !h.day) return;
+			var d = String(h.day);
+			var hr = pad2(h.hour);
+			availSet[d] = true;
+			if (!hoursByDay[d]) hoursByDay[d] = {};
+			var nb = normBucket(h);
+			nb.day = d;
+			nb.hour = hr;
+			hoursByDay[d][hr] = nb;
+		});
+
+		var dayMap = {};
+		rawDays.forEach(function(d) {
+			if (!d || !d.day) return;
+			var key = String(d.day);
+			var nb = normBucket(d);
+			nb.day = key;
+			dayMap[key] = nb;
+		});
+		Object.keys(availSet).forEach(function(d) {
+			if (!dayMap[d]) {
+				var sum = { day: d, du: 0, dd: 0, pu: 0, pd: 0, direct: 0, proxy: 0, up: 0, dn: 0, total: 0 };
+				var hm = hoursByDay[d] || {};
+				Object.keys(hm).forEach(function(hr) {
+					var b = hm[hr];
+					sum.du += b.du; sum.dd += b.dd; sum.pu += b.pu; sum.pd += b.pd;
+					sum.direct += b.direct; sum.proxy += b.proxy; sum.up += b.up; sum.dn += b.dn; sum.total += b.total;
+				});
+				dayMap[d] = sum;
+			}
+		});
+
+		var daysList = Object.keys(dayMap).sort(function(a, b) { return a < b ? 1 : (a > b ? -1 : 0); }).slice(0, 30).map(function(k) { return dayMap[k]; });
+		var hasAnyData = daysList.some(function(d) { return d.total > 0; }) || rawHours.some(function(h) { return (Number(h && h.total) || 0) > 0; });
+
+		var titleTxt = Ltxt('流量时光轴', 'Traffic Timeline');
+		if (!daysList.length && !rawHours.length) {
+			container.innerHTML =
+				'<div class="zora-dh-head"><span class="zora-dh-title">' + esc(titleTxt) + '</span></div>' +
+				'<div class="zora-dh-empty">' + esc(Ltxt('该设备暂无历史流量记录', 'No historical traffic recorded yet')) + '</div>';
+			return;
+		}
+		if (!hasAnyData) {
+			container.innerHTML =
+				'<div class="zora-dh-head"><span class="zora-dh-title">' + esc(titleTxt) + '</span></div>' +
+				'<div class="zora-dh-empty">' + esc(Ltxt('该设备暂无历史流量记录', 'No historical traffic recorded yet')) + '</div>';
+			return;
+		}
+
+		var defaultDay = dayMap[today] ? today : (daysList.length ? daysList[0].day : today);
+		var state = {
+			view: 'hourly',
+			mode: 'all',
+			activeOnly: true,
+			selectedDay: defaultDay,
+			expandedKey: null
+		};
+
+		var modeVal = function(b) {
+			if (!b) return 0;
+			if (state.mode === 'direct') return b.direct;
+			if (state.mode === 'proxy') return b.proxy;
+			return b.total;
+		};
+
+		var renderBar = function(b, maxVal) {
+			if (!maxVal || maxVal <= 0) return '<span class="zora-dh-track"></span>';
+			var dirPct = 0;
+			var prxPct = 0;
+			if (state.mode === 'all') {
+				dirPct = b.direct > 0 ? Math.max(1.2, (b.direct / maxVal) * 100) : 0;
+				prxPct = b.proxy > 0 ? Math.max(1.2, (b.proxy / maxVal) * 100) : 0;
+				if (dirPct + prxPct > 100) {
+					var scale = 100 / (dirPct + prxPct);
+					dirPct *= scale;
+					prxPct *= scale;
+				}
+			} else if (state.mode === 'direct') {
+				dirPct = b.direct > 0 ? Math.max(1.2, (b.direct / maxVal) * 100) : 0;
+			} else {
+				prxPct = b.proxy > 0 ? Math.max(1.2, (b.proxy / maxVal) * 100) : 0;
+			}
+			return '<span class="zora-dh-track">' +
+				(dirPct > 0 ? '<span class="zora-dh-seg-dir" style="width:' + dirPct.toFixed(2) + '%"></span>' : '') +
+				(prxPct > 0 ? '<span class="zora-dh-seg-prx" style="width:' + prxPct.toFixed(2) + '%"></span>' : '') +
+			'</span>';
+		};
+
+		var renderDetailRow = function(b) {
+			return '<div class="zora-dh-detail">' +
+				'<span class="zora-dh-det-grp"><i class="zora-dh-det-dot is-dir" aria-hidden="true"></i>' + esc(T('common.direct')) + ' ↓ ' + esc(fmtBytes(b.dd)) + ' · ↑ ' + esc(fmtBytes(b.du)) + '</span>' +
+				'<span class="zora-dh-det-sep" aria-hidden="true">|</span>' +
+				'<span class="zora-dh-det-grp"><i class="zora-dh-det-dot is-prx" aria-hidden="true"></i>' + esc(T('common.proxy')) + ' ↓ ' + esc(fmtBytes(b.pd)) + ' · ↑ ' + esc(fmtBytes(b.pu)) + '</span>' +
+			'</div>';
+		};
+
+		var paint = function() {
+			var prevAxis = container.querySelector('.zora-dh-axis');
+			var prevDays = container.querySelector('.zora-dh-days');
+			var savedAxisTop = prevAxis ? prevAxis.scrollTop : 0;
+			var savedDaysLeft = prevDays ? prevDays.scrollLeft : 0;
+
+			var headHtml =
+				'<div class="zora-dh-head">' +
+					'<span class="zora-dh-title">' + esc(titleTxt) + '</span>' +
+					'<div class="zora-dh-controls">' +
+						'<div class="zora-dh-seg" role="group" aria-label="' + esc(Ltxt('视图切换', 'View mode')) + '">' +
+							'<button type="button" class="zora-dh-seg-btn' + (state.view === 'hourly' ? ' is-active' : '') + '" data-dh-view="hourly" aria-pressed="' + (state.view === 'hourly') + '">' + esc(Ltxt('按小时', 'Hourly')) + '</button>' +
+							'<button type="button" class="zora-dh-seg-btn' + (state.view === 'daily' ? ' is-active' : '') + '" data-dh-view="daily" aria-pressed="' + (state.view === 'daily') + '">' + esc(Ltxt('按天', 'Daily 30d')) + '</button>' +
+						'</div>' +
+						'<div class="zora-dh-seg" role="group" aria-label="' + esc(Ltxt('分流筛选', 'Route filter')) + '">' +
+							'<button type="button" class="zora-dh-seg-btn' + (state.mode === 'all' ? ' is-active' : '') + '" data-dh-mode="all" aria-pressed="' + (state.mode === 'all') + '">' + esc(Ltxt('全部', 'All')) + '</button>' +
+							'<button type="button" class="zora-dh-seg-btn' + (state.mode === 'direct' ? ' is-active' : '') + '" data-dh-mode="direct" aria-pressed="' + (state.mode === 'direct') + '">' + esc(T('common.direct')) + '</button>' +
+							'<button type="button" class="zora-dh-seg-btn' + (state.mode === 'proxy' ? ' is-active' : '') + '" data-dh-mode="proxy" aria-pressed="' + (state.mode === 'proxy') + '">' + esc(T('common.proxy')) + '</button>' +
+						'</div>' +
+					'</div>' +
+				'</div>';
+
+			var bodyHtml = '';
+			if (state.view === 'hourly') {
+				var chipsHtml = '<div class="zora-dh-days" role="tablist">' + daysList.map(function(d) {
+					var isAct = d.day === state.selectedDay;
+					var v = modeVal(d);
+					return '<button type="button" role="tab" aria-selected="' + isAct + '" class="zora-dh-day-pill' + (isAct ? ' is-active' : '') + '" data-dh-day="' + esc(d.day) + '">' +
+						'<span class="zora-dh-day-lbl">' + esc(chipDayLabel(d.day)) + '</span>' +
+						'<span class="zora-dh-day-sub mono tabular">' + esc(fmtBytesCompact(v)) + '</span>' +
+					'</button>';
+				}).join('') + '</div>';
+
+				if (!availSet[state.selectedDay]) {
+					var daySum = dayMap[state.selectedDay] || normBucket({});
+					bodyHtml = chipsHtml +
+						'<div class="zora-dh-older">' +
+							'<div class="zora-dh-older-top">' +
+								'<span class="mono tabular">' + esc(rowDayLabel(state.selectedDay)) + '</span>' +
+								'<strong class="mono tabular">' + esc(fmtBytes(modeVal(daySum))) + '</strong>' +
+							'</div>' +
+							renderDetailRow(daySum) +
+							'<div class="zora-dh-note">' + esc(Ltxt('逐时明细仅保留近 7 天（该日可查看按天汇总）', 'Hourly buckets cover the last 7 days; daily summary shown')) + '</div>' +
+						'</div>';
+				} else {
+					var hm = hoursByDay[state.selectedDay] || {};
+					var rows24 = [];
+					var maxVal = 0;
+					var dayModeTotal = 0;
+					var peakHour = '';
+					var peakVal = 0;
+					var activeCount = 0;
+					for (var i = 0; i < 24; i++) {
+						var hr = pad2(i);
+						var b = hm[hr] || { day: state.selectedDay, hour: hr, du: 0, dd: 0, pu: 0, pd: 0, direct: 0, proxy: 0, up: 0, dn: 0, total: 0 };
+						var mv = modeVal(b);
+						dayModeTotal += mv;
+						if (mv > 0) activeCount++;
+						if (mv > maxVal) maxVal = mv;
+						if (mv > peakVal) {
+							peakVal = mv;
+							peakHour = hr;
+						}
+						rows24.push({ hr: hr, b: b, mv: mv });
+					}
+
+					var showActiveOnly = state.activeOnly && activeCount > 0;
+					var visibleRows = showActiveOnly ? rows24.filter(function(r) { return r.mv > 0; }) : rows24;
+
+					var metaLeft = '<span class="mono tabular">' + esc(Ltxt('当日 ', 'Total ')) + '<strong>' + esc(fmtBytes(dayModeTotal)) + '</strong>' +
+						(peakVal > 0 ? (' · ' + esc(Ltxt('峰值 ', 'Peak ')) + peakHour + ':00 · ' + esc(fmtBytes(peakVal))) : '') +
+					'</span>';
+					var metaRight =
+						'<button type="button" class="zora-dh-filter-btn" data-dh-active-toggle="1">' +
+							esc(state.activeOnly ? Ltxt('仅看活跃', 'Active only') : Ltxt('全部 24h', 'All 24h')) +
+						'</button>';
+
+					var axisInner = '';
+					if (activeCount === 0 && state.activeOnly) {
+						axisInner = '<div class="zora-dh-empty">' + esc(Ltxt('该日此筛选条件下无流量记录', 'No traffic recorded for this filter')) + '</div>';
+					} else {
+						axisInner = visibleRows.map(function(item) {
+							var hr = item.hr;
+							var b = item.b;
+							var mv = item.mv;
+							var rowKey = 'h:' + state.selectedDay + ':' + hr;
+							var isExp = state.expandedKey === rowKey;
+							var isNow = (state.selectedDay === today && hr === nowHour);
+							var isPeak = (peakVal > 0 && hr === peakHour);
+							return '<button type="button" class="zora-dh-row' + (isExp ? ' is-open' : '') + (mv === 0 ? ' is-zero' : '') + '" data-dh-hour="' + esc(rowKey) + '" aria-expanded="' + isExp + '">' +
+								'<span class="zora-dh-lbl mono tabular">' +
+									'<span>' + hr + ':00</span>' +
+									(isNow ? '<i class="zora-dh-dot is-now" title="' + esc(Ltxt('当前时段', 'Current hour')) + '"></i>' : '') +
+									(!isNow && isPeak ? '<i class="zora-dh-dot is-peak" title="' + esc(Ltxt('当日峰值', 'Peak hour')) + '"></i>' : '') +
+								'</span>' +
+								renderBar(b, maxVal) +
+								'<span class="zora-dh-val mono tabular">' + esc(mv > 0 ? fmtBytes(mv) : '0 B') + '</span>' +
+							'</button>' +
+							(isExp ? renderDetailRow(b) : '');
+						}).join('');
+					}
+
+					bodyHtml = chipsHtml +
+						'<div class="zora-dh-meta">' + metaLeft + metaRight + '</div>' +
+						'<div class="zora-dh-axis">' + axisInner + '</div>';
+				}
+			} else {
+				var maxDayVal = 0;
+				var sumDaysVal = 0;
+				daysList.forEach(function(d) {
+					var mv = modeVal(d);
+					sumDaysVal += mv;
+					if (mv > maxDayVal) maxDayVal = mv;
+				});
+				var dMeta = '<div class="zora-dh-meta"><span class="mono tabular">' +
+					esc(Ltxt('近 30 天 · ', '30d · ')) + daysList.length + esc(Ltxt(' 天有记录 · 共 ', 'd recorded · Total ')) + '<strong>' + esc(fmtBytes(sumDaysVal)) + '</strong>' +
+				'</span><span class="zora-dh-hint">' + esc(Ltxt('点击查看逐时', 'Click for hourly')) + '</span></div>';
+
+				var dRows = daysList.map(function(d) {
+					var mv = modeVal(d);
+					var hasHourly = !!availSet[d.day];
+					var rowKey = 'd:' + d.day;
+					var isExp = !hasHourly && state.expandedKey === rowKey;
+					return '<button type="button" class="zora-dh-row is-daily' + (isExp ? ' is-open' : '') + (mv === 0 ? ' is-zero' : '') + '" data-dh-daily-row="' + esc(d.day) + '" aria-expanded="' + isExp + '">' +
+						'<span class="zora-dh-lbl mono tabular">' +
+							'<span>' + esc(rowDayLabel(d.day)) + '</span>' +
+							(hasHourly ? '<i class="zora-dh-dot is-hourly" title="' + esc(Ltxt('含逐时明细', 'Hourly available')) + '"></i>' : '') +
+						'</span>' +
+						renderBar(d, maxDayVal) +
+						'<span class="zora-dh-val mono tabular">' + esc(mv > 0 ? fmtBytes(mv) : '0 B') + '</span>' +
+					'</button>' +
+					(isExp ? renderDetailRow(d) : '');
+				}).join('');
+
+				bodyHtml = dMeta + '<div class="zora-dh-axis">' + dRows + '</div>';
+			}
+
+			container.innerHTML = headHtml + bodyHtml;
+			var nextAxis = container.querySelector('.zora-dh-axis');
+			var nextDays = container.querySelector('.zora-dh-days');
+			if (nextAxis && savedAxisTop) nextAxis.scrollTop = savedAxisTop;
+			if (nextDays && savedDaysLeft) nextDays.scrollLeft = savedDaysLeft;
+		};
+
+		if (!container._zoraDhBound) {
+			container._zoraDhBound = true;
+			container.addEventListener('click', function(ev) {
+				var t = ev.target;
+				if (!t || !t.closest) return;
+				var st = container._zoraDhState;
+				var rep = container._zoraDhPaint;
+				if (!st || !rep) return;
+
+				var viewBtn = t.closest('[data-dh-view]');
+				if (viewBtn) {
+					var nv = viewBtn.getAttribute('data-dh-view');
+					if (nv && nv !== st.view) {
+						st.view = nv;
+						st.expandedKey = null;
+						rep();
+					}
+					return;
+				}
+				var modeBtn = t.closest('[data-dh-mode]');
+				if (modeBtn) {
+					var nm = modeBtn.getAttribute('data-dh-mode');
+					if (nm && nm !== st.mode) {
+						st.mode = nm;
+						rep();
+					}
+					return;
+				}
+				var dayBtn = t.closest('[data-dh-day]');
+				if (dayBtn) {
+					var nd = dayBtn.getAttribute('data-dh-day');
+					if (nd && nd !== st.selectedDay) {
+						st.selectedDay = nd;
+						st.expandedKey = null;
+						rep();
+					}
+					return;
+				}
+				var actBtn = t.closest('[data-dh-active-toggle]');
+				if (actBtn) {
+					st.activeOnly = !st.activeOnly;
+					rep();
+					return;
+				}
+				var hrBtn = t.closest('[data-dh-hour]');
+				if (hrBtn) {
+					var hk = hrBtn.getAttribute('data-dh-hour');
+					st.expandedKey = (st.expandedKey === hk) ? null : hk;
+					rep();
+					return;
+				}
+				var dailyBtn = t.closest('[data-dh-daily-row]');
+				if (dailyBtn) {
+					var dk = dailyBtn.getAttribute('data-dh-daily-row');
+					if (!dk) return;
+					if (container._zoraDhAvail && container._zoraDhAvail[dk]) {
+						st.view = 'hourly';
+						st.selectedDay = dk;
+						st.expandedKey = null;
+					} else {
+						var expKey = 'd:' + dk;
+						st.expandedKey = (st.expandedKey === expKey) ? null : expKey;
+					}
+					rep();
+				}
+			});
+		}
+		container._zoraDhState = state;
+		container._zoraDhAvail = availSet;
+		container._zoraDhPaint = paint;
+		paint();
+	},
+
 	refreshOpenInspectorValues: function() {
 		var dev = this.findDevice(this.activeDrawerIp, this.activeDrawerMac);
 		if (!dev) return;
@@ -3105,6 +3596,7 @@ return view.extend({
 	},
 
 	closeInspector: function(alsoCloseScrim) {
+		this._inspHistToken = (this._inspHistToken || 0) + 1;
 		this.activeDrawerIp = null;
 		this.activeDrawerMac = null;
 		if (this.drawerEl) this.drawerEl.classList.remove('is-open');
