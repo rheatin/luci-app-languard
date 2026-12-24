@@ -235,7 +235,24 @@ var DICT = {
 		'logs.src_system': '系统',
 		'logs.confirm_clear': '确认清空全部事件日志？',
 		'logs.cleared': '事件日志已清空',
-		'logs.exported': '已导出 {count} 条日志'
+		'logs.exported': '已导出 {count} 条日志',
+
+		// WAN Latency (wan_pulse)
+		'wp.leg_cn': '国内 RTT',
+		'wp.leg_dns': 'DNS 耗时',
+		'wp.leg_proxy': '代理',
+		'wp.leg_loss': '丢包',
+		'wp.dist_cn': '国内 RTT',
+		'wp.dist_cn_stat': '最小/均/P95',
+		'wp.dist_dns': 'DNS 均/峰',
+		'wp.dist_proxy': '代理 均/P95',
+		'wp.dist_drops': '12m 丢包增量',
+		'wp.grade_stable': '稳定',
+		'wp.grade_jitter': '波动',
+		'wp.grade_degraded': '降级',
+		'wp.no_ip_changes': '暂无 IP 变更',
+		'wp.ip_rotated': '{kind} {time}',
+		'wp.avg_guide': '均值 {val} ms'
 	},
 
 	en: {
@@ -469,7 +486,24 @@ var DICT = {
 		'logs.src_system': 'System',
 		'logs.confirm_clear': 'Clear all event logs?',
 		'logs.cleared': 'Event logs cleared',
-		'logs.exported': 'Exported {count} log entries'
+		'logs.exported': 'Exported {count} log entries',
+
+		// WAN Latency (wan_pulse)
+		'wp.leg_cn': 'CN RTT',
+		'wp.leg_dns': 'DNS',
+		'wp.leg_proxy': 'Proxy',
+		'wp.leg_loss': 'Loss',
+		'wp.dist_cn': 'CN RTT',
+		'wp.dist_cn_stat': 'Min/Avg/P95',
+		'wp.dist_dns': 'DNS Avg/Max',
+		'wp.dist_proxy': 'Proxy Avg/P95',
+		'wp.dist_drops': '12m ΔDrops',
+		'wp.grade_stable': 'Stable',
+		'wp.grade_jitter': 'Jitter',
+		'wp.grade_degraded': 'Degraded',
+		'wp.no_ip_changes': 'No IP changes',
+		'wp.ip_rotated': '{kind} @ {time}',
+		'wp.avg_guide': 'Avg {val} ms'
 	}
 };
 

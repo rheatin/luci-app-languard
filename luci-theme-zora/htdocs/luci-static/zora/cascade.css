@@ -7391,21 +7391,23 @@ html[data-darkmode="true"] {
 	}
 
 	/* 1. WAN Pulse */
+	#zora-wp-body {
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
+		gap: 10px;
+		height: 100%;
+	}
 	.zora-wp-kpis {
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
 		gap: 0;
 		border-bottom: 1px solid var(--hairline);
 		padding-bottom: 6px;
-		margin-bottom: 8px;
-	}
-	@media (max-width: 680px) {
-		.zora-wp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-		.zora-wp-kpi:nth-child(odd) { border-left: none; padding-left: 2px; }
-		.zora-wp-kpi:nth-child(n+3) { border-top: 1px solid var(--hairline); }
+		flex-shrink: 0;
 	}
 	.zora-wp-kpi {
-		padding: 6px 10px;
+		padding: 4px 10px;
 		border-radius: 0;
 		background: transparent;
 		border: none;
@@ -7422,13 +7424,14 @@ html[data-darkmode="true"] {
 	}
 	.zora-wp-kpi .zora-kpi-val.is-muted { color: var(--ink-muted); font-weight: 500; }
 	.zora-wp-chart-wrap {
-		padding: 4px 2px 2px;
+		padding: 2px 2px 0;
 		border-radius: 0;
 		background: transparent;
 		border: none;
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: 5px;
+		flex-shrink: 0;
 	}
 	.zora-wp-chart-head {
 		display: flex;
@@ -7439,6 +7442,13 @@ html[data-darkmode="true"] {
 	}
 	.zora-wp-legend { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--ink-secondary); }
 	.zora-wp-leg-item { display: inline-flex; align-items: center; gap: 4px; }
+	.zora-wp-leg-dash {
+		width: 11px;
+		height: 0;
+		border-top: 1.6px dashed var(--proxy-down);
+		display: inline-block;
+		flex-shrink: 0;
+	}
 	.zora-wp-plot {
 		display: flex;
 		align-items: stretch;
@@ -7466,12 +7476,12 @@ html[data-darkmode="true"] {
 	.zora-wp-svg-stage {
 		position: relative;
 		width: 100%;
-		height: 76px;
+		height: 92px;
 		overflow: visible;
 	}
 	.zora-wp-svg {
 		width: 100%;
-		height: 76px;
+		height: 92px;
 		display: block;
 	}
 	.zora-wan-live-dot {
@@ -7494,6 +7504,193 @@ html[data-darkmode="true"] {
 		justify-content: space-between;
 		font-size: 11px;
 		color: var(--ink-muted);
+	}
+	.zora-wp-dist {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 8px;
+		flex-shrink: 0;
+	}
+	.zora-wp-dist-cell {
+		padding: 7px 9px;
+		border-radius: 11px;
+		background: var(--surface-well);
+		border: 1px solid var(--hairline);
+		box-shadow: var(--well-shadow);
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+	.zora-wp-dist-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		min-width: 0;
+	}
+	.zora-wp-dist-lbl {
+		font-size: 10.5px;
+		font-weight: 500;
+		letter-spacing: 0.008em;
+		color: var(--ink-muted);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		min-width: 0;
+	}
+	.zora-wp-dist-meta {
+		font-size: 10px;
+		color: var(--ink-muted);
+		white-space: nowrap;
+		flex-shrink: 0;
+		opacity: 0.86;
+	}
+	.zora-wp-dist-val {
+		font-size: 12.5px;
+		font-weight: 600;
+		letter-spacing: -0.02em;
+		line-height: 1.24;
+		color: var(--ink-primary);
+		font-variant-numeric: tabular-nums;
+		font-feature-settings: "tnum", "cv02", "cv03", "cv04", "cv11";
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	html[data-zora-mode="dark"] .zora-wp-dist-val,
+	html[data-darkmode="true"] .zora-wp-dist-val {
+		letter-spacing: -0.024em;
+	}
+	.zora-wp-dist-val.is-warn { color: var(--warn); }
+	.bento-w-4 .zora-wp-dist-cell { padding: 6px 7px; }
+	.bento-w-4 .zora-wp-dist-val { font-size: 11.5px; }
+	.zora-wp-grade {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 6px;
+		border-radius: 999px;
+		font-size: 10px;
+		font-weight: 600;
+		line-height: 1.35;
+		letter-spacing: 0.01em;
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+	.zora-wp-grade.is-ok {
+		color: var(--ok);
+		background: var(--ok-soft);
+	}
+	.zora-wp-grade.is-warn {
+		color: var(--warn);
+		background: var(--warn-soft);
+	}
+	.zora-wp-grade.is-danger {
+		color: var(--danger);
+		background: var(--danger-soft);
+	}
+	.zora-wp-wanbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		padding: 6px 10px;
+		border-radius: 11px;
+		background: var(--surface-well);
+		border: 1px solid var(--hairline);
+		box-shadow: var(--well-shadow);
+		min-width: 0;
+		flex-shrink: 0;
+	}
+	.zora-wp-wanbar-left,
+	.zora-wp-wanbar-right {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+	}
+	.zora-wp-wanbar-right {
+		flex-shrink: 0;
+	}
+	.zora-wp-dev-pill {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 6px;
+		border-radius: 6px;
+		font-size: 10.5px;
+		font-weight: 600;
+		color: var(--ink-secondary);
+		background: var(--pill-flat-bg);
+		border: 1px solid var(--pill-flat-border);
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+	.zora-wp-ip {
+		font-size: 11.5px;
+		font-weight: 500;
+		color: var(--ink-primary);
+		letter-spacing: -0.012em;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		min-width: 0;
+	}
+	.zora-wp-v6-pill {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 5px;
+		border-radius: 6px;
+		font-size: 10px;
+		font-weight: 600;
+		color: var(--accent);
+		background: var(--accent-soft);
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+	.zora-wp-chg,
+	.zora-wp-nochg {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 11px;
+		color: var(--ink-muted);
+		white-space: nowrap;
+	}
+	.zora-wp-chg {
+		color: var(--ink-secondary);
+	}
+	.zora-wp-ok-dot,
+	.zora-wp-chg-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		flex-shrink: 0;
+	}
+	.zora-wp-ok-dot { background: var(--ok); }
+	.zora-wp-chg-dot { background: var(--accent); }
+	.zora-wp-chg-cnt {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 16px;
+		height: 16px;
+		padding: 0 4px;
+		border-radius: 999px;
+		font-size: 10px;
+		font-weight: 600;
+		color: var(--accent);
+		background: var(--accent-soft);
+	}
+	@media (max-width: 680px) {
+		#zora-wp-body { height: auto; justify-content: flex-start; }
+		.zora-wp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.zora-wp-kpi:nth-child(odd) { border-left: none; padding-left: 2px; }
+		.zora-wp-kpi:nth-child(n+3) { border-top: 1px solid var(--hairline); }
+		.zora-wp-svg-stage,
+		.zora-wp-svg { height: 82px; }
+		.zora-wp-dist { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+		.zora-wp-wanbar { flex-wrap: wrap; gap: 6px 10px; }
+		.zora-wp-wanbar-right { flex-shrink: 1; }
 	}
 
 	/* 2. Proxy Ledger */
