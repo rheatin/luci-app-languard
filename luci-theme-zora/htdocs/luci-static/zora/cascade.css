@@ -372,6 +372,10 @@ svg {
 	--rail-shadow:
 		0 0 0 1px rgba(0, 0, 0, 0.095),
 		0 14px 30px -14px rgba(0, 0, 0, 0.20);
+	/* Topbar drop shadow must stay inside the 12px gap above the first card row, else it dims their top specular rim */
+	--topbar-shadow:
+		0 0 0 1px rgba(0, 0, 0, 0.095),
+		0 6px 14px -10px rgba(0, 0, 0, 0.20);
 	--dock-shadow:
 		0 0 0 1px rgba(0, 0, 0, 0.105),
 		0 18px 38px -12px rgba(0, 0, 0, 0.24);
@@ -493,6 +497,11 @@ html[data-darkmode="true"] {
 		inset 0 -10px 14px -10px rgba(255, 255, 255, 0.068),
 		0 0 0 1px rgba(0, 0, 0, 0.52),
 		0 16px 34px -16px rgba(0, 0, 0, 0.66);
+	--topbar-shadow:
+		inset 0 10px 14px -10px rgba(255, 255, 255, 0.095),
+		inset 0 -10px 14px -10px rgba(255, 255, 255, 0.068),
+		0 0 0 1px rgba(0, 0, 0, 0.52),
+		0 6px 14px -10px rgba(0, 0, 0, 0.66);
 	--dock-shadow:
 		inset 0 10px 14px -10px rgba(255, 255, 255, 0.11),
 		inset 0 -8px 12px -10px rgba(255, 255, 255, 0.08),
@@ -656,7 +665,7 @@ html[data-darkmode="true"] {
 	z-index: -1;
 	pointer-events: none;
 	background: var(--rail-fill);
-	box-shadow: var(--rail-shadow);
+	box-shadow: var(--topbar-shadow);
 	backdrop-filter: var(--glass-blur-2);
 	-webkit-backdrop-filter: var(--glass-blur-2);
 }
