@@ -105,6 +105,87 @@ function fmtBytesCompact(n) {
 	return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + u[i];
 }
 
+function prefersReducedMotion() {
+	return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function cancelTween(store, key) {
+	if (!store || !store[key]) return;
+	if (store[key].raf) cancelAnimationFrame(store[key].raf);
+	delete store[key];
+}
+
+function cancelTweensWithPrefix(store, prefix) {
+	if (!store) return;
+	var keys = Object.keys(store);
+	for (var i = 0; i < keys.length; i++) {
+		var k = keys[i];
+		if (k.indexOf(prefix) === 0) {
+			if (store[k] && store[k].raf) cancelAnimationFrame(store[k].raf);
+			delete store[k];
+		}
+	}
+}
+
+function cancelAllTweens(store) {
+	if (!store) return;
+	var keys = Object.keys(store);
+	for (var i = 0; i < keys.length; i++) {
+		var k = keys[i];
+		if (store[k] && store[k].raf) cancelAnimationFrame(store[k].raf);
+		delete store[k];
+	}
+}
+
+function tweenNum(store, key, el, targetVal, fmtFn, durMs) {
+	if (!el || !store) return;
+	var target = Number(targetVal);
+	if (!isFinite(target)) target = 0;
+	var prev = store[key];
+	if (prev && prev.raf) {
+		cancelAnimationFrame(prev.raf);
+		prev.raf = 0;
+	}
+	if (!prev || typeof prev.cur !== 'number' || prev.el !== el ||
+		prefersReducedMotion() || document.hidden || Math.abs(target - prev.cur) < 1e-6) {
+		store[key] = { cur: target, raf: 0, el: el };
+		var immediateTxt = String(fmtFn(target));
+		if (el.textContent !== immediateTxt) el.textContent = immediateTxt;
+		return;
+	}
+	var from = prev.cur;
+	var dur = (typeof durMs === 'number' && durMs > 0) ? durMs : 260;
+	var start = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
+	var state = { cur: from, raf: 0, el: el };
+	store[key] = state;
+	var step = function(now) {
+		if (store[key] !== state) return;
+		if (document.hidden || !el.isConnected) {
+			state.cur = target;
+			state.raf = 0;
+			if (el.isConnected) {
+				var snapTxt = String(fmtFn(target));
+				if (el.textContent !== snapTxt) el.textContent = snapTxt;
+			}
+			return;
+		}
+		if (!start) start = now;
+		var t = Math.min(1, Math.max(0, (now - start) / dur));
+		var eased = 1 - Math.pow(1 - t, 3);
+		var val = (t >= 1) ? target : (from + (target - from) * eased);
+		state.cur = val;
+		var txt = String(fmtFn(val));
+		if (el.textContent !== txt) el.textContent = txt;
+		if (t < 1) {
+			state.raf = requestAnimationFrame(step);
+		} else {
+			state.cur = target;
+			state.raf = 0;
+		}
+	};
+	state.raf = requestAnimationFrame(step);
+}
+
 // Apple Screen-Time harmonious 6-color studio palette (Top 5 apps + muted Other)
 var DA_PALETTE = ['#0A84FF', '#30B0C7', '#34C759', '#FF9F0A', '#AF52DE', '#8E8E93'];
 
@@ -370,6 +451,10 @@ return view.extend({
 		this._inspAppsMetric = 'bytes';
 		this._inspAppsToken = 0;
 		this._inspEpToken = 0;
+		this._tweens = {};
+		this._uptimeBaseSec = null;
+		this._uptimeSyncedAt = 0;
+		this._uptimeTimer = null;
 
 		this.dash = {};
 		this.trafficClients = {};
@@ -622,7 +707,13 @@ return view.extend({
 			if (slowSeq === self._slowReqSeq) {
 				self.selfcheck = {};
 				if (dashIdx >= 0) self.dash = res[dashIdx] || {};
-				if (healthIdx >= 0) self.health = res[healthIdx] || {};
+				if (healthIdx >= 0) {
+					self.health = res[healthIdx] || {};
+					var hGw = self.health.gateway || {};
+					var hSys = self.health.system || {};
+					var freshUp = (hGw.uptime_s != null) ? hGw.uptime_s : ((hSys.uptime_s != null) ? hSys.uptime_s : (self.dash && self.dash.uptime_s));
+					if (freshUp != null) self.syncUptimeClock(freshUp);
+				}
 				if (invIdx >= 0) {
 					self.devInv = (res[invIdx] && res[invIdx].devices) || [];
 					self.rebuildDevInvIndex();
@@ -907,6 +998,7 @@ return view.extend({
 
 	rebuildBentoGrid: function() {
 		var self = this;
+		cancelAllTweens(this._tweens);
 		this.gridEl.innerHTML = '';
 		this.cardEls = {};
 
@@ -1992,8 +2084,8 @@ return view.extend({
 		var dnEl = this.byId('zora-wan-dn');
 		var upEl = this.byId('zora-wan-up');
 		var modeEl = this.byId('zora-wan-mode');
-		if (dnEl) dnEl.textContent = fmtRate(s.dn_bps);
-		if (upEl) upEl.textContent = fmtRate(s.up_bps);
+		if (dnEl) tweenNum(this._tweens, 'wan-dn', dnEl, Number(s.dn_bps) || 0, fmtRate, 260);
+		if (upEl) tweenNum(this._tweens, 'wan-up', upEl, Number(s.up_bps) || 0, fmtRate, 260);
 		if (modeEl) modeEl.textContent = honkOn ? Ltxt('四维', '4-Way') : Ltxt('二维', '2-Way');
 
 		var rngBtn = this.byId('zora-cl-range-btn');
@@ -2062,28 +2154,78 @@ return view.extend({
 			var pPD = sumAll > 0 ? (pd * 100 / sumAll) : 0;
 			var pPU = sumAll > 0 ? (pu * 100 / sumAll) : 0;
 
-			var wanDirectLive = T('common.direct') + ' ↓ ' + fmtRate(s.direct_dn_bps || 0) + ' ↑ ' + fmtRate(s.direct_up_bps || 0);
-			var wanProxyLive = honkOn ? (' · ' + T('common.proxy') + ' ↓ ' + fmtRate(s.proxy_dn_bps || 0) + ' ↑ ' + fmtRate(s.proxy_up_bps || 0)) : '';
-
-			splitEl.innerHTML =
-				'<div class="split-metrics tabular">' +
-					'<span style="font-weight:600;color:var(--ink-primary);">' + esc(this.getRangeTotalPrefix()) + ' ' + fmtBytes(s.total_bytes || sumAll) + '</span>' +
-					'<span class="split-ct mono">' + wanDirectLive + wanProxyLive + ' · CT ' + Number(s.ct_count || 0) + ' / ' + (Number(s.ct_max || 0) || '--') + '</span>' +
-				'</div>' +
-				'<div class="split-track">' +
-					(pDD > 0 ? '<div class="split-seg is-dd" style="width:' + pDD.toFixed(2) + '%"></div>' : '') +
-					(pDU > 0 ? '<div class="split-seg is-du" style="width:' + pDU.toFixed(2) + '%"></div>' : '') +
-					(pPD > 0 ? '<div class="split-seg is-pd" style="width:' + pPD.toFixed(2) + '%"></div>' : '') +
-					(pPU > 0 ? '<div class="split-seg is-pu" style="width:' + pPU.toFixed(2) + '%"></div>' : '') +
-				'</div>' +
-				'<div class="split-metrics tabular">' +
-					'<div class="split-metric-group">' +
-						'<span class="split-metric"><span class="split-legend-dot" style="background:var(--direct-down)"></span>' + T('common.direct') + ' ↓ ' + fmtBytes(dd) + ' ↑ ' + fmtBytes(du) + '</span>' +
-						(honkOn
-							? '<span class="split-metric"><span class="split-legend-dot" style="background:var(--proxy-down)"></span>' + T('common.proxy') + ' ↓ ' + fmtBytes(pd) + ' ↑ ' + fmtBytes(pu) + '</span>'
-							: '') +
+			var splitSig = (honkOn ? '1' : '0') + ':' + zi18n.getLang();
+			if (splitEl.getAttribute('data-split-sig') !== splitSig) {
+				splitEl.innerHTML =
+					'<div class="split-metrics tabular">' +
+						'<span style="font-weight:600;color:var(--ink-primary);"><span data-sp="prefix"></span> <span class="tabular" data-sp="total"></span></span>' +
+						'<span class="split-ct mono tabular">' +
+							esc(T('common.direct')) + ' ↓ <span class="tabular" data-sp="dd-bps"></span> ↑ <span class="tabular" data-sp="du-bps"></span>' +
+							(honkOn ? (' · ' + esc(T('common.proxy')) + ' ↓ <span class="tabular" data-sp="pd-bps"></span> ↑ <span class="tabular" data-sp="pu-bps"></span>') : '') +
+							' · CT <span class="tabular" data-sp="ct"></span> / <span data-sp="ct-max"></span>' +
+						'</span>' +
 					'</div>' +
-				'</div>';
+					'<div class="split-track">' +
+						'<div class="split-seg is-dd" data-sp="seg-dd" style="width:0%"></div>' +
+						'<div class="split-seg is-du" data-sp="seg-du" style="width:0%"></div>' +
+						'<div class="split-seg is-pd" data-sp="seg-pd" style="width:0%"></div>' +
+						'<div class="split-seg is-pu" data-sp="seg-pu" style="width:0%"></div>' +
+					'</div>' +
+					'<div class="split-metrics tabular">' +
+						'<div class="split-metric-group">' +
+							'<span class="split-metric"><span class="split-legend-dot" style="background:var(--direct-down)"></span>' + esc(T('common.direct')) + ' ↓ <span class="tabular" data-sp="dd-b"></span> ↑ <span class="tabular" data-sp="du-b"></span></span>' +
+							(honkOn
+								? '<span class="split-metric"><span class="split-legend-dot" style="background:var(--proxy-down)"></span>' + esc(T('common.proxy')) + ' ↓ <span class="tabular" data-sp="pd-b"></span> ↑ <span class="tabular" data-sp="pu-b"></span></span>'
+								: '') +
+						'</div>' +
+					'</div>';
+				splitEl.setAttribute('data-split-sig', splitSig);
+				splitEl._refs = {
+					prefix: splitEl.querySelector('[data-sp="prefix"]'),
+					total: splitEl.querySelector('[data-sp="total"]'),
+					ddBps: splitEl.querySelector('[data-sp="dd-bps"]'),
+					duBps: splitEl.querySelector('[data-sp="du-bps"]'),
+					pdBps: splitEl.querySelector('[data-sp="pd-bps"]'),
+					puBps: splitEl.querySelector('[data-sp="pu-bps"]'),
+					ct: splitEl.querySelector('[data-sp="ct"]'),
+					ctMax: splitEl.querySelector('[data-sp="ct-max"]'),
+					segDD: splitEl.querySelector('[data-sp="seg-dd"]'),
+					segDU: splitEl.querySelector('[data-sp="seg-du"]'),
+					segPD: splitEl.querySelector('[data-sp="seg-pd"]'),
+					segPU: splitEl.querySelector('[data-sp="seg-pu"]'),
+					ddB: splitEl.querySelector('[data-sp="dd-b"]'),
+					duB: splitEl.querySelector('[data-sp="du-b"]'),
+					pdB: splitEl.querySelector('[data-sp="pd-b"]'),
+					puB: splitEl.querySelector('[data-sp="pu-b"]')
+				};
+			}
+			var sr = splitEl._refs;
+			if (sr) {
+				var prefTxt = this.getRangeTotalPrefix();
+				if (sr.prefix && sr.prefix.textContent !== prefTxt) sr.prefix.textContent = prefTxt;
+				tweenNum(this._tweens, 'sp-total', sr.total, Number(s.total_bytes || sumAll), fmtBytes, 260);
+				tweenNum(this._tweens, 'sp-dd-bps', sr.ddBps, Number(s.direct_dn_bps || 0), fmtRate, 260);
+				tweenNum(this._tweens, 'sp-du-bps', sr.duBps, Number(s.direct_up_bps || 0), fmtRate, 260);
+				if (honkOn) {
+					tweenNum(this._tweens, 'sp-pd-bps', sr.pdBps, Number(s.proxy_dn_bps || 0), fmtRate, 260);
+					tweenNum(this._tweens, 'sp-pu-bps', sr.puBps, Number(s.proxy_up_bps || 0), fmtRate, 260);
+				}
+				tweenNum(this._tweens, 'sp-ct', sr.ct, Number(s.ct_count || 0), Math.round, 260);
+				var ctMaxTxt = String(Number(s.ct_max || 0) || '--');
+				if (sr.ctMax && sr.ctMax.textContent !== ctMaxTxt) sr.ctMax.textContent = ctMaxTxt;
+				if (sr.segDD) { sr.segDD.style.width = pDD.toFixed(2) + '%'; sr.segDD.style.display = pDD > 0 ? '' : 'none'; }
+				if (sr.segDU) { sr.segDU.style.width = pDU.toFixed(2) + '%'; sr.segDU.style.display = pDU > 0 ? '' : 'none'; }
+				if (sr.segPD) { sr.segPD.style.width = pPD.toFixed(2) + '%'; sr.segPD.style.display = pPD > 0 ? '' : 'none'; }
+				if (sr.segPU) { sr.segPU.style.width = pPU.toFixed(2) + '%'; sr.segPU.style.display = pPU > 0 ? '' : 'none'; }
+				var ddBTxt = fmtBytes(dd), duBTxt = fmtBytes(du);
+				if (sr.ddB && sr.ddB.textContent !== ddBTxt) sr.ddB.textContent = ddBTxt;
+				if (sr.duB && sr.duB.textContent !== duBTxt) sr.duB.textContent = duBTxt;
+				if (honkOn) {
+					var pdBTxt = fmtBytes(pd), puBTxt = fmtBytes(pu);
+					if (sr.pdB && sr.pdB.textContent !== pdBTxt) sr.pdB.textContent = pdBTxt;
+					if (sr.puB && sr.puB.textContent !== puBTxt) sr.puB.textContent = puBTxt;
+				}
+			}
 		}
 
 		if (isFastTick && ((listEl.matches && listEl.matches(':active')) || (document.activeElement && listEl.contains(document.activeElement))))
@@ -2220,6 +2362,7 @@ return view.extend({
 
 		var shown = filtered.slice(0, cfg.h >= 3 ? 60 : 18);
 		if (!shown.length) {
+			cancelTweensWithPrefix(this._tweens, 'cl-');
 			listEl.innerHTML = '<div class="clients-empty">' + (q || self.clientsFilter !== 'all'
 				? Ltxt('当前筛选条件下暂无匹配终端', 'No matching clients for current filter')
 				: Ltxt('暂无活跃终端数据（等待采样或设备上线）', 'No active client telemetry yet')) + '</div>';
@@ -2234,85 +2377,322 @@ return view.extend({
 		}
 
 		var rangeTag = this.getRangeLabel();
+		var directLbl = T('common.direct');
+		var proxyLbl = T('common.proxy');
+		var offlineLbl = T('common.offline');
+		var idleLbl = Ltxt('空闲 · 0 B/s', 'Idle · 0 B/s');
 
-		listEl.innerHTML = shown.map(function(d) {
-			var tot = d.total;
-			var proxy = honkOn ? d.proxy : 0;
-			var liveBps = d.dn_bps + d.up_bps;
-			var directLive = d.direct_dn_bps + d.direct_up_bps;
-			var proxyLive = honkOn ? (d.proxy_dn_bps + d.proxy_up_bps) : 0;
+		var usedKeys = {};
+		var shownKeys = new Array(shown.length);
+		var keepMap = {};
+		for (var ki = 0; ki < shown.length; ki++) {
+			var kd = shown[ki];
+			var baseKey = (kd.mac ? String(kd.mac).toLowerCase() : '') || String(kd.ip || '') || ('dev-' + ki);
+			var cKey = usedKeys[baseKey] ? (baseKey + '#' + ki) : baseKey;
+			usedKeys[baseKey] = true;
+			shownKeys[ki] = cKey;
+			keepMap[cKey] = true;
+		}
 
-			var dimVal = d[scaleDim];
-			var fillPct = dimVal > 0 ? Math.max(8, Math.min(100, Math.round(dimVal * 100 / maxDim))) : 0;
-			var segSum = d.direct_dn + d.direct_up + (honkOn ? (d.proxy_dn + d.proxy_up) : 0);
-			var pDD = segSum > 0 ? (d.direct_dn * 100 / segSum) : 0;
-			var pDU = segSum > 0 ? (d.direct_up * 100 / segSum) : 0;
-			var pPD = (honkOn && segSum > 0) ? (d.proxy_dn * 100 / segSum) : 0;
-			var pPU = (honkOn && segSum > 0) ? (d.proxy_up * 100 / segSum) : 0;
-
-			var r = d.rule;
-			var hasRule = !!(r && r.enabled !== false && ((r.down_mbps || 0) > 0 || (r.up_mbps || 0) > 0 || (r.ct_limit || 0) > 0));
-			var statusPill = '';
-			if (d.blocked) {
-				statusPill = '<button type="button" class="flow-status-pill is-blocked" style="cursor:pointer;" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" title="' + esc(Ltxt('点击打开设备详情解除断网', 'Click to inspect & unblock')) + '"><span class="pill-mini-dot"></span>' + Ltxt('已断网', 'Blocked') + '</button>';
-			} else if (hasRule) {
-				var limTxt = (r.down_mbps || 0) > 0 ? ('↓' + r.down_mbps + 'M') : ((r.up_mbps || 0) > 0 ? ('↑' + r.up_mbps + 'M') : ('CT ' + r.ct_limit));
-				statusPill = '<button type="button" class="flow-status-pill is-limit-glass" data-limit-ip="' + esc(d.ip) + '" data-limit-mac="' + esc(d.mac) + '"><span class="pill-mini-dot"></span>' + Ltxt('限速 ', 'Limit ') + esc(limTxt) + '</button>';
-			} else if (d.is_new) {
-				statusPill = '<button type="button" class="flow-status-pill is-new" style="cursor:pointer;" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" title="' + esc(Ltxt('点击打开设备详情审核准入', 'Click to inspect & review device')) + '"><span class="pill-mini-dot"></span>' + Ltxt('待准入', 'Pending') + '</button>';
+		var nodeByKey = {};
+		var staleNodes = [];
+		var children = listEl.children;
+		for (var ci = 0; ci < children.length; ci++) {
+			var ch = children[ci];
+			var ek = ch.getAttribute ? ch.getAttribute('data-client-key') : '';
+			if (ek && keepMap[ek] && !nodeByKey[ek] && ch._refs) {
+				nodeByKey[ek] = ch;
+			} else {
+				staleNodes.push(ch);
 			}
+		}
+		for (var si = 0; si < staleNodes.length; si++) {
+			var stale = staleNodes[si];
+			var sk = stale.getAttribute ? stale.getAttribute('data-client-key') : '';
+			if (sk && !keepMap[sk]) {
+				cancelTween(this._tweens, 'cl-dn:' + sk);
+				cancelTween(this._tweens, 'cl-up:' + sk);
+			}
+			if (stale.parentNode === listEl) listEl.removeChild(stale);
+		}
 
-			var isOffline = (d.online === false && liveBps === 0);
-			var rateHtml = liveBps > 0
-				? ('<span class="client-state-dot is-active" aria-hidden="true"></span>↓ ' + fmtRate(d.dn_bps) + ' · ↑ ' + fmtRate(d.up_bps))
-				: (isOffline
-					? '<span class="is-offline"><span class="client-state-dot is-offline" aria-hidden="true"></span>' + esc(T('common.offline')) + '</span>'
-					: '<span class="is-idle"><span class="client-state-dot is-idle" aria-hidden="true"></span>' + Ltxt('空闲 · 0 B/s', 'Idle · 0 B/s') + '</span>');
-			var rateTip = (honkOn && liveBps > 0 && (directLive > 0 || proxyLive > 0))
-				? (T('common.direct') + ' ' + fmtRate(directLive) + ' · ' + T('common.proxy') + ' ' + fmtRate(proxyLive))
-				: '';
+		for (var idx = 0; idx < shown.length; idx++) {
+			var d = shown[idx];
+			var key = shownKeys[idx];
+			var el = nodeByKey[key];
+			if (!el) {
+				el = this._createClientCardEl(key);
+			}
+			this._patchClientCardEl(el, key, d, maxDim, scaleDim, honkOn, rangeTag, directLbl, proxyLbl, offlineLbl, idleLbl);
+			var curAtIdx = listEl.children[idx];
+			if (curAtIdx !== el) {
+				listEl.insertBefore(el, curAtIdx || null);
+			}
+		}
+	},
 
-			var dispName = zrpc.stripEmoji(d.name) || d.ip || d.mac;
-			var subCompact = (d.ip ? esc(d.ip) : (d.mac ? esc(d.mac) : '-')) + ' · ' + d.conns + ' CT';
-			var fullTip = [dispName, d.ip, d.mac, d.conns + ' CT'].filter(Boolean).join(' · ');
-			var splitTip = T('common.direct') + ' ' + fmtBytes(d.direct) + ' (↓ ' + fmtBytes(d.direct_dn) + ' · ↑ ' + fmtBytes(d.direct_up) + ')' +
-				(honkOn ? (' · ' + T('common.proxy') + ' ' + fmtBytes(proxy) + ' (↓ ' + fmtBytes(d.proxy_dn) + ' · ↑ ' + fmtBytes(d.proxy_up) + ')') : '');
-
-			return '<div class="client-card' + (isOffline ? ' is-offline' : '') + '" role="button" tabindex="0" title="' + esc(fullTip) + '" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" data-total="' + d.total + '" data-direct="' + d.direct + '" data-proxy="' + proxy + '" data-live="' + liveBps + '">' +
-				'<div class="client-id">' +
-					zicons.deviceBadgeHTML(self.devInfoFor(d), 32, 'is-hero') +
-					'<div class="client-id-text">' +
-						'<span class="client-name">' + esc(dispName) + '</span>' +
-						'<span class="client-sub mono tabular">' + subCompact + '</span>' +
-					'</div>' +
+	_createClientCardEl: function(key) {
+		var el = document.createElement('div');
+		el.className = 'client-card';
+		el.setAttribute('role', 'button');
+		el.setAttribute('tabindex', '0');
+		el.setAttribute('data-client-key', key);
+		el.innerHTML =
+			'<div class="client-id">' +
+				'<span class="zora-ico-badge is-hero" aria-hidden="true"></span>' +
+				'<div class="client-id-text">' +
+					'<span class="client-name"></span>' +
+					'<span class="client-sub mono tabular"></span>' +
 				'</div>' +
-				'<div class="client-bar-zone client-mid">' +
-					'<div class="client-bar-top">' +
-						'<div class="luminous-track" aria-hidden="true">' +
-							(fillPct > 0
-								? '<div class="luminous-fill' + (d.blocked ? ' is-blocked' : '') + '" style="width:' + fillPct + '%">' +
-									(pDD > 0 ? '<span class="seg-dd" style="width:' + pDD.toFixed(2) + '%"></span>' : '') +
-									(pDU > 0 ? '<span class="seg-du" style="width:' + pDU.toFixed(2) + '%"></span>' : '') +
-									(pPD > 0 ? '<span class="seg-pd" style="width:' + pPD.toFixed(2) + '%"></span>' : '') +
-									(pPU > 0 ? '<span class="seg-pu" style="width:' + pPU.toFixed(2) + '%"></span>' : '') +
-								  '</div>'
-								: '') +
+			'</div>' +
+			'<div class="client-bar-zone client-mid">' +
+				'<div class="client-bar-top">' +
+					'<div class="luminous-track" aria-hidden="true">' +
+						'<div class="luminous-fill" style="width:0%">' +
+							'<span class="seg-dd" style="width:0%;display:none"></span>' +
+							'<span class="seg-du" style="width:0%;display:none"></span>' +
+							'<span class="seg-pd" style="width:0%;display:none"></span>' +
+							'<span class="seg-pu" style="width:0%;display:none"></span>' +
 						'</div>' +
-						statusPill +
-					'</div>' +
-					'<div class="client-split-meta tabular" title="' + esc(splitTip) + '">' +
-						'<span class="client-split-item"><span class="split-dot is-dir"></span><span class="client-split-k">' + T('common.direct') + '</span> <strong class="tabular">' + fmtBytes(d.direct) + '</strong><span class="client-split-sub tabular">↓' + fmtBytesCompact(d.direct_dn) + ' ↑' + fmtBytesCompact(d.direct_up) + '</span></span>' +
-						(honkOn
-							? '<span class="client-split-item"><span class="split-dot is-prx"></span><span class="client-split-k">' + T('common.proxy') + '</span> <strong class="tabular">' + fmtBytes(proxy) + '</strong><span class="client-split-sub tabular">↓' + fmtBytesCompact(d.proxy_dn) + ' ↑' + fmtBytesCompact(d.proxy_up) + '</span></span>'
-							: '') +
 					'</div>' +
 				'</div>' +
-				'<div class="client-metrics tabular">' +
-					'<div class="client-rate tabular"' + (rateTip ? (' title="' + esc(rateTip) + '"') : '') + '>' + rateHtml + '</div>' +
-					'<div class="client-total tabular">' + esc(rangeTag) + ' ' + fmtBytes(tot) + '<span class="client-chevron" aria-hidden="true">' + SVG_CHEVRON_RIGHT + '</span></div>' +
+				'<div class="client-split-meta tabular">' +
+					'<span class="client-split-item" data-cl="dir-item"><span class="split-dot is-dir"></span><span class="client-split-k" data-cl="dir-k"></span> <strong class="tabular" data-cl="dir-v"></strong><span class="client-split-sub tabular" data-cl="dir-sub"></span></span>' +
+					'<span class="client-split-item" data-cl="prx-item"><span class="split-dot is-prx"></span><span class="client-split-k" data-cl="prx-k"></span> <strong class="tabular" data-cl="prx-v"></strong><span class="client-split-sub tabular" data-cl="prx-sub"></span></span>' +
 				'</div>' +
+			'</div>' +
+			'<div class="client-metrics tabular">' +
+				'<div class="client-rate tabular">' +
+					'<span class="client-state-dot is-idle" aria-hidden="true"></span>' +
+					'<span class="client-rate-live" style="display:none">↓ <span class="tabular" data-cl="r-dn"></span> · ↑ <span class="tabular" data-cl="r-up"></span></span>' +
+					'<span class="is-idle" data-cl="r-state"></span>' +
+				'</div>' +
+				'<div class="client-total tabular"><span data-cl="tot-txt"></span><span class="client-chevron" aria-hidden="true">' + SVG_CHEVRON_RIGHT + '</span></div>' +
 			'</div>';
-		}).join('');
+
+		el._refs = {
+			idWrap: el.querySelector('.client-id'),
+			badgeEl: el.querySelector('.client-id').firstElementChild,
+			badgeSig: '',
+			nameEl: el.querySelector('.client-name'),
+			subEl: el.querySelector('.client-sub'),
+			barTop: el.querySelector('.client-bar-top'),
+			fillEl: el.querySelector('.luminous-fill'),
+			segDD: el.querySelector('.seg-dd'),
+			segDU: el.querySelector('.seg-du'),
+			segPD: el.querySelector('.seg-pd'),
+			segPU: el.querySelector('.seg-pu'),
+			pillEl: null,
+			pillSig: '',
+			splitMeta: el.querySelector('.client-split-meta'),
+			dirK: el.querySelector('[data-cl="dir-k"]'),
+			dirV: el.querySelector('[data-cl="dir-v"]'),
+			dirSub: el.querySelector('[data-cl="dir-sub"]'),
+			prxItem: el.querySelector('[data-cl="prx-item"]'),
+			prxK: el.querySelector('[data-cl="prx-k"]'),
+			prxV: el.querySelector('[data-cl="prx-v"]'),
+			prxSub: el.querySelector('[data-cl="prx-sub"]'),
+			rateWrap: el.querySelector('.client-rate'),
+			rateDot: el.querySelector('.client-state-dot'),
+			rateLive: el.querySelector('.client-rate-live'),
+			rateDn: el.querySelector('[data-cl="r-dn"]'),
+			rateUp: el.querySelector('[data-cl="r-up"]'),
+			rateState: el.querySelector('[data-cl="r-state"]'),
+			totTxt: el.querySelector('[data-cl="tot-txt"]')
+		};
+		return el;
+	},
+
+	_patchClientCardEl: function(el, key, d, maxDim, scaleDim, honkOn, rangeTag, directLbl, proxyLbl, offlineLbl, idleLbl) {
+		var refs = el._refs;
+		el._dev = d;
+
+		var tot = d.total;
+		var proxy = honkOn ? d.proxy : 0;
+		var liveBps = d.dn_bps + d.up_bps;
+		var directLive = d.direct_dn_bps + d.direct_up_bps;
+		var proxyLive = honkOn ? (d.proxy_dn_bps + d.proxy_up_bps) : 0;
+
+		var dimVal = d[scaleDim];
+		var fillPct = dimVal > 0 ? Math.max(8, Math.min(100, Math.round(dimVal * 100 / maxDim))) : 0;
+		var segSum = d.direct_dn + d.direct_up + (honkOn ? (d.proxy_dn + d.proxy_up) : 0);
+		var pDD = segSum > 0 ? (d.direct_dn * 100 / segSum) : 0;
+		var pDU = segSum > 0 ? (d.direct_up * 100 / segSum) : 0;
+		var pPD = (honkOn && segSum > 0) ? (d.proxy_dn * 100 / segSum) : 0;
+		var pPU = (honkOn && segSum > 0) ? (d.proxy_up * 100 / segSum) : 0;
+
+		var isOffline = (d.online === false && liveBps === 0);
+		el.classList.toggle('is-offline', isOffline);
+		el.classList.toggle('is-active', liveBps > 0);
+
+		var dispName = zrpc.stripEmoji(d.name) || d.ip || d.mac;
+		var subCompact = (d.ip ? d.ip : (d.mac ? d.mac : '-')) + ' · ' + d.conns + ' CT';
+		var fullTip = [dispName, d.ip, d.mac, d.conns + ' CT'].filter(Boolean).join(' · ');
+
+		if (el.getAttribute('title') !== fullTip) el.setAttribute('title', fullTip);
+		if (el.getAttribute('data-open-ip') !== (d.ip || '')) el.setAttribute('data-open-ip', d.ip || '');
+		if (el.getAttribute('data-open-mac') !== (d.mac || '')) el.setAttribute('data-open-mac', d.mac || '');
+		el.setAttribute('data-total', String(d.total));
+		el.setAttribute('data-direct', String(d.direct));
+		el.setAttribute('data-proxy', String(proxy));
+		el.setAttribute('data-live', String(liveBps));
+
+		var devInfo = this.devInfoFor(d);
+		var badgeSig = [devInfo.icon, devInfo.device_type, devInfo.vendor, devInfo.name].join('|');
+		if (refs.badgeSig !== badgeSig) {
+			refs.badgeSig = badgeSig;
+			var tmp = document.createElement('div');
+			tmp.innerHTML = zicons.deviceBadgeHTML(devInfo, 32, 'is-hero');
+			var newBadge = tmp.firstElementChild;
+			if (newBadge && refs.badgeEl && refs.badgeEl.parentNode === refs.idWrap) {
+				refs.idWrap.replaceChild(newBadge, refs.badgeEl);
+				refs.badgeEl = newBadge;
+			}
+		}
+
+		if (refs.nameEl.textContent !== dispName) refs.nameEl.textContent = dispName;
+		if (refs.subEl.textContent !== subCompact) refs.subEl.textContent = subCompact;
+
+		var fillW = fillPct + '%';
+		if (refs.fillEl.style.width !== fillW) refs.fillEl.style.width = fillW;
+		refs.fillEl.style.opacity = fillPct > 0 ? '' : '0';
+		refs.fillEl.classList.toggle('is-blocked', !!d.blocked);
+		refs.segDD.style.width = pDD.toFixed(2) + '%';
+		refs.segDD.style.display = pDD > 0 ? '' : 'none';
+		refs.segDU.style.width = pDU.toFixed(2) + '%';
+		refs.segDU.style.display = pDU > 0 ? '' : 'none';
+		refs.segPD.style.width = pPD.toFixed(2) + '%';
+		refs.segPD.style.display = pPD > 0 ? '' : 'none';
+		refs.segPU.style.width = pPU.toFixed(2) + '%';
+		refs.segPU.style.display = pPU > 0 ? '' : 'none';
+
+		var r = d.rule;
+		var hasRule = !!(r && r.enabled !== false && ((r.down_mbps || 0) > 0 || (r.up_mbps || 0) > 0 || (r.ct_limit || 0) > 0));
+		var pillKind = d.blocked ? 'blocked' : (hasRule ? 'limit' : (d.is_new ? 'new' : ''));
+		var limTxt = hasRule ? ((r.down_mbps || 0) > 0 ? ('↓' + r.down_mbps + 'M') : ((r.up_mbps || 0) > 0 ? ('↑' + r.up_mbps + 'M') : ('CT ' + r.ct_limit))) : '';
+		var pillSig = pillKind ? (pillKind + '|' + limTxt + '|' + (d.ip || '') + '|' + (d.mac || '') + '|' + zi18n.getLang()) : '';
+		if (refs.pillSig !== pillSig) {
+			refs.pillSig = pillSig;
+			if (refs.pillEl && refs.pillEl.parentNode === refs.barTop) {
+				refs.barTop.removeChild(refs.pillEl);
+				refs.pillEl = null;
+			}
+			if (pillKind) {
+				var pBtn = document.createElement('button');
+				pBtn.type = 'button';
+				if (pillKind === 'blocked') {
+					pBtn.className = 'flow-status-pill is-blocked';
+					pBtn.style.cursor = 'pointer';
+					pBtn.setAttribute('data-open-ip', d.ip || '');
+					pBtn.setAttribute('data-open-mac', d.mac || '');
+					pBtn.title = Ltxt('点击打开设备详情解除断网', 'Click to inspect & unblock');
+					pBtn.innerHTML = '<span class="pill-mini-dot"></span>' + Ltxt('已断网', 'Blocked');
+				} else if (pillKind === 'limit') {
+					pBtn.className = 'flow-status-pill is-limit-glass';
+					pBtn.setAttribute('data-limit-ip', d.ip || '');
+					pBtn.setAttribute('data-limit-mac', d.mac || '');
+					pBtn.innerHTML = '<span class="pill-mini-dot"></span>' + Ltxt('限速 ', 'Limit ') + esc(limTxt);
+				} else {
+					pBtn.className = 'flow-status-pill is-new';
+					pBtn.style.cursor = 'pointer';
+					pBtn.setAttribute('data-open-ip', d.ip || '');
+					pBtn.setAttribute('data-open-mac', d.mac || '');
+					pBtn.title = Ltxt('点击打开设备详情审核准入', 'Click to inspect & review device');
+					pBtn.innerHTML = '<span class="pill-mini-dot"></span>' + Ltxt('待准入', 'Pending');
+				}
+				refs.barTop.appendChild(pBtn);
+				refs.pillEl = pBtn;
+			}
+		}
+
+		var splitTip = directLbl + ' ' + fmtBytes(d.direct) + ' (↓ ' + fmtBytes(d.direct_dn) + ' · ↑ ' + fmtBytes(d.direct_up) + ')' +
+			(honkOn ? (' · ' + proxyLbl + ' ' + fmtBytes(proxy) + ' (↓ ' + fmtBytes(d.proxy_dn) + ' · ↑ ' + fmtBytes(d.proxy_up) + ')') : '');
+		if (refs.splitMeta.title !== splitTip) refs.splitMeta.title = splitTip;
+		if (refs.dirK.textContent !== directLbl) refs.dirK.textContent = directLbl;
+		var dirVTxt = fmtBytes(d.direct);
+		if (refs.dirV.textContent !== dirVTxt) refs.dirV.textContent = dirVTxt;
+		var dirSubTxt = '↓' + fmtBytesCompact(d.direct_dn) + ' ↑' + fmtBytesCompact(d.direct_up);
+		if (refs.dirSub.textContent !== dirSubTxt) refs.dirSub.textContent = dirSubTxt;
+
+		refs.prxItem.style.display = honkOn ? '' : 'none';
+		if (honkOn) {
+			if (refs.prxK.textContent !== proxyLbl) refs.prxK.textContent = proxyLbl;
+			var prxVTxt = fmtBytes(proxy);
+			if (refs.prxV.textContent !== prxVTxt) refs.prxV.textContent = prxVTxt;
+			var prxSubTxt = '↓' + fmtBytesCompact(d.proxy_dn) + ' ↑' + fmtBytesCompact(d.proxy_up);
+			if (refs.prxSub.textContent !== prxSubTxt) refs.prxSub.textContent = prxSubTxt;
+		}
+
+		var rateTip = (honkOn && liveBps > 0 && (directLive > 0 || proxyLive > 0))
+			? (directLbl + ' ' + fmtRate(directLive) + ' · ' + proxyLbl + ' ' + fmtRate(proxyLive))
+			: '';
+		if (refs.rateWrap.title !== rateTip) refs.rateWrap.title = rateTip;
+
+		if (liveBps > 0) {
+			refs.rateDot.className = 'client-state-dot is-active';
+			refs.rateLive.style.display = '';
+			refs.rateState.style.display = 'none';
+			tweenNum(this._tweens, 'cl-dn:' + key, refs.rateDn, d.dn_bps, fmtRate, 260);
+			tweenNum(this._tweens, 'cl-up:' + key, refs.rateUp, d.up_bps, fmtRate, 260);
+		} else {
+			cancelTween(this._tweens, 'cl-dn:' + key);
+			cancelTween(this._tweens, 'cl-up:' + key);
+			refs.rateDot.className = 'client-state-dot ' + (isOffline ? 'is-offline' : 'is-idle');
+			refs.rateLive.style.display = 'none';
+			refs.rateState.style.display = '';
+			refs.rateState.className = isOffline ? 'is-offline' : 'is-idle';
+			var stTxt = isOffline ? offlineLbl : idleLbl;
+			if (refs.rateState.textContent !== stTxt) refs.rateState.textContent = stTxt;
+		}
+
+		var totTxt = rangeTag + ' ' + fmtBytes(tot);
+		if (refs.totTxt.textContent !== totTxt) refs.totTxt.textContent = totTxt;
+	},
+
+	syncUptimeClock: function(sec) {
+		var n = Number(sec);
+		if (sec == null || !isFinite(n) || n < 0) return;
+		this._uptimeBaseSec = Math.floor(n);
+		this._uptimeSyncedAt = Date.now();
+		if (!this._uptimeTimer) this.startUptimeTicker();
+	},
+
+	getCurrentUptimeSec: function(fallbackSec) {
+		if (this._uptimeBaseSec != null && this._uptimeSyncedAt) {
+			return this._uptimeBaseSec + Math.max(0, Math.floor((Date.now() - this._uptimeSyncedAt) / 1000));
+		}
+		var fb = Number(fallbackSec);
+		return (fallbackSec != null && isFinite(fb) && fb >= 0) ? Math.floor(fb) : null;
+	},
+
+	tickUptimeDisplay: function() {
+		if (this.rootEl && !document.body.contains(this.rootEl)) {
+			this.stopUptimeTicker();
+			cancelAllTweens(this._tweens);
+			return;
+		}
+		if (document.hidden || this.surface !== 'dashboard') return;
+		if (this._uptimeBaseSec == null || !this._uptimeSyncedAt) return;
+		var upEl = this.byId('zora-gw-uptime');
+		if (!upEl) return;
+		var curSec = this._uptimeBaseSec + Math.max(0, Math.floor((Date.now() - this._uptimeSyncedAt) / 1000));
+		var txt = fmtUptime(curSec);
+		if (upEl.textContent !== txt) upEl.textContent = txt;
+	},
+
+	startUptimeTicker: function() {
+		this.stopUptimeTicker();
+		var self = this;
+		this._uptimeTimer = setInterval(function() {
+			self.tickUptimeDisplay();
+		}, 1000);
+	},
+
+	stopUptimeTicker: function() {
+		if (this._uptimeTimer) {
+			clearInterval(this._uptimeTimer);
+			this._uptimeTimer = null;
+		}
 	},
 
 	updateOrbCard: function() {
@@ -2368,21 +2748,31 @@ return view.extend({
 				stColor = 'var(--warn)';
 				stLabel = T('common.drift');
 			}
-			statusPill.className = '';
-			statusPill.style.color = stColor;
-			statusPill.innerHTML = '<span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex-shrink:0;"></span><span>' + esc(stLabel) + '</span>';
+			var stSig = stColor + '|' + stLabel;
+			if (statusPill.getAttribute('data-st-sig') !== stSig) {
+				statusPill.setAttribute('data-st-sig', stSig);
+				statusPill.className = '';
+				statusPill.style.color = stColor;
+				statusPill.innerHTML = '<span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;flex-shrink:0;"></span><span>' + esc(stLabel) + '</span>';
+			}
 		}
+
+		var rawUpS = (gw.uptime_s != null) ? gw.uptime_s : ((sysm.uptime_s != null) ? sysm.uptime_s : d.uptime_s);
+		if (rawUpS != null && this._uptimeBaseSec == null) {
+			this.syncUptimeClock(rawUpS);
+		}
+		var curUpSec = this.getCurrentUptimeSec(rawUpS);
 
 		if (hwLine) {
 			var hw = fmtOrbHwInfo(gw);
-			hwLine.textContent = hw.line || ('Load ' + (sysm.load1 || '--') + ' · Up ' + fmtUptime(sysm.uptime_s));
-			if (hw.title) hwLine.title = hw.title;
+			var hwTxt = hw.line || ('Load ' + (sysm.load1 || '--') + ' · Up ' + fmtUptime(curUpSec != null ? curUpSec : 0));
+			if (hwLine.textContent !== hwTxt) hwLine.textContent = hwTxt;
+			if (hw.title && hwLine.title !== hw.title) hwLine.title = hw.title;
 		}
 
 		if (specsEl) {
 			var cpuRaw = gw.cpu_pct != null ? gw.cpu_pct : sysm.cpu_pct;
 			var cpuPct = Math.max(0, Math.min(100, Number(cpuRaw) || 0));
-			var cpuVal = (cpuRaw != null) ? (Math.round(cpuPct) + '%') : '--';
 			var tempVal = gw.temp_c != null ? gw.temp_c : sysm.temp_c;
 			var cpuSub = (tempVal != null) ? (tempVal + '°C') : ('Load ' + (sysm.load1 || '--'));
 			var cpuTone = cpuPct >= 85 ? 'is-danger' : (cpuPct >= 65 ? 'is-warn' : 'is-accent');
@@ -2391,7 +2781,6 @@ return view.extend({
 			var totKb = Number(mem.total_kb) || 0;
 			var ramPct = mem.pct != null ? Math.max(0, Math.min(100, Number(mem.pct) || 0))
 				: (totKb > 0 ? Math.round((usedKb / totKb) * 1000) / 10 : 0);
-			var ramVal = totKb > 0 ? (Math.round(ramPct) + '%') : '--';
 			var ramSub = totKb >= 1048576
 				? ((usedKb / 1048576).toFixed(1) + '/' + (totKb / 1048576).toFixed(1) + ' GB')
 				: (Math.round(usedKb / 1024) + '/' + (totKb > 0 ? Math.round(totKb / 1024) : '--') + 'M');
@@ -2400,12 +2789,10 @@ return view.extend({
 			var ctCount = ct.count != null ? Number(ct.count) : null;
 			var ctPct = ct.pct != null ? Math.max(0, Math.min(100, Number(ct.pct) || 0)) : 0;
 			var romPct = (sto && sto.pct != null) ? Math.round(Number(sto.pct)) : null;
-			var ctVal = ctCount != null ? ('CT ' + ctCount) : 'CT --';
 			var ctSub = (ct.pct != null ? (ctPct + '%') : '--') + (romPct != null ? (' · ROM ' + romPct + '%') : '');
 			var ctTone = ctPct >= 80 ? 'is-danger' : (ctPct >= 60 ? 'is-warn' : 'is-accent');
 
-			var upS = gw.uptime_s != null ? gw.uptime_s : sysm.uptime_s;
-			var upVal = fmtUptime(upS);
+			var upVal = fmtUptime(curUpSec != null ? curUpSec : 0);
 			var onlineDev = d.devices_online != null ? Number(d.devices_online) : null;
 			var totalDev = d.devices_total != null ? Number(d.devices_total) : null;
 			var oomCnt = Number(sysm.oom_count) || 0;
@@ -2424,7 +2811,8 @@ return view.extend({
 			}
 			var ispTxt = [locTxt, gw.wan_isp || (gw.wan_loc && typeof gw.wan_loc === 'object' ? gw.wan_loc.isp : '')].filter(Boolean).join(' · ');
 			var cnMs = (gw.wan_latency && gw.wan_latency.cn_ms != null) ? gw.wan_latency.cn_ms : gw.wan_latency_ms;
-			var wanMeta = [ispTxt, cnMs != null ? (Math.round(cnMs) + 'ms') : ''].filter(Boolean).join(' · ');
+			var hasPing = (cnMs != null && isFinite(Number(cnMs)));
+			var wanMeta = [ispTxt, hasPing ? (Math.round(Number(cnMs)) + 'ms') : ''].filter(Boolean).join(' · ');
 
 			var lanIp = gw.lan_ip || window.location.hostname || '--';
 			var svcMap = {};
@@ -2479,51 +2867,161 @@ return view.extend({
 			}
 			var stunBtnLabel = stun ? Ltxt('重测', 'Re-test') : Ltxt('检测', 'Probe');
 
-			specsEl.innerHTML =
-				'<div class="orb-metric-grid tabular">' +
-					'<div class="orb-metric-cell">' +
-						'<div class="orb-metric-top"><span class="orb-metric-k">CPU</span><span class="orb-metric-v">' + esc(cpuVal) + '</span></div>' +
-						'<div class="orb-metric-sub">' + esc(cpuSub) + '</div>' +
-						'<div class="orb-mini-bar"><span class="orb-mini-fill ' + cpuTone + '" style="width:' + cpuPct.toFixed(1) + '%"></span></div>' +
+			var lang = zi18n.getLang();
+			if (!specsEl._refs || specsEl.getAttribute('data-gw-lang') !== lang) {
+				specsEl.innerHTML =
+					'<div class="orb-metric-grid tabular" id="zora-gw-specs-root">' +
+						'<div class="orb-metric-cell">' +
+							'<div class="orb-metric-top"><span class="orb-metric-k">CPU</span><span class="orb-metric-v tabular" id="zora-gw-cpu-val">--</span></div>' +
+							'<div class="orb-metric-sub" data-gw="cpu-sub">--</div>' +
+							'<div class="orb-mini-bar"><span class="orb-mini-fill is-accent" data-gw="cpu-fill" style="width:0%"></span></div>' +
+						'</div>' +
+						'<div class="orb-metric-cell">' +
+							'<div class="orb-metric-top"><span class="orb-metric-k">' + esc(Ltxt('内存', 'Memory')) + '</span><span class="orb-metric-v tabular" id="zora-gw-ram-val">--</span></div>' +
+							'<div class="orb-metric-sub" data-gw="ram-sub">--</div>' +
+							'<div class="orb-mini-bar"><span class="orb-mini-fill is-ok" data-gw="ram-fill" style="width:0%"></span></div>' +
+						'</div>' +
+						'<div class="orb-metric-cell">' +
+							'<div class="orb-metric-top"><span class="orb-metric-k">' + esc(Ltxt('连接 / 存储', 'Conn / Disk')) + '</span><span class="orb-metric-v tabular" id="zora-gw-ct-val">CT --</span></div>' +
+							'<div class="orb-metric-sub" data-gw="ct-sub">--</div>' +
+							'<div class="orb-mini-bar"><span class="orb-mini-fill is-accent" data-gw="ct-fill" style="width:0%"></span></div>' +
+						'</div>' +
+						'<div class="orb-metric-cell">' +
+							'<div class="orb-metric-top"><span class="orb-metric-k">' + esc(Ltxt('运行时长', 'Uptime')) + '</span><span class="orb-metric-v tabular" id="zora-gw-uptime">--</span></div>' +
+							'<div class="orb-metric-sub" data-gw="up-sub">--</div>' +
+							'<div class="orb-mini-bar"><span class="orb-mini-fill is-ok" data-gw="dev-fill" style="width:0%"></span></div>' +
+						'</div>' +
 					'</div>' +
-					'<div class="orb-metric-cell">' +
-						'<div class="orb-metric-top"><span class="orb-metric-k">' + esc(Ltxt('内存', 'Memory')) + '</span><span class="orb-metric-v">' + esc(ramVal) + '</span></div>' +
-						'<div class="orb-metric-sub">' + esc(ramSub) + '</div>' +
-						'<div class="orb-mini-bar"><span class="orb-mini-fill ' + ramTone + '" style="width:' + ramPct.toFixed(1) + '%"></span></div>' +
-					'</div>' +
-					'<div class="orb-metric-cell">' +
-						'<div class="orb-metric-top"><span class="orb-metric-k">' + esc(Ltxt('连接 / 存储', 'Conn / Disk')) + '</span><span class="orb-metric-v">' + esc(ctVal) + '</span></div>' +
-						'<div class="orb-metric-sub">' + esc(ctSub) + '</div>' +
-						'<div class="orb-mini-bar"><span class="orb-mini-fill ' + ctTone + '" style="width:' + ctPct.toFixed(1) + '%"></span></div>' +
-					'</div>' +
-					'<div class="orb-metric-cell">' +
-						'<div class="orb-metric-top"><span class="orb-metric-k">' + esc(Ltxt('运行时长', 'Uptime')) + '</span><span class="orb-metric-v">' + esc(upVal) + '</span></div>' +
-						'<div class="orb-metric-sub' + (oomCnt > 0 ? ' is-warn' : '') + '">' + esc(upSub) + '</div>' +
-						'<div class="orb-mini-bar"><span class="orb-mini-fill is-ok" style="width:' + devPct + '%"></span></div>' +
-					'</div>' +
-				'</div>' +
-				'<div class="orb-net-rows">' +
-					'<div class="orb-net-row">' +
-						'<span class="orb-net-k"><i class="orb-dot is-wan' + (wanUp ? '' : ' is-down') + '" aria-hidden="true"></i>WAN · ' + esc(wanDev) + '</span>' +
-						'<span class="orb-net-v tabular">' +
-							(wanIp
-								? ('<button type="button" class="orb-net-copy mono" id="zora-orb-wan-copy" data-copy-ip="' + esc(wanIp) + '" title="' + esc(Ltxt('点击复制 WAN IP: ', 'Copy WAN IP: ') + wanIp) + '">' + esc(wanIp) + '</button>')
-								: '<span class="orb-net-empty">' + esc(Ltxt('未分配', 'Unassigned')) + '</span>') +
-							(wanMeta ? ('<span class="orb-net-meta" title="' + esc(wanMeta) + '">' + esc(wanMeta) + '</span>') : '') +
-						'</span>' +
-					'</div>' +
-					'<div class="orb-net-row">' +
-						'<span class="orb-net-k"><i class="orb-dot is-lan" aria-hidden="true"></i>LAN · <span class="mono">' + esc(lanIp) + '</span></span>' +
-						'<div class="orb-svc-dots" id="zora-orb-svc-dots">' + svcHtml + '</div>' +
-					'</div>' +
-					'<div class="orb-net-row">' +
-						'<span class="orb-net-k"><span class="orb-dot is-nat ' + natDotCls + '" aria-hidden="true"></span>NAT · STUN</span>' +
-						'<span class="orb-net-v tabular">' +
-							natStatusHtml +
-							'<button type="button" class="orb-stun-btn" data-orb-stun="1"' + (stunBusy ? ' disabled' : '') + '>' + esc(stunBtnLabel) + '</button>' +
-						'</span>' +
-					'</div>' +
-				'</div>';
+					'<div class="orb-net-rows">' +
+						'<div class="orb-net-row">' +
+							'<span class="orb-net-k"><i class="orb-dot is-wan" data-gw="wan-dot" aria-hidden="true"></i><span data-gw="wan-lbl">WAN · wan</span></span>' +
+							'<span class="orb-net-v tabular">' +
+								'<span data-gw="wan-ip-slot"></span>' +
+								'<span class="orb-net-meta tabular" data-gw="wan-meta" style="display:none"><span data-gw="wan-isp"></span><span data-gw="wan-sep" style="display:none"> · </span><span class="tabular" id="zora-gw-ping" style="display:none"></span></span>' +
+							'</span>' +
+						'</div>' +
+						'<div class="orb-net-row">' +
+							'<span class="orb-net-k"><i class="orb-dot is-lan" aria-hidden="true"></i>LAN · <span class="mono" data-gw="lan-ip">--</span></span>' +
+							'<div class="orb-svc-dots" id="zora-orb-svc-dots"></div>' +
+						'</div>' +
+						'<div class="orb-net-row">' +
+							'<span class="orb-net-k"><span class="orb-dot is-nat is-idle" data-gw="nat-dot" aria-hidden="true"></span>NAT · STUN</span>' +
+							'<span class="orb-net-v tabular">' +
+								'<span data-gw="nat-status" style="display:inline-flex;align-items:center;gap:6px;"></span>' +
+								'<button type="button" class="orb-stun-btn" data-orb-stun="1" data-gw="stun-btn"></button>' +
+							'</span>' +
+						'</div>' +
+					'</div>';
+				specsEl.setAttribute('data-gw-lang', lang);
+				specsEl._refs = {
+					cpuVal: specsEl.querySelector('#zora-gw-cpu-val'),
+					cpuSub: specsEl.querySelector('[data-gw="cpu-sub"]'),
+					cpuFill: specsEl.querySelector('[data-gw="cpu-fill"]'),
+					ramVal: specsEl.querySelector('#zora-gw-ram-val'),
+					ramSub: specsEl.querySelector('[data-gw="ram-sub"]'),
+					ramFill: specsEl.querySelector('[data-gw="ram-fill"]'),
+					ctVal: specsEl.querySelector('#zora-gw-ct-val'),
+					ctSub: specsEl.querySelector('[data-gw="ct-sub"]'),
+					ctFill: specsEl.querySelector('[data-gw="ct-fill"]'),
+					upVal: specsEl.querySelector('#zora-gw-uptime'),
+					upSub: specsEl.querySelector('[data-gw="up-sub"]'),
+					devFill: specsEl.querySelector('[data-gw="dev-fill"]'),
+					wanDot: specsEl.querySelector('[data-gw="wan-dot"]'),
+					wanLbl: specsEl.querySelector('[data-gw="wan-lbl"]'),
+					wanIpSlot: specsEl.querySelector('[data-gw="wan-ip-slot"]'),
+					wanIpSig: null,
+					wanMeta: specsEl.querySelector('[data-gw="wan-meta"]'),
+					wanIsp: specsEl.querySelector('[data-gw="wan-isp"]'),
+					wanSep: specsEl.querySelector('[data-gw="wan-sep"]'),
+					wanPing: specsEl.querySelector('#zora-gw-ping'),
+					lanIp: specsEl.querySelector('[data-gw="lan-ip"]'),
+					svcDots: specsEl.querySelector('#zora-orb-svc-dots'),
+					svcHtmlSig: null,
+					natDot: specsEl.querySelector('[data-gw="nat-dot"]'),
+					natStatus: specsEl.querySelector('[data-gw="nat-status"]'),
+					natHtmlSig: null,
+					stunBtn: specsEl.querySelector('[data-gw="stun-btn"]')
+				};
+			}
+
+			var gr = specsEl._refs;
+			if (cpuRaw != null) {
+				tweenNum(this._tweens, 'gw-cpu', gr.cpuVal, cpuPct, function(v) { return Math.round(v) + '%'; }, 260);
+			} else {
+				cancelTween(this._tweens, 'gw-cpu');
+				if (gr.cpuVal.textContent !== '--') gr.cpuVal.textContent = '--';
+			}
+			if (gr.cpuSub.textContent !== cpuSub) gr.cpuSub.textContent = cpuSub;
+			gr.cpuFill.className = 'orb-mini-fill ' + cpuTone;
+			gr.cpuFill.style.width = cpuPct.toFixed(1) + '%';
+
+			if (totKb > 0) {
+				tweenNum(this._tweens, 'gw-ram', gr.ramVal, ramPct, function(v) { return Math.round(v) + '%'; }, 260);
+			} else {
+				cancelTween(this._tweens, 'gw-ram');
+				if (gr.ramVal.textContent !== '--') gr.ramVal.textContent = '--';
+			}
+			if (gr.ramSub.textContent !== ramSub) gr.ramSub.textContent = ramSub;
+			gr.ramFill.className = 'orb-mini-fill ' + ramTone;
+			gr.ramFill.style.width = ramPct.toFixed(1) + '%';
+
+			if (ctCount != null) {
+				tweenNum(this._tweens, 'gw-ct', gr.ctVal, ctCount, function(v) { return 'CT ' + Math.round(v); }, 260);
+			} else {
+				cancelTween(this._tweens, 'gw-ct');
+				if (gr.ctVal.textContent !== 'CT --') gr.ctVal.textContent = 'CT --';
+			}
+			if (gr.ctSub.textContent !== ctSub) gr.ctSub.textContent = ctSub;
+			gr.ctFill.className = 'orb-mini-fill ' + ctTone;
+			gr.ctFill.style.width = ctPct.toFixed(1) + '%';
+
+			if (gr.upVal.textContent !== upVal) gr.upVal.textContent = upVal;
+			if (gr.upSub.textContent !== upSub) gr.upSub.textContent = upSub;
+			gr.upSub.className = 'orb-metric-sub' + (oomCnt > 0 ? ' is-warn' : '');
+			gr.devFill.style.width = devPct + '%';
+
+			gr.wanDot.className = 'orb-dot is-wan' + (wanUp ? '' : ' is-down');
+			var wanLblTxt = 'WAN · ' + wanDev;
+			if (gr.wanLbl.textContent !== wanLblTxt) gr.wanLbl.textContent = wanLblTxt;
+
+			var wanIpSig = wanIp + '|' + lang;
+			if (gr.wanIpSig !== wanIpSig) {
+				gr.wanIpSig = wanIpSig;
+				gr.wanIpSlot.innerHTML = wanIp
+					? ('<button type="button" class="orb-net-copy mono" id="zora-orb-wan-copy" data-copy-ip="' + esc(wanIp) + '" title="' + esc(Ltxt('点击复制 WAN IP: ', 'Copy WAN IP: ') + wanIp) + '">' + esc(wanIp) + '</button>')
+					: '<span class="orb-net-empty">' + esc(Ltxt('未分配', 'Unassigned')) + '</span>';
+			}
+
+			if (wanMeta) {
+				gr.wanMeta.style.display = '';
+				if (gr.wanMeta.title !== wanMeta) gr.wanMeta.title = wanMeta;
+				if (gr.wanIsp.textContent !== ispTxt) gr.wanIsp.textContent = ispTxt;
+				gr.wanSep.style.display = (ispTxt && hasPing) ? '' : 'none';
+				if (hasPing) {
+					gr.wanPing.style.display = '';
+					tweenNum(this._tweens, 'gw-ping', gr.wanPing, Number(cnMs), function(v) { return Math.round(v) + 'ms'; }, 260);
+				} else {
+					cancelTween(this._tweens, 'gw-ping');
+					gr.wanPing.style.display = 'none';
+				}
+			} else {
+				cancelTween(this._tweens, 'gw-ping');
+				gr.wanMeta.style.display = 'none';
+			}
+
+			if (gr.lanIp.textContent !== lanIp) gr.lanIp.textContent = lanIp;
+			if (gr.svcHtmlSig !== svcHtml) {
+				gr.svcHtmlSig = svcHtml;
+				gr.svcDots.innerHTML = svcHtml;
+			}
+
+			gr.natDot.className = 'orb-dot is-nat ' + natDotCls;
+			if (gr.natHtmlSig !== natStatusHtml) {
+				gr.natHtmlSig = natStatusHtml;
+				gr.natStatus.innerHTML = natStatusHtml;
+			}
+			if (gr.stunBtn.textContent !== stunBtnLabel) gr.stunBtn.textContent = stunBtnLabel;
+			gr.stunBtn.disabled = stunBusy;
 		}
 
 		if (liveTag) liveTag.textContent = this.livePaused ? T('common.paused') : (this.pollSec + 's ' + T('common.live'));
@@ -2725,6 +3223,7 @@ return view.extend({
 		var self = this;
 
 		if (this.appsViewMode === 'device') {
+			cancelTweensWithPrefix(this._tweens, 'app-b:');
 			var devs = (this.appStats && Array.isArray(this.appStats.dev)) ? this.appStats.dev : [];
 			if (!devs.length) {
 				box.innerHTML = '<div class="clients-empty">' + Ltxt('暂无已识别的终端应用流量', 'No recognized per-device app traffic yet') + '</div>';
@@ -2778,6 +3277,7 @@ return view.extend({
 
 		var apps = (this.appStats && Array.isArray(this.appStats.apps)) ? this.appStats.apps : [];
 		if (!apps.length) {
+			cancelTweensWithPrefix(this._tweens, 'app-b:');
 			box.innerHTML = '<div class="clients-empty">' + Ltxt('暂无已识别的应用流量（仅统计可信特征匹配）', 'No recognized app traffic yet') + '</div>';
 			return;
 		}
@@ -2794,42 +3294,146 @@ return view.extend({
 		var top = apps.slice(0, 20);
 		var maxBytes = Math.max(1, top[0].bytes || 1);
 
-		box.innerHTML = '<div class="zora-app-list">' + top.map(function(a) {
+		var listEl = box.querySelector('.zora-app-list[data-apps-mode="app"]');
+		if (!listEl) {
+			box.innerHTML = '';
+			listEl = document.createElement('div');
+			listEl.className = 'zora-app-list';
+			listEl.setAttribute('data-apps-mode', 'app');
+			box.appendChild(listEl);
+		}
+
+		var keepMap = {};
+		var topKeys = new Array(top.length);
+		var usedKeys = {};
+		for (var ki = 0; ki < top.length; ki++) {
+			var baseAppKey = String(top[ki].name || ('app-' + ki));
+			var appKey = usedKeys[baseAppKey] ? (baseAppKey + '#' + ki) : baseAppKey;
+			usedKeys[baseAppKey] = true;
+			topKeys[ki] = appKey;
+			keepMap[appKey] = true;
+		}
+
+		var nodeByKey = {};
+		var staleNodes = [];
+		var children = listEl.children;
+		for (var ci = 0; ci < children.length; ci++) {
+			var ch = children[ci];
+			var ek = ch.getAttribute ? ch.getAttribute('data-app-key') : '';
+			if (ek && keepMap[ek] && !nodeByKey[ek] && ch._refs) {
+				nodeByKey[ek] = ch;
+			} else {
+				staleNodes.push(ch);
+			}
+		}
+		for (var si = 0; si < staleNodes.length; si++) {
+			var stale = staleNodes[si];
+			var sk = stale.getAttribute ? stale.getAttribute('data-app-key') : '';
+			if (sk && !keepMap[sk]) cancelTween(this._tweens, 'app-b:' + sk);
+			if (stale.parentNode === listEl) listEl.removeChild(stale);
+		}
+
+		for (var idx = 0; idx < top.length; idx++) {
+			var a = top[idx];
+			var key = topKeys[idx];
 			var dispName = formatAppName(a.name) || a.name;
 			var barColor = proxySet[a.name] ? 'var(--proxy-down)' : 'var(--accent)';
 			var pct = Math.max(4, Math.round((a.bytes || 0) * 100 / maxBytes));
 			var dscpTag = dscpByApp[a.name] || '';
 			var appDevs = Array.isArray(perApp[a.name]) ? perApp[a.name] : [];
 
-			return '<div class="zora-app-item">' +
-				'<div class="zora-app-row is-clickable" role="button" tabindex="0" data-open-app="' + esc(a.name) + '" data-open-app-class="' + esc(a.class || '') + '">' +
-					zicons.appBadgeHTML(a.name, a.class || '', 30) +
-					'<div class="zora-app-mid">' +
-						'<div class="zora-app-top">' +
-							'<span class="zora-app-name">' + esc(dispName) + '</span>' +
-							(dscpTag ? '<span class="badge-pill ' + (dscpTag === 'BLOCK' ? 'is-danger' : 'is-accent') + ' mono">' + esc(dscpTag) + '</span>' : '') +
-							(appDevs.length ? '<span class="zora-apps-sub tabular">' + esc(T('apps.dev_count', { n: appDevs.length })) + '</span>' : '') +
-							'<span class="zora-app-bytes mono tabular">' + fmtBytes(a.bytes || 0) + '</span>' +
-							'<span class="zora-app-chev">' + SVG_CHEVRON_RIGHT + '</span>' +
+			var el = nodeByKey[key];
+			if (!el) {
+				el = document.createElement('div');
+				el.className = 'zora-app-item';
+				el.setAttribute('data-app-key', key);
+				el.innerHTML =
+					'<div class="zora-app-row is-clickable" role="button" tabindex="0">' +
+						'<span class="zora-ico-badge" aria-hidden="true"></span>' +
+						'<div class="zora-app-mid">' +
+							'<div class="zora-app-top">' +
+								'<span class="zora-app-name"></span>' +
+								'<span class="badge-pill mono" data-app="dscp" style="display:none"></span>' +
+								'<span class="zora-apps-sub tabular" data-app="sub" style="display:none"></span>' +
+								'<span class="zora-app-bytes mono tabular"></span>' +
+								'<span class="zora-app-chev">' + SVG_CHEVRON_RIGHT + '</span>' +
+							'</div>' +
+							'<div class="zora-app-track"><div class="zora-app-fill" style="width:0%"></div></div>' +
 						'</div>' +
-						'<div class="zora-app-track"><div class="zora-app-fill" style="width:' + pct + '%;background:' + barColor + '"></div></div>' +
-					'</div>' +
-				'</div>' +
-			'</div>';
-		}).join('') + '</div>';
+					'</div>';
+				var rowEl = el.firstElementChild;
+				(function(row) {
+					var openFn = function() {
+						var name = row.getAttribute('data-open-app') || '';
+						var cls = row.getAttribute('data-open-app-class') || '';
+						if (!name) return;
+						self.openAppInspector(name, cls);
+					};
+					row.addEventListener('click', openFn);
+					row.addEventListener('keydown', function(ev) {
+						if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openFn(); }
+					});
+				})(rowEl);
+				el._refs = {
+					rowEl: rowEl,
+					badgeEl: rowEl.firstElementChild,
+					badgeSig: '',
+					nameEl: el.querySelector('.zora-app-name'),
+					dscpEl: el.querySelector('[data-app="dscp"]'),
+					subEl: el.querySelector('[data-app="sub"]'),
+					bytesEl: el.querySelector('.zora-app-bytes'),
+					fillEl: el.querySelector('.zora-app-fill')
+				};
+			}
 
-		box.querySelectorAll('[data-open-app]').forEach(function(row) {
-			var openFn = function() {
-				var name = row.getAttribute('data-open-app') || '';
-				var cls = row.getAttribute('data-open-app-class') || '';
-				if (!name) return;
-				self.openAppInspector(name, cls);
-			};
-			row.addEventListener('click', openFn);
-			row.addEventListener('keydown', function(ev) {
-				if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openFn(); }
-			});
-		});
+			var ar = el._refs;
+			if (ar.rowEl.getAttribute('data-open-app') !== (a.name || '')) {
+				ar.rowEl.setAttribute('data-open-app', a.name || '');
+			}
+			if (ar.rowEl.getAttribute('data-open-app-class') !== (a.class || '')) {
+				ar.rowEl.setAttribute('data-open-app-class', a.class || '');
+			}
+
+			var badgeSig = (a.name || '') + '|' + (a.class || '');
+			if (ar.badgeSig !== badgeSig) {
+				ar.badgeSig = badgeSig;
+				var tmp = document.createElement('div');
+				tmp.innerHTML = zicons.appBadgeHTML(a.name, a.class || '', 30);
+				var newBadge = tmp.firstElementChild;
+				if (newBadge && ar.badgeEl && ar.badgeEl.parentNode === ar.rowEl) {
+					ar.rowEl.replaceChild(newBadge, ar.badgeEl);
+					ar.badgeEl = newBadge;
+				}
+			}
+
+			if (ar.nameEl.textContent !== dispName) ar.nameEl.textContent = dispName;
+
+			if (dscpTag) {
+				ar.dscpEl.style.display = '';
+				ar.dscpEl.className = 'badge-pill ' + (dscpTag === 'BLOCK' ? 'is-danger' : 'is-accent') + ' mono';
+				if (ar.dscpEl.textContent !== dscpTag) ar.dscpEl.textContent = dscpTag;
+			} else {
+				ar.dscpEl.style.display = 'none';
+			}
+
+			if (appDevs.length) {
+				var subTxt = T('apps.dev_count', { n: appDevs.length });
+				ar.subEl.style.display = '';
+				if (ar.subEl.textContent !== subTxt) ar.subEl.textContent = subTxt;
+			} else {
+				ar.subEl.style.display = 'none';
+			}
+
+			tweenNum(this._tweens, 'app-b:' + key, ar.bytesEl, Number(a.bytes) || 0, fmtBytes, 260);
+			var pctStr = pct + '%';
+			if (ar.fillEl.style.width !== pctStr) ar.fillEl.style.width = pctStr;
+			if (ar.fillEl.style.background !== barColor) ar.fillEl.style.background = barColor;
+
+			var curAtIdx = listEl.children[idx];
+			if (curAtIdx !== el) {
+				listEl.insertBefore(el, curAtIdx || null);
+			}
+		}
 	},
 
 	updateEventsCard: function() {
@@ -6268,10 +6872,13 @@ return view.extend({
 		this._onVisibilityChange = function() {
 			if (self.rootEl && !document.body.contains(self.rootEl)) {
 				document.removeEventListener('visibilitychange', self._onVisibilityChange);
+				self.stopUptimeTicker();
+				cancelAllTweens(self._tweens);
 				return;
 			}
-			if (!document.hidden && self.surface === 'dashboard' && !self.livePaused) {
-				if (Date.now() - self.lastSlowFetch >= 10000) {
+			if (!document.hidden && self.surface === 'dashboard') {
+				self.tickUptimeDisplay();
+				if (!self.livePaused && Date.now() - self.lastSlowFetch >= 10000) {
 					self.fetchAllDashboardData(true).then(function() {
 						self.updateAllWidgets(true);
 					});
@@ -6279,6 +6886,16 @@ return view.extend({
 			}
 		};
 		document.addEventListener('visibilitychange', this._onVisibilityChange);
+
+		if (this._onBeforeUnload) {
+			window.removeEventListener('beforeunload', this._onBeforeUnload);
+		}
+		this._onBeforeUnload = function() {
+			self.stopUptimeTicker();
+			cancelAllTweens(self._tweens);
+			if (self.zlivechart && self.zlivechart.destroy) self.zlivechart.destroy();
+		};
+		window.addEventListener('beforeunload', this._onBeforeUnload);
 
 		window.addEventListener('storage', function(ev) {
 			if (!ev || !ev.key) return;
