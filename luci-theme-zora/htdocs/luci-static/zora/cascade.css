@@ -12916,9 +12916,9 @@ html[data-darkmode="true"] {
 	}
 
 	/* ======================================================================
-	   UNIVERSAL ZERO-FLASH LIST ROW HAIRLINES (::after + DELAYED RESTORE)
-	   Hide takes 0ms; restore waits 55ms then fades in over 110ms so moving
-	   across adjacent rows never flashes the boundary divider for 1 frame.
+	   UNIVERSAL CALM STATIC LIST ROW HAIRLINES (ZERO HOVER FLASH, ZERO :has())
+	   Ultra-faint static 0.5px (2x) inset hairlines; soft hover pills glide
+	   over them with zero opacity toggling and zero corner geometry shift.
 	   ====================================================================== */
 	.zora-ing-row,
 	.zora-gc-row {
@@ -12949,8 +12949,7 @@ html[data-darkmode="true"] {
 		height: 1px;
 		background: var(--hairline);
 		pointer-events: none;
-		opacity: 1;
-		transition: opacity 110ms var(--ease-out) 55ms;
+		opacity: 0.68;
 	}
 	.client-card:not(:last-child)::after {
 		left: 8px;
@@ -12961,45 +12960,8 @@ html[data-darkmode="true"] {
 		left: 11px;
 		right: 11px;
 	}
-	.zora-dh-row.is-open::after,
-	.zora-dh-row:has(+ .zora-dh-row.is-open)::after {
+	.zora-dh-row.is-open::after {
 		opacity: 0;
-		transition: opacity 0ms;
-	}
-	@media (hover: hover) and (pointer: fine) {
-		.zora-dr-row:hover::after,
-		.zora-dr-row:has(+ .zora-dr-row:hover)::after,
-		.zora-lf-row:hover::after,
-		.zora-lf-row:has(+ .zora-lf-row:hover)::after,
-		.zora-ad-row:hover::after,
-		.zora-ad-row:has(+ .zora-ad-row:hover)::after,
-		.zora-audit-row:hover::after,
-		.zora-audit-row:has(+ .zora-audit-row:hover)::after,
-		.zora-qos-flow-row:hover::after,
-		.zora-qos-flow-row:has(+ .zora-qos-flow-row:hover)::after,
-		.zora-evlog-row:hover::after,
-		.zora-evlog-row:has(+ .zora-evlog-row:hover)::after,
-		.zora-ing-row:hover::after,
-		.zora-ing-row:has(+ .zora-ing-row:hover)::after,
-		.zora-ir-pend-row:hover::after,
-		.zora-ir-pend-row:has(+ .zora-ir-pend-row:hover)::after,
-		.zora-ep-row:hover::after,
-		.zora-ep-row:has(+ .zora-ep-row:hover)::after,
-		.zora-dh-row:hover::after,
-		.zora-dh-row:has(+ .zora-dh-row:hover)::after,
-		.client-card:hover::after,
-		.client-card:has(+ .client-card:hover)::after,
-		.zora-gc-row:hover::after,
-		.zora-gc-row:has(+ .zora-gc-row:hover)::after,
-		.zora-gc-card:hover::after,
-		.zora-gc-card:has(+ .zora-gc-card:hover)::after,
-		.zora-pl-row:not(.is-static):hover::after,
-		.zora-pl-row:has(+ .zora-pl-row:not(.is-static):hover)::after,
-		.zora-ut-mini-row:hover::after,
-		.zora-ut-mini-row:has(+ .zora-ut-mini-row:hover)::after {
-			opacity: 0;
-			transition: opacity 0ms;
-		}
 	}
 
 	/* ======================================================================
