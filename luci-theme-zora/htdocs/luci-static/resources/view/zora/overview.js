@@ -747,7 +747,6 @@ return view.extend({
 	},
 
 	fetchAllDashboardData: function(forceSlow) {
-		var self = this;
 		if (forceSlow) {
 			return Promise.all([
 				this.fetchFastTraffic(),
@@ -762,11 +761,18 @@ return view.extend({
 		var isHistorical = (this.trafficRange === 'yesterday' || this.trafficRange === 'custom');
 
 		if (needSlow && !this._slowInFlight) {
-			this.fetchSlowDashboard(false).then(function(updated) {
-				if (updated && self.surface === 'dashboard') {
-					self.updateAllWidgets(true);
-				}
-			}).catch(function() {});
+			var slowJob = this.fetchSlowDashboard(false).catch(function() { return false; });
+			if (isHistorical || this._fastInFlight) {
+				return slowJob.then(function(updated) {
+					return updated ? { didSlow: true } : { didSlow: false, skipped: true };
+				});
+			}
+			return Promise.all([
+				this.fetchFastTraffic(),
+				slowJob
+			]).then(function(res) {
+				return { didSlow: !!res[1] };
+			});
 		}
 
 		if (isHistorical || this._fastInFlight) {
@@ -1736,7 +1742,11 @@ return view.extend({
 				var detailEl = trendBody.querySelector('#zora-trend-detail');
 				var barsEl = trendBody.querySelector('#zora-trend-bars');
 				if (detailEl && item) {
-					detailEl.innerHTML = self.buildTrendDetailHtml(item, st.isDirectOnly);
+					var detHtml = self.buildTrendDetailHtml(item, st.isDirectOnly);
+					if (detailEl._lastHtml !== detHtml) {
+						detailEl.innerHTML = detHtml;
+						detailEl._lastHtml = detHtml;
+					}
 				}
 				if (barsEl) {
 					barsEl.querySelectorAll('.zora-trend-col').forEach(function(col) {
@@ -2416,6 +2426,7 @@ return view.extend({
 			if (stale.parentNode === listEl) listEl.removeChild(stale);
 		}
 
+		var isHoveringList = !!(listEl.matches && listEl.matches(':hover'));
 		for (var idx = 0; idx < shown.length; idx++) {
 			var d = shown[idx];
 			var key = shownKeys[idx];
@@ -2424,9 +2435,18 @@ return view.extend({
 				el = this._createClientCardEl(key);
 			}
 			this._patchClientCardEl(el, key, d, maxDim, scaleDim, honkOn, rangeTag, directLbl, proxyLbl, offlineLbl, idleLbl);
-			var curAtIdx = listEl.children[idx];
-			if (curAtIdx !== el) {
-				listEl.insertBefore(el, curAtIdx || null);
+			if (el.parentNode !== listEl) {
+				if (isHoveringList) {
+					listEl.appendChild(el);
+				} else {
+					var curAtIdx = listEl.children[idx];
+					listEl.insertBefore(el, curAtIdx || null);
+				}
+			} else if (!isHoveringList) {
+				var curAtIdx2 = listEl.children[idx];
+				if (curAtIdx2 !== el) {
+					listEl.insertBefore(el, curAtIdx2 || null);
+				}
 			}
 		}
 	},
@@ -2538,7 +2558,7 @@ return view.extend({
 		el.setAttribute('data-live', String(liveBps));
 
 		var devInfo = this.devInfoFor(d);
-		var badgeSig = [devInfo.icon, devInfo.device_type, devInfo.vendor, devInfo.name].join('|');
+		var badgeSig = zicons.resolveDeviceKey(devInfo);
 		if (refs.badgeSig !== badgeSig) {
 			refs.badgeSig = badgeSig;
 			var tmp = document.createElement('div');
@@ -3054,6 +3074,7 @@ return view.extend({
 		var self = this;
 		var cfg = this.getWidgetCfg('trend') || { w: 6, h: 2 };
 		var stageH = cfg.h === 1 ? 84 : (cfg.h === 3 ? 228 : 142);
+		var lang = zi18n.getLang();
 
 		var t = this.trafficTrend || {};
 		var series = Array.isArray(t.series) ? t.series : [];
@@ -3073,12 +3094,19 @@ return view.extend({
 		});
 		var isHourly = series.length ? hasHourly : (this.trafficRange === 'today' || this.trafficRange === 'yesterday');
 		var granEl = this.byId('zora-tr-gran');
-		if (granEl) granEl.textContent = isHourly ? Ltxt('按小时', 'Hourly') : Ltxt('按天', 'Daily');
+		var granTxt = isHourly ? Ltxt('按小时', 'Hourly') : Ltxt('按天', 'Daily');
+		if (granEl && granEl.textContent !== granTxt) granEl.textContent = granTxt;
 
 		if (!series.length) {
 			this._trendState = null;
 			this.trendSelectedIdx = null;
-			box.innerHTML = '<div class="clients-empty">' + Ltxt('暂无当前时间段趋势采样数据', 'No trend samples for selected range') + '</div>';
+			var emptySig = 'empty:' + lang;
+			if (box._lastTrendSig !== emptySig || !box.firstElementChild) {
+				box._lastTrendSig = emptySig;
+				box._trendStructSig = '';
+				box._trendRefs = null;
+				box.innerHTML = '<div class="clients-empty">' + Ltxt('暂无当前时间段趋势采样数据', 'No trend samples for selected range') + '</div>';
+			}
 			return;
 		}
 
@@ -3120,49 +3148,176 @@ return view.extend({
 		var sProxy = sPD + sPU;
 		var sTotal = sDirect + sProxy;
 
+		var loadedRange = t.range || this.trafficRange || 'today';
+		var rangeLabel = this.getRangeLabel();
+		var isNarrow = (window.innerWidth <= 760) || (cfg.w <= 4);
+		var maxTicks = isNarrow ? 5 : (cfg.w >= 12 ? 12 : 8);
+		var stride = pts.length <= 10 ? 1 : Math.max(1, Math.ceil(pts.length / maxTicks));
 		var peakLabel = pts[peakIdx] ? this.formatTrendXLabel(pts[peakIdx].pt.label) : '--';
+
+		var labelsSig = pts.map(function(item) {
+			return (item.pt.key || '') + ':' + (item.pt.label || '');
+		}).join('|');
+		var structSig = [loadedRange, isDirectOnly ? 1 : 0, lang, cfg.w, cfg.h, isNarrow ? 1 : 0, pts.length, labelsSig].join('\x1d');
+		var valsSig = pts.map(function(item) {
+			return item.dd + ',' + item.du + ',' + item.pd + ',' + item.pu;
+		}).join(';');
+		var trendSig = [structSig, rangeLabel, activeIdx, peakIdx, sDD, sDU, sPD, sPU, valsSig].join('\x1d');
+
+		if (box._lastTrendSig === trendSig && box._trendRefs && existingBars) {
+			return;
+		}
+
+		var totalLblTxt = rangeLabel + Ltxt('总流量', ' Total');
+		var dirSubTitle = '↓ ' + fmtBytes(sDD) + ' · ↑ ' + fmtBytes(sDU);
+		var dirSubText = '↓' + fmtBytesCompact(sDD) + ' ↑' + fmtBytesCompact(sDU);
+		var prxSubTitle = '↓ ' + fmtBytes(sPD) + ' · ↑ ' + fmtBytes(sPU);
+		var prxSubText = '↓' + fmtBytesCompact(sPD) + ' ↑' + fmtBytesCompact(sPU);
+		var peakTitle = rawMax > 0 ? (peakLabel + ' · ' + fmtBytes(rawMax)) : '0 B';
+		var peakText = rawMax > 0 ? (peakLabel + ' · ' + fmtBytesCompact(rawMax)) : '0 B';
+
+		if (box._trendStructSig === structSig && box._trendRefs && existingBars) {
+			var tr = box._trendRefs;
+			if (tr.kpiTotalLbl && tr.kpiTotalLbl.textContent !== totalLblTxt) tr.kpiTotalLbl.textContent = totalLblTxt;
+			var totalValTxt = fmtBytes(sTotal);
+			if (tr.kpiTotalVal && tr.kpiTotalVal.textContent !== totalValTxt) tr.kpiTotalVal.textContent = totalValTxt;
+			var directValTxt = fmtBytes(sDirect);
+			if (tr.kpiDirectVal && tr.kpiDirectVal.textContent !== directValTxt) tr.kpiDirectVal.textContent = directValTxt;
+			if (tr.kpiDirectSub) {
+				if (tr.kpiDirectSub.textContent !== dirSubText) tr.kpiDirectSub.textContent = dirSubText;
+				if (tr.kpiDirectSub.getAttribute('title') !== dirSubTitle) tr.kpiDirectSub.setAttribute('title', dirSubTitle);
+			}
+			if (!isDirectOnly) {
+				var proxyValTxt = fmtBytes(sProxy);
+				if (tr.kpiProxyVal && tr.kpiProxyVal.textContent !== proxyValTxt) tr.kpiProxyVal.textContent = proxyValTxt;
+				if (tr.kpiProxySub) {
+					if (tr.kpiProxySub.textContent !== prxSubText) tr.kpiProxySub.textContent = prxSubText;
+					if (tr.kpiProxySub.getAttribute('title') !== prxSubTitle) tr.kpiProxySub.setAttribute('title', prxSubTitle);
+				}
+			}
+			if (tr.kpiPeakVal) {
+				if (tr.kpiPeakVal.textContent !== peakText) tr.kpiPeakVal.textContent = peakText;
+				if (tr.kpiPeakVal.getAttribute('title') !== peakTitle) tr.kpiPeakVal.setAttribute('title', peakTitle);
+			}
+
+			var y0 = fmtBytes(axisMax);
+			var y1 = fmtBytes(axisMax * 2 / 3);
+			var y2 = fmtBytes(axisMax / 3);
+			if (tr.yMax && tr.yMax.textContent !== y0) tr.yMax.textContent = y0;
+			if (tr.yTwoThirds && tr.yTwoThirds.textContent !== y1) tr.yTwoThirds.textContent = y1;
+			if (tr.yOneThird && tr.yOneThird.textContent !== y2) tr.yOneThird.textContent = y2;
+
+			var hoveringBars = !!(existingBars.matches && existingBars.matches(':hover'));
+			var focusIdx = activeIdx;
+			if (hoveringBars) {
+				var hoveredCol = existingBars.querySelector('.zora-trend-col:hover') || existingBars.querySelector('.zora-trend-col.is-active');
+				if (hoveredCol) {
+					var hIdx = Number(hoveredCol.getAttribute('data-trend-idx'));
+					if (hIdx >= 0 && hIdx < pts.length) focusIdx = hIdx;
+				}
+			}
+
+			for (var i = 0; i < pts.length; i++) {
+				var pItem = pts[i];
+				var cr = tr.cols[i];
+				if (!cr) continue;
+				var pPct = pItem.tot > 0 ? Math.max(3, Math.min(100, (pItem.tot / axisMax) * 100)) : 0;
+				var pPctStr = pPct.toFixed(2) + '%';
+				var showTop = pItem.tot > 0 && ((pts.length <= 10) || (i === peakIdx));
+				var pAria = self.formatTrendDetailTitle(pItem.pt.label) + ' ' + T('common.total') + ' ' + fmtBytes(pItem.tot) + ' ' + T('common.direct') + ' ' + Ltxt('下', 'Dn ') + fmtBytes(pItem.dd) + ' ' + Ltxt('上', 'Up ') + fmtBytes(pItem.du) + (isDirectOnly ? '' : (' ' + T('common.proxy') + ' ' + Ltxt('下', 'Dn ') + fmtBytes(pItem.pd) + ' ' + Ltxt('上', 'Up ') + fmtBytes(pItem.pu)));
+				if (cr.col.getAttribute('aria-label') !== pAria) cr.col.setAttribute('aria-label', pAria);
+				if (!hoveringBars) cr.col.classList.toggle('is-active', i === activeIdx);
+
+				if (cr.topVal) {
+					if (showTop) {
+						var topTxt = fmtBytes(pItem.tot);
+						if (cr.topVal.style.display !== '') cr.topVal.style.display = '';
+						if (cr.topVal.style.getPropertyValue('--bar-h') !== pPctStr) cr.topVal.style.setProperty('--bar-h', pPctStr);
+						if (cr.topVal.textContent !== topTxt) cr.topVal.textContent = topTxt;
+					} else if (cr.topVal.style.display !== 'none') {
+						cr.topVal.style.display = 'none';
+					}
+				}
+
+				if (cr.stack) {
+					var hVal = pPct > 0 ? pPctStr : '0%';
+					var opVal = pPct > 0 ? '' : '0';
+					if (cr.stack.style.height !== hVal) cr.stack.style.height = hVal;
+					if (cr.stack.style.opacity !== opVal) cr.stack.style.opacity = opVal;
+				}
+
+				var patchSeg = function(segEl, val) {
+					if (!segEl) return;
+					if (pItem.tot > 0 && val > 0) {
+						var sh = (val * 100 / pItem.tot).toFixed(2) + '%';
+						if (segEl.style.display !== '') segEl.style.display = '';
+						if (segEl.style.height !== sh) segEl.style.height = sh;
+					} else {
+						if (segEl.style.display !== 'none') segEl.style.display = 'none';
+						if (segEl.style.height !== '0%') segEl.style.height = '0%';
+					}
+				};
+				patchSeg(cr.segPU, pItem.pu);
+				patchSeg(cr.segPD, pItem.pd);
+				patchSeg(cr.segDU, pItem.du);
+				patchSeg(cr.segDD, pItem.dd);
+			}
+
+			this._trendState = { pts: pts, isDirectOnly: isDirectOnly, activeIdx: activeIdx };
+			var focusItem = pts[focusIdx] || pts[0];
+			if (tr.detailEl && focusItem) {
+				var detHtml = this.buildTrendDetailHtml(focusItem, isDirectOnly);
+				if (tr.detailEl._lastHtml !== detHtml) {
+					tr.detailEl.innerHTML = detHtml;
+					tr.detailEl._lastHtml = detHtml;
+				}
+			}
+			box._lastTrendSig = trendSig;
+			return;
+		}
+
 		var kpiHtml =
 			'<div class="zora-trend-kpis tabular">' +
 				'<div class="zora-trend-kpi">' +
-					'<span class="zora-kpi-lbl">' + esc(this.getRangeLabel()) + Ltxt('总流量', ' Total') + '</span>' +
-					'<span class="zora-kpi-val">' + fmtBytes(sTotal) + '</span>' +
+					'<span class="zora-kpi-lbl" data-tk="tot-lbl">' + esc(totalLblTxt) + '</span>' +
+					'<span class="zora-kpi-val" data-tk="tot-val">' + fmtBytes(sTotal) + '</span>' +
 				'</div>' +
 				'<div class="zora-trend-kpi">' +
 					'<span class="zora-kpi-lbl"><span class="cbd-dot is-direct"></span>' + T('common.direct') + '</span>' +
-					'<span class="zora-kpi-val">' + fmtBytes(sDirect) + '</span>' +
-					'<span class="zora-kpi-sub" title="' + esc('↓ ' + fmtBytes(sDD) + ' · ↑ ' + fmtBytes(sDU)) + '">↓' + fmtBytesCompact(sDD) + ' ↑' + fmtBytesCompact(sDU) + '</span>' +
+					'<span class="zora-kpi-val" data-tk="dir-val">' + fmtBytes(sDirect) + '</span>' +
+					'<span class="zora-kpi-sub" data-tk="dir-sub" title="' + esc(dirSubTitle) + '">' + dirSubText + '</span>' +
 				'</div>' +
 				(!isDirectOnly ? (
 					'<div class="zora-trend-kpi">' +
 						'<span class="zora-kpi-lbl"><span class="cbd-dot is-proxy"></span>' + T('common.proxy') + '</span>' +
-						'<span class="zora-kpi-val">' + fmtBytes(sProxy) + '</span>' +
-						'<span class="zora-kpi-sub" title="' + esc('↓ ' + fmtBytes(sPD) + ' · ↑ ' + fmtBytes(sPU)) + '">↓' + fmtBytesCompact(sPD) + ' ↑' + fmtBytesCompact(sPU) + '</span>' +
+						'<span class="zora-kpi-val" data-tk="prx-val">' + fmtBytes(sProxy) + '</span>' +
+						'<span class="zora-kpi-sub" data-tk="prx-sub" title="' + esc(prxSubTitle) + '">' + prxSubText + '</span>' +
 					'</div>'
 				) : '') +
 				'<div class="zora-trend-kpi">' +
 					'<span class="zora-kpi-lbl">' + Ltxt('峰值时段', 'Peak Bucket') + '</span>' +
-					'<span class="zora-kpi-val" title="' + esc(rawMax > 0 ? (peakLabel + ' · ' + fmtBytes(rawMax)) : '0 B') + '">' + (rawMax > 0 ? (esc(peakLabel) + ' · ' + fmtBytesCompact(rawMax)) : '0 B') + '</span>' +
+					'<span class="zora-kpi-val" data-tk="peak-val" title="' + esc(peakTitle) + '">' + esc(peakText) + '</span>' +
 				'</div>' +
 			'</div>';
 
-		var isNarrow = (window.innerWidth <= 760) || (cfg.w <= 4);
-		var maxTicks = isNarrow ? 5 : (cfg.w >= 12 ? 12 : 8);
-		var stride = pts.length <= 10 ? 1 : Math.max(1, Math.ceil(pts.length / maxTicks));
-
 		var barsHtml = pts.map(function(item, idx) {
 			var pct = item.tot > 0 ? Math.max(3, Math.min(100, (item.tot / axisMax) * 100)) : 0;
+			var pctStr = pct.toFixed(2) + '%';
 			var showTopVal = item.tot > 0 && ((pts.length <= 10) || (idx === peakIdx));
-			var segsHtml = '';
-			if (item.tot > 0) {
-				if (item.pu > 0) segsHtml += '<span class="zora-bar-seg is-pu" style="height:' + (item.pu * 100 / item.tot).toFixed(2) + '%"></span>';
-				if (item.pd > 0) segsHtml += '<span class="zora-bar-seg is-pd" style="height:' + (item.pd * 100 / item.tot).toFixed(2) + '%"></span>';
-				if (item.du > 0) segsHtml += '<span class="zora-bar-seg is-du" style="height:' + (item.du * 100 / item.tot).toFixed(2) + '%"></span>';
-				if (item.dd > 0) segsHtml += '<span class="zora-bar-seg is-dd" style="height:' + (item.dd * 100 / item.tot).toFixed(2) + '%"></span>';
-			}
+			var segStyle = function(val) {
+				return (item.tot > 0 && val > 0)
+					? ('height:' + (val * 100 / item.tot).toFixed(2) + '%')
+					: 'height:0%;display:none';
+			};
+			var segsHtml =
+				'<span class="zora-bar-seg is-pu" style="' + segStyle(item.pu) + '"></span>' +
+				'<span class="zora-bar-seg is-pd" style="' + segStyle(item.pd) + '"></span>' +
+				'<span class="zora-bar-seg is-du" style="' + segStyle(item.du) + '"></span>' +
+				'<span class="zora-bar-seg is-dd" style="' + segStyle(item.dd) + '"></span>';
 			var aria = self.formatTrendDetailTitle(item.pt.label) + ' ' + T('common.total') + ' ' + fmtBytes(item.tot) + ' ' + T('common.direct') + ' ' + Ltxt('下', 'Dn ') + fmtBytes(item.dd) + ' ' + Ltxt('上', 'Up ') + fmtBytes(item.du) + (isDirectOnly ? '' : (' ' + T('common.proxy') + ' ' + Ltxt('下', 'Dn ') + fmtBytes(item.pd) + ' ' + Ltxt('上', 'Up ') + fmtBytes(item.pu)));
 			return '<div class="zora-trend-col' + (idx === activeIdx ? ' is-active' : '') + '" data-trend-idx="' + idx + '" tabindex="0" role="button" aria-label="' + esc(aria) + '">' +
-				(showTopVal ? '<span class="zora-bar-top-val tabular" style="--bar-h:' + pct.toFixed(2) + '%">' + fmtBytes(item.tot) + '</span>' : '') +
-				(pct > 0 ? '<div class="zora-bar-stack" style="height:' + pct.toFixed(2) + '%">' + segsHtml + '</div>' : '') +
+				'<span class="zora-bar-top-val tabular" style="--bar-h:' + pctStr + (showTopVal ? '' : ';display:none') + '">' + (showTopVal ? fmtBytes(item.tot) : '') + '</span>' +
+				'<div class="zora-bar-stack" style="height:' + (pct > 0 ? pctStr : '0%') + (pct > 0 ? '' : ';opacity:0') + '">' + segsHtml + '</div>' +
 			'</div>';
 		}).join('');
 
@@ -3173,14 +3328,14 @@ return view.extend({
 		}).join('');
 
 		box.innerHTML =
-			'<div class="zora-trend-chart" id="zora-trend-chart" data-loaded-range="' + esc(t.range || this.trafficRange || 'today') + '">' +
+			'<div class="zora-trend-chart" id="zora-trend-chart" data-loaded-range="' + esc(loadedRange) + '">' +
 				kpiHtml +
 				'<div class="zora-trend-detail tabular" id="zora-trend-detail" style="flex-wrap:nowrap;overflow:hidden;gap:7px;"></div>' +
 				'<div class="zora-trend-plot">' +
 					'<div class="zora-trend-yaxis tabular">' +
-						'<span>' + fmtBytes(axisMax) + '</span>' +
-						'<span>' + fmtBytes(axisMax * 2 / 3) + '</span>' +
-						'<span>' + fmtBytes(axisMax / 3) + '</span>' +
+						'<span data-ty="max">' + fmtBytes(axisMax) + '</span>' +
+						'<span data-ty="two">' + fmtBytes(axisMax * 2 / 3) + '</span>' +
+						'<span data-ty="one">' + fmtBytes(axisMax / 3) + '</span>' +
 						'<span>0</span>' +
 					'</div>' +
 					'<div class="zora-trend-bars-wrap">' +
@@ -3198,11 +3353,45 @@ return view.extend({
 				'</div>' +
 			'</div>';
 
-		this._trendState = { pts: pts, isDirectOnly: isDirectOnly, activeIdx: activeIdx };
+		var colNodes = box.querySelectorAll('#zora-trend-bars > .zora-trend-col');
+		var colRefs = [];
+		for (var ci = 0; ci < colNodes.length; ci++) {
+			var cEl = colNodes[ci];
+			colRefs.push({
+				col: cEl,
+				topVal: cEl.querySelector('.zora-bar-top-val'),
+				stack: cEl.querySelector('.zora-bar-stack'),
+				segPU: cEl.querySelector('.zora-bar-seg.is-pu'),
+				segPD: cEl.querySelector('.zora-bar-seg.is-pd'),
+				segDU: cEl.querySelector('.zora-bar-seg.is-du'),
+				segDD: cEl.querySelector('.zora-bar-seg.is-dd')
+			});
+		}
+
 		var detailEl = box.querySelector('#zora-trend-detail');
+		box._trendRefs = {
+			kpiTotalLbl: box.querySelector('[data-tk="tot-lbl"]'),
+			kpiTotalVal: box.querySelector('[data-tk="tot-val"]'),
+			kpiDirectVal: box.querySelector('[data-tk="dir-val"]'),
+			kpiDirectSub: box.querySelector('[data-tk="dir-sub"]'),
+			kpiProxyVal: box.querySelector('[data-tk="prx-val"]'),
+			kpiProxySub: box.querySelector('[data-tk="prx-sub"]'),
+			kpiPeakVal: box.querySelector('[data-tk="peak-val"]'),
+			yMax: box.querySelector('[data-ty="max"]'),
+			yTwoThirds: box.querySelector('[data-ty="two"]'),
+			yOneThird: box.querySelector('[data-ty="one"]'),
+			detailEl: detailEl,
+			cols: colRefs
+		};
+		box._trendStructSig = structSig;
+		box._lastTrendSig = trendSig;
+
+		this._trendState = { pts: pts, isDirectOnly: isDirectOnly, activeIdx: activeIdx };
 		var item = pts[activeIdx] || pts[0];
 		if (detailEl && item) {
-			detailEl.innerHTML = this.buildTrendDetailHtml(item, isDirectOnly);
+			var initDetHtml = this.buildTrendDetailHtml(item, isDirectOnly);
+			detailEl.innerHTML = initDetHtml;
+			detailEl._lastHtml = initDetHtml;
 		}
 	},
 
@@ -3221,25 +3410,47 @@ return view.extend({
 		var box = this.byId('zora-apps-body');
 		if (!box) return;
 		var self = this;
+		var lang = zi18n.getLang();
 
 		if (this.appsViewMode === 'device') {
 			cancelTweensWithPrefix(this._tweens, 'app-b:');
+			box._lastAppsEmptySig = '';
 			var devs = (this.appStats && Array.isArray(this.appStats.dev)) ? this.appStats.dev : [];
 			if (!devs.length) {
+				var devEmptySig = 'device:empty:' + lang;
+				if (box._lastAppsDevSig === devEmptySig && box.firstElementChild) return;
+				box._lastAppsDevSig = devEmptySig;
 				box.innerHTML = '<div class="clients-empty">' + Ltxt('暂无已识别的终端应用流量', 'No recognized per-device app traffic yet') + '</div>';
 				return;
 			}
 			var topDevs = devs.slice(0, 20);
-			var maxDevBytes = Math.max(1, topDevs[0].bytes || 1);
-			box.innerHTML = '<div class="zora-app-list">' + topDevs.map(function(d) {
+			var devEntries = topDevs.map(function(d) {
 				var dispName = zrpc.stripEmoji(d.name) || d.ip || d.mac || '-';
+				var devInfo = self.devInfoFor(d);
+				var iconKey = zicons.resolveDeviceKey(devInfo);
+				var topApps = Array.isArray(d.apps) ? d.apps.slice(0, 3) : [];
+				return { d: d, dispName: dispName, devInfo: devInfo, iconKey: iconKey, topApps: topApps };
+			});
+			var devSig = 'device:' + lang + ':' + devEntries.map(function(ent) {
+				var d = ent.d;
+				var apSig = ent.topApps.map(function(ap) {
+					return [ap.app || ap.name || '', ap.class || '', Number(ap.bytes || 0)].join(',');
+				}).join(';');
+				return [d.ip || '', d.mac || '', ent.dispName, d.vendor || '', ent.iconKey, Number(d.bytes || 0), apSig].join('\x1f');
+			}).join('\x1e');
+			if (box._lastAppsDevSig === devSig && box.firstElementChild) return;
+
+			var prevDevScroll = box.scrollTop;
+			var maxDevBytes = Math.max(1, topDevs[0].bytes || 1);
+			box.innerHTML = '<div class="zora-app-list">' + devEntries.map(function(ent) {
+				var d = ent.d;
+				var dispName = ent.dispName;
 				var subIp = (d.ip && dispName !== d.ip) ? d.ip : '';
 				var pct = Math.max(4, Math.round((d.bytes || 0) * 100 / maxDevBytes));
-				var topApps = Array.isArray(d.apps) ? d.apps.slice(0, 3) : [];
-				var devInfo = self.devInfoFor(d);
+				var topApps = ent.topApps;
 				return '<div class="zora-apps-dev-card" role="button" tabindex="0" data-dev-ip="' + esc(d.ip || '') + '" data-dev-mac="' + esc(d.mac || '') + '" data-dev-name="' + esc(dispName) + '" data-dev-vendor="' + esc(d.vendor || '') + '">' +
 					'<div class="zora-app-row">' +
-						zicons.deviceBadgeHTML(devInfo, 30) +
+						zicons.deviceBadgeHTML(ent.devInfo, 30) +
 						'<div class="zora-app-mid">' +
 							'<div class="zora-app-top">' +
 								'<span class="zora-app-name">' + esc(dispName) + '</span>' +
@@ -3258,6 +3469,8 @@ return view.extend({
 					) : '') +
 				'</div>';
 			}).join('') + '</div>';
+			box._lastAppsDevSig = devSig;
+			box.scrollTop = prevDevScroll;
 
 			box.querySelectorAll('.zora-apps-dev-card').forEach(function(el) {
 				var openFn = function() {
@@ -3275,12 +3488,17 @@ return view.extend({
 			return;
 		}
 
+		box._lastAppsDevSig = '';
 		var apps = (this.appStats && Array.isArray(this.appStats.apps)) ? this.appStats.apps : [];
 		if (!apps.length) {
 			cancelTweensWithPrefix(this._tweens, 'app-b:');
+			var appEmptySig = 'app:empty:' + lang;
+			if (box._lastAppsEmptySig === appEmptySig && box.firstElementChild) return;
+			box._lastAppsEmptySig = appEmptySig;
 			box.innerHTML = '<div class="clients-empty">' + Ltxt('暂无已识别的应用流量（仅统计可信特征匹配）', 'No recognized app traffic yet') + '</div>';
 			return;
 		}
+		box._lastAppsEmptySig = '';
 		var dscpByApp = {};
 		(this.qosRules || []).forEach(function(r) {
 			if (r.app) dscpByApp[r.app] = r.action === 'block' ? 'BLOCK' : String(r.dscp || 'cs0').toUpperCase();
@@ -3333,6 +3551,7 @@ return view.extend({
 			if (stale.parentNode === listEl) listEl.removeChild(stale);
 		}
 
+		var isHoveringApps = !!(listEl.matches && listEl.matches(':hover'));
 		for (var idx = 0; idx < top.length; idx++) {
 			var a = top[idx];
 			var key = topKeys[idx];
@@ -3429,9 +3648,18 @@ return view.extend({
 			if (ar.fillEl.style.width !== pctStr) ar.fillEl.style.width = pctStr;
 			if (ar.fillEl.style.background !== barColor) ar.fillEl.style.background = barColor;
 
-			var curAtIdx = listEl.children[idx];
-			if (curAtIdx !== el) {
-				listEl.insertBefore(el, curAtIdx || null);
+			if (el.parentNode !== listEl) {
+				if (isHoveringApps) {
+					listEl.appendChild(el);
+				} else {
+					var curAtIdx = listEl.children[idx];
+					listEl.insertBefore(el, curAtIdx || null);
+				}
+			} else if (!isHoveringApps) {
+				var curAtIdx2 = listEl.children[idx];
+				if (curAtIdx2 !== el) {
+					listEl.insertBefore(el, curAtIdx2 || null);
+				}
 			}
 		}
 	},
@@ -3466,7 +3694,8 @@ return view.extend({
 				var k = b.getAttribute('data-ev-tab');
 				b.classList.toggle('is-active', k === activeTab);
 				if (k === 'pending') {
-					b.textContent = pending.length > 0 ? (Ltxt('待审终端', 'Pending') + ' (' + pending.length + ')') : Ltxt('待审终端', 'Pending');
+					var pendLbl = pending.length > 0 ? (Ltxt('待审终端', 'Pending') + ' (' + pending.length + ')') : Ltxt('待审终端', 'Pending');
+					if (b.textContent !== pendLbl) b.textContent = pendLbl;
 				}
 			});
 		}
@@ -3482,6 +3711,31 @@ return view.extend({
 				if (c.id === 'nftset' && !c.ok) nftDetail = c.detail;
 			});
 		}
+
+		var lang = zi18n.getLang();
+		var tabDataSig = '';
+		if (activeTab === 'pending') {
+			tabDataSig = pending.slice(0, 50).map(function(p) {
+				return [p.mac || '', p.ip || '', p.host || '', p.vendor || ''].join('\x1f');
+			}).join('\x1e');
+		} else if (activeTab === 'attacks') {
+			tabDataSig =
+				countries.map(function(c) { return (c.cc || '') + ':' + Number(c.count || 0); }).join(',') + '|' +
+				recentBlocks.slice(0, 8).map(function(b) {
+					return [b.ip || '', b.user || '', b.note || '', b.cc || '', b.source || '', b.ts || ''].join('\x1f');
+				}).join('\x1e');
+		} else {
+			tabDataSig = logs.map(function(e) {
+				return [e.result || '', e.kind || '', e.ip || '', e.user || '', e.note || e.detail || e.msg || '', e.ts || ''].join('\x1f');
+			}).join('\x1e');
+		}
+		var evSig = [
+			lang, activeTab, mismatch ? 1 : 0, nftDetail, blockedIps,
+			fail24h, auto24h, arp24h, realipOk ? 1 : 0,
+			d.devices_online || 0, d.devices_total || 0,
+			pending.length, tabDataSig
+		].join('\x1d');
+		if (stack._lastEventsSig === evSig && stack.firstElementChild) return;
 
 		var ipsFmt = blockedIps.toLocaleString ? blockedIps.toLocaleString('en-US') : String(blockedIps);
 		var healHtml =
@@ -3573,7 +3827,16 @@ return view.extend({
 			'</div>';
 		}
 
+		var prevStackScroll = stack.scrollTop;
+		var prevPendList = stack.querySelector('.zora-ing-scroll');
+		var prevPendScroll = prevPendList ? prevPendList.scrollTop : 0;
 		stack.innerHTML = healHtml + tabHtml;
+		stack._lastEventsSig = evSig;
+		stack.scrollTop = prevStackScroll;
+		if (prevPendScroll > 0) {
+			var nextPendList = stack.querySelector('.zora-ing-scroll');
+			if (nextPendList) nextPendList.scrollTop = prevPendScroll;
+		}
 
 		var heal = this.byId('zora-sunburst-heal');
 		if (heal) {
@@ -3680,6 +3943,25 @@ return view.extend({
 			return r && r.action === 'block';
 		});
 
+		var lang = zi18n.getLang();
+		var clsSig = classes.map(function(c) {
+			return [c.cls || '', c.name || '', Number(c.bytes || 0)].join('\x1f');
+		}).join('\x1e');
+		var flwSig = topFlows.map(function(f) {
+			return [f.dscp_name || f.dscp || '', f.dst || '', f.dport != null ? f.dport : '', f.domain || '', f.src || '', f.proto || f.network || '', Number(f.bytes || 0)].join('\x1f');
+		}).join('\x1e');
+		var tagRuleSig = rules.length + ':' + rules.slice(0, 8).map(function(r) {
+			return [r.cls || '', r.tag || '', Number(r.packets || 0), Number(r.bytes || 0)].join('\x1f');
+		}).join('\x1e');
+		var blkSig = blkRules.length + ':' + blkRules.slice(0, 8).map(function(r) {
+			var sObj = parseSchedule(r.schedule, r.schedule_str);
+			var sKey = sObj ? (fmtScheduleDays(sObj.days) + '@' + fmtScheduleRange(sObj)) : '';
+			return [r.app || '', r.ip || '', r.active_now !== false ? 1 : 0, sKey].join('\x1f');
+		}).join('\x1e');
+		var qosSig = [lang, markedFlows.length, markedTotal, dscpStripText, clsSig, flwSig, tagRuleSig, blkSig].join('\x1d');
+		if (box._lastQosSig === qosSig && box.firstElementChild) return;
+
+		var prevQosScroll = box.scrollTop;
 		box.innerHTML =
 			'<div class="zora-qos-split">' +
 				'<div>' +
@@ -3752,6 +4034,8 @@ return view.extend({
 					'</div>' +
 				'</div>'
 			) : '');
+		box._lastQosSig = qosSig;
+		box.scrollTop = prevQosScroll;
 	},
 
 	/* ======================================================================

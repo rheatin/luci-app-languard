@@ -287,6 +287,8 @@ return baseclass.extend({
 		inst._renderedH = null;
 		inst._renderedW = null;
 		inst._renderedLang = null;
+		inst._lastHoverDetailSig = '';
+		inst._lastPauseBtnSig = '';
 		inst._tweens = {};
 		return inst;
 	},
@@ -378,9 +380,13 @@ return baseclass.extend({
 			pauseBtn.classList.toggle('is-live', !this.paused);
 			pauseBtn.classList.toggle('is-active', this.paused);
 			pauseBtn.title = en ? 'Pause or resume live sampling' : '暂停或恢复实时波形采样';
-			pauseBtn.innerHTML = this.paused
-				? (SVG_PLAY_ICON + '<span>' + (en ? 'Paused' : '暂停') + '</span>')
-				: ('<span class="zora-lc-btn-dot" aria-hidden="true"></span><span>' + (en ? 'Live' : '实时') + '</span>');
+			var pauseSig = (this.paused ? '1' : '0') + '|' + (en ? 'en' : 'zh');
+			if (this._lastPauseBtnSig !== pauseSig || !pauseBtn.childNodes.length) {
+				pauseBtn.innerHTML = this.paused
+					? (SVG_PLAY_ICON + '<span>' + (en ? 'Paused' : '暂停') + '</span>')
+					: ('<span class="zora-lc-btn-dot" aria-hidden="true"></span><span>' + (en ? 'Live' : '实时') + '</span>');
+				this._lastPauseBtnSig = pauseSig;
+			}
 		}
 
 		var modeEl = byId(ov, 'zora-lc-modes');
@@ -566,6 +572,7 @@ return baseclass.extend({
 		this._renderedH = h;
 		this._renderedW = w;
 		this._renderedLang = lang;
+		this._lastHoverDetailSig = '';
 		cancelAllTweens(this._tweens);
 
 		var wrapCls = 'zora-lc-wrap is-h' + h + (w <= 4 ? ' is-w4' : (w >= 12 ? ' is-w12' : ''));
@@ -787,13 +794,19 @@ return baseclass.extend({
 
 		if (detailEl) {
 			if (hoverIdx != null && ps && ps.pts && ps.pts[hoverIdx]) {
-				cancelTween(this._tweens, 'dt-dd');
-				cancelTween(this._tweens, 'dt-pd');
-				cancelTween(this._tweens, 'dt-du');
-				cancelTween(this._tweens, 'dt-pu');
-				detailEl.removeAttribute('data-detail-mode');
-				detailEl.innerHTML = this._renderDetailHtml(hoverIdx);
+				var hPt = ps.pts[hoverIdx];
+				var detailSig = hoverIdx + '|' + hPt.ts + '|' + ps.mode + '|' + zi18n.getLang();
+				if (this._lastHoverDetailSig !== detailSig) {
+					cancelTween(this._tweens, 'dt-dd');
+					cancelTween(this._tweens, 'dt-pd');
+					cancelTween(this._tweens, 'dt-du');
+					cancelTween(this._tweens, 'dt-pu');
+					detailEl.removeAttribute('data-detail-mode');
+					detailEl.innerHTML = this._renderDetailHtml(hoverIdx);
+					this._lastHoverDetailSig = detailSig;
+				}
 			} else {
+				this._lastHoverDetailSig = '';
 				this._patchLiveDetail(detailEl);
 			}
 		}
@@ -955,10 +968,14 @@ return baseclass.extend({
 		var yDnMid = byId(ov, 'zora-lc-y-dn-mid');
 		var yUpMid = byId(ov, 'zora-lc-y-up-mid');
 		var yUpMax = byId(ov, 'zora-lc-y-up-max');
-		if (yDnMax) yDnMax.textContent = fmtAxisRate(ps.scaleDn);
-		if (yDnMid) yDnMid.textContent = fmtAxisRate(ps.scaleDn / 2);
-		if (yUpMid) yUpMid.textContent = fmtAxisRate(ps.scaleUp / 2);
-		if (yUpMax) yUpMax.textContent = fmtAxisRate(ps.scaleUp);
+		var yDnMaxTxt = fmtAxisRate(ps.scaleDn);
+		var yDnMidTxt = fmtAxisRate(ps.scaleDn / 2);
+		var yUpMidTxt = fmtAxisRate(ps.scaleUp / 2);
+		var yUpMaxTxt = fmtAxisRate(ps.scaleUp);
+		if (yDnMax && yDnMax.textContent !== yDnMaxTxt) yDnMax.textContent = yDnMaxTxt;
+		if (yDnMid && yDnMid.textContent !== yDnMidTxt) yDnMid.textContent = yDnMidTxt;
+		if (yUpMid && yUpMid.textContent !== yUpMidTxt) yUpMid.textContent = yUpMidTxt;
+		if (yUpMax && yUpMax.textContent !== yUpMaxTxt) yUpMax.textContent = yUpMaxTxt;
 
 		var xaxisEl = byId(ov, 'zora-lc-xaxis');
 		if (xaxisEl) {
@@ -967,21 +984,27 @@ return baseclass.extend({
 			var firstTs = pts[0].ts;
 			var midTs = pts[Math.floor((n - 1) / 2)].ts;
 			var lastLabel = this.paused ? fmtClockFull(last.ts) : (en ? 'Now' : '现在');
+			var xLabels;
 
 			if (isNarrow || n < 5) {
-				xaxisEl.innerHTML =
-					'<span>' + esc(fmtClockFull(firstTs)) + '</span>' +
-					'<span>' + esc(fmtClockFull(midTs)) + '</span>' +
-					'<span class="is-now">' + esc(lastLabel) + '</span>';
+				xLabels = [fmtClockFull(firstTs), fmtClockFull(midTs), lastLabel];
 			} else {
 				var q1Ts = pts[Math.floor((n - 1) * 0.25)].ts;
 				var q3Ts = pts[Math.floor((n - 1) * 0.75)].ts;
-				xaxisEl.innerHTML =
-					'<span>' + esc(fmtClockFull(firstTs)) + '</span>' +
-					'<span>' + esc(fmtClockFull(q1Ts)) + '</span>' +
-					'<span>' + esc(fmtClockFull(midTs)) + '</span>' +
-					'<span>' + esc(fmtClockFull(q3Ts)) + '</span>' +
-					'<span class="is-now">' + esc(lastLabel) + '</span>';
+				xLabels = [fmtClockFull(firstTs), fmtClockFull(q1Ts), fmtClockFull(midTs), fmtClockFull(q3Ts), lastLabel];
+			}
+
+			while (xaxisEl.children.length > xLabels.length) {
+				xaxisEl.removeChild(xaxisEl.lastElementChild);
+			}
+			while (xaxisEl.children.length < xLabels.length) {
+				xaxisEl.appendChild(document.createElement('span'));
+			}
+			for (var xi = 0; xi < xLabels.length; xi++) {
+				var sp = xaxisEl.children[xi];
+				var wantCls = (xi === xLabels.length - 1) ? 'is-now' : '';
+				if (sp.className !== wantCls) sp.className = wantCls;
+				if (sp.textContent !== xLabels[xi]) sp.textContent = xLabels[xi];
 			}
 		}
 	},
