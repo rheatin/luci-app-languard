@@ -2493,11 +2493,24 @@ local function render_game_qos(dscp_lines)
 		for _, dev in ipairs(devs) do
 			local ip = normalize_ip(dev.ip or "")
 			if ip then
-				local u = port_expr(udp_ports, "udp")
+				-- 每台设备独立设置: mode/max_len/extra_ports,缺省回退全局值
+				local mode = dev.mode or cfg.mode or "both"
+				local max_len = tonumber(dev.max_len) or tonumber(cfg.max_len) or 512
+				local dev_ports = {}
+				for p in pairs(udp_ports) do dev_ports[p] = true end
+				for _, dp in ipairs(dev.extra_ports or {}) do dev_ports[dp] = true end
+				local u = port_expr(dev_ports, "udp")
 				local t = port_expr(tcp_ports, "tcp")
-				if u then
+				-- 识别方式: small=只按包长(加密游戏端口每局变时用), ports=只按游戏端口
+				-- (大包游戏用), both=两者任一命中(默认,兼容两类游戏)
+				if mode ~= "ports" and max_len > 0 then
 					lines[#lines + 1] = string.format(
-						"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp:%s\"",
+						"\t\tip saddr %s meta l4proto udp meta length < %d ip dscp set %s counter comment \"game:udp:%s\"",
+						ip, max_len, GAME_DSCP, ip)
+				end
+				if mode ~= "small" and u then
+					lines[#lines + 1] = string.format(
+						"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp-ports:%s\"",
 						ip, u, GAME_DSCP, ip)
 				end
 				if t then
@@ -2952,7 +2965,10 @@ function methods.gameqosget()
 	local cfg = load_gameqos()
 	local out_devs = {}
 	for _, d in ipairs(cfg.devices or {}) do
-		out_devs[#out_devs + 1] = { ip = d.ip, name = d.name }
+		out_devs[#out_devs + 1] = { ip = d.ip, name = d.name,
+			mode = d.mode or cfg.mode or "both",
+			max_len = tonumber(d.max_len) or tonumber(cfg.max_len) or 512,
+			extra_ports = d.extra_ports or {} }
 	end
 	-- 统计规则命中
 	local hits = {}
@@ -2980,7 +2996,29 @@ function methods.gameqosset(enabled, devices, extra_ports, interval)
 			if raw_ip and raw_ip ~= "" then
 				local nip = normalize_ip(raw_ip)
 				if not nip then return err("invalid device IP: " .. tostring(raw_ip)) end
-				clean_devs[#clean_devs + 1] = { ip = nip, name = type(d) == "table" and d.name or nil }
+				local entry = { ip = nip, name = type(d) == "table" and d.name or nil }
+			if type(d) == "table" then
+				if d.mode == "small" or d.mode == "ports" or d.mode == "both" then entry.mode = d.mode end
+				local ml = tonumber(d.max_len)
+				if ml and ml >= 0 and ml <= 1500 then entry.max_len = math.floor(ml) end
+				local eps = {}
+				local raw_eps = type(d.extra_ports) == "table" and d.extra_ports
+					or (type(d.extra_ports) == "string" and { d.extra_ports } or {})
+				for _, p in ipairs(raw_eps) do
+					for tok in tostring(p):gmatch("[^,%s]+") do
+						local lo, hi = tok:match("^(%d+)%-(%d+)$")
+						if lo and tonumber(lo) >= 1 and tonumber(hi) <= 65535 and tonumber(lo) <= tonumber(hi) then
+							eps[#eps + 1] = lo .. "-" .. hi
+						elseif tok:match("^%d+$") and tonumber(tok) >= 1 and tonumber(tok) <= 65535 then
+							eps[#eps + 1] = tok
+						else
+							return err("invalid port: " .. tok)
+						end
+					end
+				end
+				entry.extra_ports = eps
+			end
+			clean_devs[#clean_devs + 1] = entry
 			end
 		end
 		cfg.devices = clean_devs
