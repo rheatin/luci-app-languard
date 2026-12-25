@@ -210,34 +210,37 @@ svg {
 	--ink-muted: rgba(15, 23, 42, 0.64);
 
 	/* 3-Tier Optical Vibrancy & Single 0.5px Razor Hairline Rim System */
-	--glass-blur-1: blur(22px) saturate(195%) brightness(1.06);
-	--glass-blur-2: blur(34px) saturate(225%) brightness(1.10);
-	--glass-blur-3: blur(36px) saturate(210%) brightness(1.06);
+	--glass-blur-1: blur(22px) saturate(165%);
+	--glass-blur-2: blur(28px) saturate(175%);
+	--glass-blur-3: blur(34px) saturate(175%);
 
 	/* Tier 2: Floating Chrome */
 	--rail-bg: rgba(255, 255, 255, 0.72);
-	--rail-fill: linear-gradient(164deg, rgba(255, 255, 255, 0.76) 0%, rgba(246, 250, 255, 0.66) 100%);
+	--rail-fill: rgba(254, 254, 255, 0.78);
 	--rail-border: rgba(255, 255, 255, 0.56);
 	--rail-shadow:
-		inset 0 0 0 0.5px rgba(255, 255, 255, 0.76),
-		0 0 0 0.5px rgba(15, 23, 42, 0.08),
-		0 12px 32px -8px rgba(15, 28, 56, 0.10),
-		0 2px 6px -1px rgba(15, 23, 42, 0.04);
+		inset 0 0 0 0.5px rgba(255, 255, 255, 0.84),
+		0 0 0 0.5px rgba(15, 23, 42, 0.075),
+		0 0 10px -1px rgba(15, 23, 42, 0.055),
+		0 12px 30px -6px rgba(15, 28, 56, 0.11),
+		0 24px 54px -14px rgba(15, 28, 56, 0.085);
 	--dock-shadow:
-		inset 0 0 0 0.5px rgba(255, 255, 255, 0.80),
-		0 0 0 0.5px rgba(15, 23, 42, 0.09),
-		0 18px 42px -10px rgba(15, 28, 56, 0.14),
-		0 3px 8px -2px rgba(15, 23, 42, 0.05);
+		inset 0 0 0 0.5px rgba(255, 255, 255, 0.86),
+		0 0 0 0.5px rgba(15, 23, 42, 0.085),
+		0 0 12px -1px rgba(15, 23, 42, 0.065),
+		0 16px 38px -8px rgba(15, 28, 56, 0.14),
+		0 28px 62px -14px rgba(15, 28, 56, 0.10);
 
 	/* Tier 1: Resting Cards */
 	--card-bg: rgba(252, 253, 255, 0.64);
-	--card-fill: linear-gradient(162deg, rgba(255, 255, 255, 0.68) 0%, rgba(245, 249, 255, 0.58) 100%);
+	--card-fill: rgba(253, 253, 255, 0.70);
 	--card-border: rgba(255, 255, 255, 0.54);
 	--card-shadow:
-		inset 0 0 0 0.5px rgba(255, 255, 255, 0.72),
-		0 0 0 0.5px rgba(15, 23, 42, 0.075),
-		0 10px 28px -8px rgba(15, 28, 56, 0.07),
-		0 2px 5px -1px rgba(15, 23, 42, 0.04);
+		inset 0 0 0 0.5px rgba(255, 255, 255, 0.80),
+		0 0 0 0.5px rgba(15, 23, 42, 0.065),
+		0 0 8px -1px rgba(15, 23, 42, 0.045),
+		0 8px 24px -6px rgba(15, 28, 56, 0.085),
+		0 20px 48px -14px rgba(15, 28, 56, 0.07);
 
 	--surface-pure: rgba(255, 255, 255, 0.64);
 	--surface-recessed: rgba(15, 23, 42, 0.048);
@@ -265,13 +268,14 @@ svg {
 
 	/* Tier 3: Transient Overlays */
 	--overlay-bg: rgba(255, 255, 255, 0.80);
-	--overlay-fill: linear-gradient(162deg, rgba(255, 255, 255, 0.84) 0%, rgba(244, 249, 255, 0.74) 100%);
+	--overlay-fill: rgba(254, 254, 255, 0.90);
 	--overlay-border: rgba(255, 255, 255, 0.62);
 	--overlay-shadow:
-		inset 0 0 0 0.5px rgba(255, 255, 255, 0.78),
-		0 0 0 0.5px rgba(15, 23, 42, 0.09),
-		0 24px 60px -12px rgba(15, 28, 56, 0.18),
-		0 4px 12px -2px rgba(15, 23, 42, 0.06);
+		inset 0 0 0 0.5px rgba(255, 255, 255, 0.84),
+		0 0 0 0.5px rgba(15, 23, 42, 0.085),
+		0 0 14px -1px rgba(15, 23, 42, 0.07),
+		0 20px 48px -8px rgba(15, 28, 56, 0.16),
+		0 36px 76px -14px rgba(15, 28, 56, 0.12);
 	--popover-bg: var(--overlay-fill);
 	--option-bg: #FFFFFF;
 
@@ -326,32 +330,35 @@ html[data-darkmode="true"] {
 	--ink-secondary: rgba(246, 243, 238, 0.68);
 	--ink-muted: rgba(240, 236, 230, 0.48);
 
-	--glass-blur-1: blur(22px) saturate(185%) brightness(1.10) contrast(1.05);
-	--glass-blur-2: blur(34px) saturate(210%) brightness(1.16) contrast(1.06);
-	--glass-blur-3: blur(42px) saturate(200%) brightness(1.14) contrast(1.05);
+	--glass-blur-1: blur(22px) saturate(155%);
+	--glass-blur-2: blur(28px) saturate(165%);
+	--glass-blur-3: blur(36px) saturate(170%);
 
 	--rail-bg: rgba(30, 29, 28, 0.72);
-	--rail-fill: linear-gradient(164deg, rgba(36, 35, 33, 0.76) 0%, rgba(23, 22, 21, 0.68) 100%);
+	--rail-fill: rgba(29, 28, 27, 0.76);
 	--rail-border: rgba(255, 252, 246, 0.11);
 	--rail-shadow:
-		inset 0 0 0 0.5px rgba(255, 252, 248, 0.115),
-		0 0 0 0.5px rgba(0, 0, 0, 0.50),
-		0 16px 40px -10px rgba(0, 0, 0, 0.60),
-		0 2px 8px -1px rgba(0, 0, 0, 0.40);
-	--dock-shadow:
 		inset 0 0 0 0.5px rgba(255, 252, 248, 0.125),
-		0 0 0 0.5px rgba(0, 0, 0, 0.54),
-		0 22px 52px -10px rgba(0, 0, 0, 0.72),
-		0 4px 12px -2px rgba(0, 0, 0, 0.46);
+		0 0 0 0.5px rgba(0, 0, 0, 0.58),
+		0 0 12px -1px rgba(0, 0, 0, 0.32),
+		0 12px 32px -4px rgba(0, 0, 0, 0.52),
+		0 26px 60px -12px rgba(0, 0, 0, 0.42);
+	--dock-shadow:
+		inset 0 0 0 0.5px rgba(255, 252, 248, 0.14),
+		0 0 0 0.5px rgba(0, 0, 0, 0.60),
+		0 0 14px -1px rgba(0, 0, 0, 0.36),
+		0 16px 38px -6px rgba(0, 0, 0, 0.58),
+		0 30px 68px -12px rgba(0, 0, 0, 0.48);
 
 	--card-bg: rgba(26, 25, 24, 0.66);
-	--card-fill: linear-gradient(162deg, rgba(32, 31, 29, 0.70) 0%, rgba(20, 19, 18, 0.62) 100%);
+	--card-fill: rgba(25, 24, 23, 0.70);
 	--card-border: rgba(255, 252, 246, 0.09);
 	--card-shadow:
-		inset 0 0 0 0.5px rgba(255, 252, 248, 0.10),
-		0 0 0 0.5px rgba(0, 0, 0, 0.46),
-		0 18px 44px -14px rgba(0, 0, 0, 0.54),
-		0 2px 6px -1px rgba(0, 0, 0, 0.36);
+		inset 0 0 0 0.5px rgba(255, 252, 248, 0.11),
+		0 0 0 0.5px rgba(0, 0, 0, 0.56),
+		0 0 10px -1px rgba(0, 0, 0, 0.28),
+		0 10px 28px -4px rgba(0, 0, 0, 0.46),
+		0 24px 56px -12px rgba(0, 0, 0, 0.38);
 
 	--surface-pure: rgba(255, 252, 246, 0.055);
 	--surface-recessed: rgba(255, 252, 246, 0.042);
@@ -376,13 +383,14 @@ html[data-darkmode="true"] {
 	--gem-primary-shadow-hover: inset 0 1px 1px rgba(255, 255, 255, 0.44), inset 0 -1px 1px rgba(0, 16, 64, 0.34), 0 8px 24px -4px rgba(68, 132, 255, 0.62), 0 2px 5px rgba(0, 0, 0, 0.40);
 
 	--overlay-bg: rgba(28, 27, 25, 0.86);
-	--overlay-fill: linear-gradient(162deg, rgba(35, 34, 32, 0.88) 0%, rgba(22, 21, 20, 0.82) 100%);
+	--overlay-fill: rgba(28, 27, 25, 0.88);
 	--overlay-border: rgba(255, 252, 246, 0.12);
 	--overlay-shadow:
-		inset 0 0 0 0.5px rgba(255, 252, 248, 0.12),
-		0 0 0 0.5px rgba(0, 0, 0, 0.56),
-		0 28px 72px -12px rgba(0, 0, 0, 0.76),
-		0 4px 14px -2px rgba(0, 0, 0, 0.46);
+		inset 0 0 0 0.5px rgba(255, 252, 248, 0.13),
+		0 0 0 0.5px rgba(0, 0, 0, 0.62),
+		0 0 16px -1px rgba(0, 0, 0, 0.36),
+		0 18px 44px -6px rgba(0, 0, 0, 0.62),
+		0 36px 80px -14px rgba(0, 0, 0, 0.52);
 	--popover-bg: var(--overlay-fill);
 	--option-bg: #1A1918;
 
@@ -431,7 +439,7 @@ html[data-darkmode="true"] {
 	gap: 10px;
 }
 
-/* Top Floating Glass Capsule Header (blur lives on ::before so child dropdowns can blur cleanly) */
+/* Top Floating Glass Capsule Header (fill, blur & shadow live on ::before as one clean layer so child dropdowns blur independently) */
 .zora-topbar {
 	position: sticky;
 	top: 10px;
@@ -444,7 +452,7 @@ html[data-darkmode="true"] {
 	backdrop-filter: none;
 	-webkit-backdrop-filter: none;
 	border: 0;
-	box-shadow: var(--rail-shadow);
+	box-shadow: none;
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -460,6 +468,7 @@ html[data-darkmode="true"] {
 	z-index: -1;
 	pointer-events: none;
 	background: var(--rail-fill);
+	box-shadow: var(--rail-shadow);
 	backdrop-filter: var(--glass-blur-2);
 	-webkit-backdrop-filter: var(--glass-blur-2);
 }
@@ -7640,7 +7649,7 @@ html[data-darkmode="true"] {
 		.bento-card, .cbi-section, .zora-footer, .cbi-page-actions {
 			border: 1px solid var(--hairline-strong);
 		}
-		.zora-topbar, .zora-bottom-dock, .bento-edit-toolbar {
+		.zora-topbar::before, .zora-bottom-dock, .bento-edit-toolbar {
 			border: 1px solid var(--hairline-strong);
 		}
 		#maincontent #tabmenu, #maincontent ul.cbi-tabmenu, #modal_overlay > .modal ul.cbi-tabmenu {
@@ -7705,7 +7714,7 @@ html[data-darkmode="true"] {
 		.bento-card, .cbi-section, .zora-footer, .cbi-page-actions {
 			border: 1px solid var(--card-border);
 		}
-		.zora-topbar, .zora-bottom-dock, .bento-edit-toolbar {
+		.zora-topbar::before, .zora-bottom-dock, .bento-edit-toolbar {
 			border: 1px solid var(--rail-border);
 		}
 		#maincontent #tabmenu, #maincontent ul.cbi-tabmenu, #modal_overlay > .modal ul.cbi-tabmenu {
