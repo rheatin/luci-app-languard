@@ -145,7 +145,7 @@ html[data-zora-wallpaper="bing"] body::before {
 	background-image: var(--zora-bing-url, var(--zora-wallpaper-url, url('/luci-static/zora/bing-daily.jpg')));
 }
 html[data-zora-wallpaper="custom"] body::before {
-	background-image: var(--zora-custom-wallpaper-url, url('/luci-static/zora/custom-wallpaper.jpg'));
+	background-image: var(--zora-custom-wallpaper-url, none);
 }
 /* Login page vignette (lightweight so photograph shines behind login card) */
 html[data-zora-wallpaper="bing"] body.zora-blank-page::after,
