@@ -238,6 +238,7 @@ var SVG_SHIELD_OK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"
 var SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
 var SVG_GATEWAY_HOST = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M6 13V7a2 2 0 0 1 2-2M18 13V7a2 2 0 0 0-2-2M12 13V4"/><circle cx="6.5" cy="16.5" r="0.8" fill="currentColor"/><circle cx="10.5" cy="16.5" r="0.8" fill="currentColor"/><path d="M15 16.5h3.5"/></svg>';
 var SVG_EDIT_PEN = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+var SVG_SETTINGS_SM = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 
 function parseSchedule(sched, schedStr) {
 	if (sched && typeof sched === 'object' && sched.start && (sched.stop || sched.end)) {
@@ -1890,6 +1891,16 @@ return view.extend({
 		}
 
 		if (id === 'events') {
+			var evSettingsBtn = E('button', {
+				'type': 'button',
+				'class': 'micro-pill zora-icon-pill',
+				'style': 'padding:0;min-height:30px;',
+				'title': T('nav.settings'),
+				'aria-label': T('nav.settings'),
+				'click': function() { self.switchSurface('settings', false, 'guard'); }
+			});
+			evSettingsBtn.innerHTML = SVG_SETTINGS_SM;
+
 			return E('div', { 'class': 'bento-inner' }, [
 				E('div', { 'class': 'card-head' }, [
 					E('div', { 'class': 'card-head-left' }, [
@@ -1897,9 +1908,9 @@ return view.extend({
 					]),
 					E('div', { 'class': 'card-head-right' }, [
 						E('div', { 'class': 'seg-control zora-mini-seg', 'id': 'zora-ev-tabs' }, [
-							{ k: 'audit',   l: Ltxt('拦截审计', 'Audit') },
-							{ k: 'pending', l: Ltxt('待审终端', 'Pending') },
-							{ k: 'attacks', l: Ltxt('攻击画像', 'Sources') }
+							{ k: 'audit',   l: Ltxt('审计', 'Audit') },
+							{ k: 'pending', l: Ltxt('待审', 'Pending') },
+							{ k: 'attacks', l: Ltxt('攻击', 'Sources') }
 						].map(function(o) {
 							return E('button', {
 								'type': 'button',
@@ -1912,7 +1923,7 @@ return view.extend({
 								}
 							}, o.l);
 						})),
-						makeRoutePill(T('nav.settings'), function() { self.switchSurface('settings', false, 'guard'); })
+						evSettingsBtn
 					])
 				]),
 				E('div', { 'class': 'bento-body', 'id': 'zora-events-stack' })
@@ -3694,7 +3705,7 @@ return view.extend({
 				var k = b.getAttribute('data-ev-tab');
 				b.classList.toggle('is-active', k === activeTab);
 				if (k === 'pending') {
-					var pendLbl = pending.length > 0 ? (Ltxt('待审终端', 'Pending') + ' (' + pending.length + ')') : Ltxt('待审终端', 'Pending');
+					var pendLbl = pending.length > 0 ? (Ltxt('待审', 'Pending') + ' (' + pending.length + ')') : Ltxt('待审', 'Pending');
 					if (b.textContent !== pendLbl) b.textContent = pendLbl;
 				}
 			});
