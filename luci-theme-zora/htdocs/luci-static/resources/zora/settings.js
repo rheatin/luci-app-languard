@@ -2128,7 +2128,7 @@ return baseclass.extend({
 								'<h2 class="card-title">' + esc(L('游戏优先', 'Game UDP')) + '</h2>' +
 								'<span class="badge-pill tabular' + (hitTotal > 0 ? ' is-ok' : '') + '" title="nft chain inet zora_tag post">' + hitTotal + ' packets</span>' +
 							'</div>' +
-							'<p class="zora-card-desc">' + esc(L('优先设备的 UDP 小包（对局包）在 zora_tag (-160) 标记 EF 进入 QoSmate 1:11；下载大包不标记。阈值填 0 则改回按游戏端口识别', 'Tag small UDP packets from priority devices EF in zora_tag (-160) for QoSmate 1:11; bulk downloads excluded. Set threshold 0 for port-based matching')) + '</p>' +
+							'<p class="zora-card-desc">' + esc(L('优先设备的游戏 UDP 在 zora_tag (-160) 标记 EF 进入 QoSmate 1:11：小包规则覆盖端口每局变的加密游戏，端口规则覆盖大包游戏，两者可搭配', 'Tag game UDP from priority devices EF in zora_tag (-160) for QoSmate 1:11: packet-length covers encrypted games with rotating ports, port matching covers large-packet games; combine both')) + '</p>' +
 						'</div>' +
 						'<button type="button" class="zora-switch" id="zora-q-game-sw" role="switch" aria-checked="' + String(!!g.enabled) + '"></button>' +
 					'</div>' +
@@ -2141,7 +2141,12 @@ return baseclass.extend({
 							'<label class="zora-field"><span>' + esc(L('额外 UDP 端口 (逗号分隔)', 'Extra UDP Ports (comma-separated)')) + '</span><input type="text" class="zora-input mono" id="zora-q-game-ports" value="' + esc(gPortsStr) + '" placeholder="' + esc(L('如: 3074, 27015-27030', 'e.g. 3074, 27015-27030')) + '"></label>' +
 							'<label class="zora-field"><span>' + esc(L('刷新周期 (3-300 秒)', 'Refresh Interval (3-300s)')) + '</span><input type="number" class="zora-input" id="zora-q-game-iv" min="3" max="300" value="' + esc(g.interval || 10) + '"></label>' +
 						'</div>' +
-						'<label class="zora-field"><span>' + esc(L('UDP 小包阈值 (字节，0 = 按端口识别)', 'UDP Small-Packet Threshold (bytes, 0 = port-based)')) + '</span><input type="number" class="zora-input" id="zora-q-game-maxlen" min="0" max="1500" value="' + esc(g.max_len == null ? 512 : g.max_len) + '"></label>' +
+						'<label class="zora-field"><span>' + esc(L('识别方式', 'Matching Mode')) + '</span><select class="zora-select" id="zora-q-game-mode">' +
+							'<option value="both"' + ((g.mode || 'both') === 'both' ? ' selected' : '') + '>' + esc(L('包长 + 端口（任一命中）', 'Length + Ports (either)')) + '</option>' +
+							'<option value="small"' + (g.mode === 'small' ? ' selected' : '') + '>' + esc(L('仅包长（小包优先）', 'Length only (small packets)')) + '</option>' +
+							'<option value="ports"' + (g.mode === 'ports' ? ' selected' : '') + '>' + esc(L('仅端口（游戏端口）', 'Ports only (game ports)')) + '</option>' +
+						'</select></label>' +
+						'<label class="zora-field"><span>' + esc(L('UDP 小包阈值 (字节)', 'UDP Small-Packet Threshold (bytes)')) + '</span><input type="number" class="zora-input" id="zora-q-game-maxlen" min="0" max="1500" value="' + esc(g.max_len == null ? 512 : g.max_len) + '"></label>' +
 						'<div class="zora-btn-row">' +
 							'<button type="button" class="btn-tactile is-primary" id="zora-q-game-save">' + esc(L('保存游戏优先', 'Save Game QoS')) + '</button>' +
 						'</div>' +
@@ -2575,7 +2580,7 @@ return baseclass.extend({
 				}
 
 				gSave.disabled = true;
-				zrpc.callGameQosSet(en, devsArr, rawPorts.join(','), iv, maxLen).then(function() {
+				zrpc.callGameQosSet(en, devsArr, rawPorts.join(','), iv, maxLen, document.getElementById('zora-q-game-mode').value).then(function() {
 					toast(L('已保存并更新 QoS 标签链', 'Game QoS saved and nft chain updated'), 'ok');
 					self.renderQos();
 				}).catch(function(e) {

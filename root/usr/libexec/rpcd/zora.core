@@ -117,7 +117,7 @@ if arg[1] == "list" then
 		flows = {},
 		groupfinals = {},
 		probeurl = { host = "" },
-		gameqosset = { enabled = "", devices = "", extra_ports = "", interval = "", max_len = "" },
+		gameqosset = { enabled = "", devices = "", extra_ports = "", interval = "", max_len = "", mode = "" },
 		tick        = {},
 		tickcfg     = {},
 		tickset     = { on_ = "" },
@@ -2495,23 +2495,18 @@ local function render_game_qos(dscp_lines)
 			if ip then
 				local u = port_expr(udp_ports, "udp")
 				local t = port_expr(tcp_ports, "tcp")
+				-- 识别方式: small=只按包长(加密游戏端口每局变时用), ports=只按游戏端口
+				-- (大包游戏用), both=两者任一命中(默认,兼容两类游戏)
+				local mode = cfg.mode or "both"
 				local max_len = tonumber(cfg.max_len) or 512
-				if max_len > 0 then
-					-- 加密 UDP 游戏端口每局变,端口规则命中不了;对局包小而下载包大,按包长识别
+				if mode ~= "ports" and max_len > 0 then
 					lines[#lines + 1] = string.format(
 						"\t\tip saddr %s meta l4proto udp meta length < %d ip dscp set %s counter comment \"game:udp:%s\"",
 						ip, max_len, GAME_DSCP, ip)
-					local extra_set = {}
-					for _, dp in ipairs(cfg.extra_ports or {}) do extra_set[dp] = true end
-					local eu = port_expr(extra_set, "udp")
-					if eu then
-						lines[#lines + 1] = string.format(
-							"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp-ports:%s\"",
-							ip, eu, GAME_DSCP, ip)
-					end
-				elseif u then
+				end
+				if mode ~= "small" and u then
 					lines[#lines + 1] = string.format(
-						"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp:%s\"",
+						"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp-ports:%s\"",
 						ip, u, GAME_DSCP, ip)
 				end
 				if t then
@@ -2960,6 +2955,7 @@ local function load_gameqos()
 	end)
 	if cfg.interval == nil then cfg.interval = 10 end
 	if cfg.max_len == nil then cfg.max_len = 512 end
+	if cfg.mode == nil then cfg.mode = "both" end
 	return cfg
 end
 
@@ -2978,10 +2974,10 @@ function methods.gameqosget()
 	end
 	return { success = true, running = true, enabled = cfg.enabled == true,
 	         devices = out_devs, extra_ports = cfg.extra_ports or {},
-	         interval = cfg.interval or 10, max_len = cfg.max_len or 512, hits = hits }
+	         interval = cfg.interval or 10, max_len = cfg.max_len or 512, mode = cfg.mode or "both", hits = hits }
 end
 
-function methods.gameqosset(enabled, devices, extra_ports, interval, max_len)
+function methods.gameqosset(enabled, devices, extra_ports, interval, max_len, mode)
 	local cfg = load_json_map(STATE_DIR .. "/gameqos.json", function()
 		return { enabled = false, devices = {}, extra_ports = {} }
 	end)
@@ -3041,6 +3037,7 @@ function methods.gameqosset(enabled, devices, extra_ports, interval, max_len)
 	end
 	local ml = tonumber(max_len)
 	if ml and ml >= 0 and ml <= 1500 then cfg.max_len = math.floor(ml) end
+	if mode == "small" or mode == "ports" or mode == "both" then cfg.mode = mode end
 	save_json_map(STATE_DIR .. "/gameqos.json", cfg)
 	-- 走统一的 apply_qos:它会同时写 per-app 规则和游戏链
 	apply_qos()
@@ -6403,7 +6400,7 @@ local HANDLERS = {
 	flows            = { f = function() return methods.flows() end, arrays = { "flows", "by_outbound", "by_dscp" } },
 	groupfinals      = { f = function() return methods.groupfinals() end, arrays = { "groups" } },
 	probeurl         = { f = function() return methods.probeurl(req.host) end },
-	gameqosset       = { f = function() return methods.gameqosset(req.enabled, req.devices, req.extra_ports, req.interval, req.max_len) end, audit = "action" },
+	gameqosset       = { f = function() return methods.gameqosset(req.enabled, req.devices, req.extra_ports, req.interval, req.max_len, req.mode) end, audit = "action" },
 	sample_start       = { f = function() return methods.sample_start(req.duration) end, audit = "action" },
 	sample_stop        = { f = function() return methods.sample_stop() end, audit = "action" },
 	sample_result      = { f = function() return methods.sample_result() end, arrays = { "groups" } },
