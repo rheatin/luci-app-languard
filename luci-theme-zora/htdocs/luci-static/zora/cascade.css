@@ -885,7 +885,6 @@ html[data-darkmode="true"] {
 		flex-shrink: 0;
 	}
 	#zora-footer-ver {
-		color: var(--ink-secondary);
 		font-weight: 600;
 		letter-spacing: -0.01em;
 	}
