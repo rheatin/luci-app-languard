@@ -1409,6 +1409,10 @@ html[data-darkmode="true"] {
 		box-shadow: 0 0 0 2px var(--accent-soft);
 	}
 	.client-card:active { transform: scale(0.992); opacity: 0.94; transition-duration: 90ms; }
+	.client-card.is-offline { opacity: 0.66; }
+	.client-card.is-offline .dev-avatar { filter: saturate(0.35); }
+	.client-card.is-offline:hover,
+	.client-card.is-offline:focus-visible { opacity: 0.94; }
 
 	.client-id {
 		display: flex;
@@ -1656,6 +1660,10 @@ html[data-darkmode="true"] {
 		min-width: 132px;
 	}
 	.client-rate {
+		display: inline-flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 5px;
 		font-size: 12px;
 		font-weight: 600;
 		letter-spacing: -0.014em;
@@ -1664,10 +1672,25 @@ html[data-darkmode="true"] {
 		color: var(--ink-primary);
 		white-space: nowrap;
 	}
-	.client-rate .is-idle {
+	.client-rate .is-idle,
+	.client-rate .is-offline {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 		color: var(--ink-muted);
 		font-weight: 400;
 	}
+	.client-rate .is-offline { opacity: 0.85; }
+	.client-state-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		display: inline-block;
+		flex-shrink: 0;
+	}
+	.client-state-dot.is-active { background: var(--ok); }
+	.client-state-dot.is-idle { background: var(--ok); opacity: 0.45; }
+	.client-state-dot.is-offline { background: var(--ink-muted); opacity: 0.55; }
 	.client-total {
 		display: inline-flex;
 		align-items: center;

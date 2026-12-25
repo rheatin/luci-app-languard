@@ -2680,6 +2680,220 @@ end)()
 		and vw_act.apps[1].block_active == true)
 end)()
 
+-- ---------- 16. Presence & trafficlive zombie-conntrack / ARP-0x0 accuracy ----------
+;(function()
+	local trm = require "zora.traffic"
+	local z_dir = tmpdir .. "/zombie_presence"
+	os.execute("mkdir -p " .. z_dir .. " 2>/dev/null")
+	local z_ptmp = z_dir .. "/zora-presence.json"
+	local z_pfile = z_dir .. "/presence.json"
+	local z_live = z_dir .. "/zora-traffic-live.json"
+	local z_hist = z_dir .. "/zora-traffic-hist.json"
+	local z_known = z_dir .. "/known_devices.json"
+	local z_limits = z_dir .. "/limits.json"
+	local z_names = z_dir .. "/names.json"
+
+	local z_now = 1766500000
+	local z_day = os.date("%Y-%m-%d", z_now)
+	local z_hkey = os.date("%Y-%m-%d %H", z_now)
+
+	jsonm.save(z_known, {
+		["aa:bb:cc:dd:ee:91"] = { first = z_now - 7200, assumed = false },
+		["aa:bb:cc:dd:ee:92"] = { first = z_now - 7200, assumed = false },
+		["aa:bb:cc:dd:ee:93"] = { first = z_now - 7200, assumed = false },
+		["aa:bb:cc:dd:ee:94"] = { first = z_now - 7200, assumed = false },
+	})
+	jsonm.save(z_hist, {
+		hours = {
+			[z_hkey] = {
+				du = 1000, dd = 1000, pu = 0, pd = 0,
+				dev = {
+					["192.168.1.192"] = { 500, 500, 0, 0 },
+					["192.168.1.193"] = { 500, 500, 0, 0 },
+				},
+			},
+		},
+		days = {
+			[z_day] = {
+				du = 1000, dd = 1000, pu = 0, pd = 0,
+				dev = {
+					["192.168.1.192"] = { 500, 500, 0, 0 },
+					["192.168.1.193"] = { 500, 500, 0, 0 },
+				},
+			},
+		},
+	})
+	jsonm.save(z_limits, { rules = {} })
+	jsonm.save(z_names, {})
+
+	-- Initial live file: all 4 devices start online (REACHABLE)
+	local function write_live(ts, bps_map, conns_map)
+		jsonm.save(z_live, { ts = ts, dt = 2, bps = bps_map, conns = conns_map })
+	end
+	write_live(z_now, {
+		["192.168.1.192"] = { du = 0, dd = 0, pu = 0, pd = 0 },
+		["192.168.1.193"] = { du = 100, dd = 200, pu = 0, pd = 0 },
+	}, {
+		["192.168.1.192"] = 5, -- zombie APNs :5223 TCP conntrack with 0 B/s
+		["192.168.1.193"] = 2,
+	})
+
+	local z_devs = {
+		{ mac = "aa:bb:cc:dd:ee:91", ip = "192.168.1.192", host = "ZombiePhone", vendor = "Apple", blocked = false },
+		{ mac = "aa:bb:cc:dd:ee:92", ip = "192.168.1.193", host = "ActiveBps",   vendor = "Apple", blocked = false },
+		{ mac = "aa:bb:cc:dd:ee:93", ip = "192.168.1.194", host = "ReachablePC", vendor = "Intel", blocked = false },
+		{ mac = "aa:bb:cc:dd:ee:94", ip = "192.168.1.195", host = "ArpingBox",   vendor = "Dell",  blocked = false },
+	}
+	local z_neigh = "192.168.1.192 lladdr aa:bb:cc:dd:ee:91 REACHABLE\n"
+		.. "192.168.1.193 lladdr aa:bb:cc:dd:ee:92 REACHABLE\n"
+		.. "192.168.1.194 lladdr aa:bb:cc:dd:ee:93 REACHABLE\n"
+		.. "192.168.1.195 lladdr aa:bb:cc:dd:ee:94 REACHABLE\n"
+	local z_l2_alive = { ["192.168.1.195"] = true }
+	local z_l2_probed = {}
+
+	presm.setup({
+		STATE_DIR = z_dir,
+		PRESENCE_TMP = z_ptmp,
+		PRESENCE_FILE = z_pfile,
+		LIVE_FILE = z_live,
+		HIST_TMP = z_hist,
+		HIST_FILE = z_hist,
+		KNOWN_FILE = z_known,
+		collect_devices_lite = function() return z_devs end,
+		read_neigh = function() return z_neigh end,
+		probe_l2_batch = function(ips)
+			local out = {}
+			for _, ip in ipairs(ips or {}) do
+				z_l2_probed[ip] = (z_l2_probed[ip] or 0) + 1
+				if z_l2_alive[ip] then out[ip] = true end
+			end
+			return out
+		end,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+		read_all = deps.read_all,
+		trim = deps.trim,
+		ok = deps.ok,
+		err = deps.err,
+		now_fn = function() return z_now end,
+	})
+
+	-- Cold sample: all 4 online
+	presm.sample(z_now)
+
+	-- .192 walks out of Wi-Fi: STALE/FAILED neigh, 0 B/s, h_delta=0, but conns=5 lingers!
+	-- .193 has STALE neigh but bps > 0 (must stay online)
+	-- .194 has REACHABLE neigh, 0 B/s (must stay online)
+	-- .195 has STALE neigh, 0 B/s, but responds to arping L2 probe (must stay online)
+	z_neigh = "192.168.1.192 lladdr aa:bb:cc:dd:ee:91 STALE\n"
+		.. "192.168.1.193 lladdr aa:bb:cc:dd:ee:92 STALE\n"
+		.. "192.168.1.194 lladdr aa:bb:cc:dd:ee:93 REACHABLE\n"
+		.. "192.168.1.195 lladdr aa:bb:cc:dd:ee:94 STALE\n"
+
+	-- +95s (past 90s grace): 1st L2 probe miss for .192, L2 probe pass for .195
+	z_now = z_now + 95
+	write_live(z_now, {
+		["192.168.1.192"] = { du = 0, dd = 0, pu = 0, pd = 0 },
+		["192.168.1.193"] = { du = 128, dd = 256, pu = 0, pd = 0 },
+	}, {
+		["192.168.1.192"] = 5,
+		["192.168.1.193"] = 2,
+	})
+	presm.sample(z_now)
+
+	-- +110s: .192 neigh turns FAILED, still conns=5 and 0 B/s -> 2nd L2 probe miss => offline
+	z_neigh = "192.168.1.192 lladdr aa:bb:cc:dd:ee:91 FAILED\n"
+		.. "192.168.1.193 lladdr aa:bb:cc:dd:ee:92 STALE\n"
+		.. "192.168.1.194 lladdr aa:bb:cc:dd:ee:93 REACHABLE\n"
+		.. "192.168.1.195 lladdr aa:bb:cc:dd:ee:94 STALE\n"
+	z_now = z_now + 15
+	write_live(z_now, {
+		["192.168.1.192"] = { du = 0, dd = 0, pu = 0, pd = 0 },
+		["192.168.1.193"] = { du = 128, dd = 256, pu = 0, pd = 0 },
+	}, {
+		["192.168.1.192"] = 5,
+		["192.168.1.193"] = 2,
+	})
+	presm.sample(z_now)
+
+	local pv_z = presm.view(z_now)
+	local zm = {}
+	for _, dv in ipairs(pv_z.devices or {}) do zm[dv.mac] = dv end
+
+	check("presence does NOT keep zombie-conntrack (conns>0, bps=0, STALE/FAILED) device online",
+		zm["aa:bb:cc:dd:ee:91"] ~= nil
+		and zm["aa:bb:cc:dd:ee:91"].online == false
+		and (z_l2_probed["192.168.1.192"] or 0) == 2)
+	check("presence keeps device online via bps>0, neigh.live=true, or arping L2 success",
+		zm["aa:bb:cc:dd:ee:92"] and zm["aa:bb:cc:dd:ee:92"].online == true
+		and zm["aa:bb:cc:dd:ee:93"] and zm["aa:bb:cc:dd:ee:93"].online == true
+		and zm["aa:bb:cc:dd:ee:94"] and zm["aa:bb:cc:dd:ee:94"].online == true
+		and (z_l2_probed["192.168.1.195"] or 0) >= 1)
+
+	-- 16b. trafficlive does NOT mark dev.online=false client online solely from conns>0 with 0 B/s
+	trm.setup({
+		HIST_TMP = z_hist,
+		HIST_FILE = z_hist,
+		LIVE_FILE = z_live,
+		LIMIT_FILE = z_limits,
+		KNOWN_FILE = z_known,
+		NAME_FILE = z_names,
+		collect_devices_lite = function()
+			return {
+				{ ip = "192.168.1.192", mac = "aa:bb:cc:dd:ee:91", host = "ZombiePhone", vendor = "Apple", online = false, blocked = false },
+				{ ip = "192.168.1.193", mac = "aa:bb:cc:dd:ee:92", host = "ActiveBps",   vendor = "Apple", online = false, blocked = false },
+				{ ip = "192.168.1.194", mac = "aa:bb:cc:dd:ee:93", host = "ReachablePC", vendor = "Intel", online = true,  blocked = false },
+			}
+		end,
+		load_names = function() return {} end,
+		ip_to_mac = function() return presm.ip_to_mac() end,
+		now_fn = function() return z_now end,
+	})
+	-- Add .194 to hist so it appears in trafficlive rows
+	jsonm.save(z_hist, {
+		hours = {
+			[z_hkey] = {
+				du = 1500, dd = 1500, pu = 0, pd = 0,
+				dev = {
+					["192.168.1.192"] = { 500, 500, 0, 0 },
+					["192.168.1.193"] = { 500, 500, 0, 0 },
+					["192.168.1.194"] = { 500, 500, 0, 0 },
+				},
+			},
+		},
+		days = {
+			[z_day] = {
+				du = 1500, dd = 1500, pu = 0, pd = 0,
+				dev = {
+					["192.168.1.192"] = { 500, 500, 0, 0 },
+					["192.168.1.193"] = { 500, 500, 0, 0 },
+					["192.168.1.194"] = { 500, 500, 0, 0 },
+				},
+			},
+		},
+	})
+	local tl_z = trm.trafficlive("today")
+	local zrow = {}
+	for _, r in ipairs(tl_z.devices or {}) do zrow[r.ip] = r end
+	check("trafficlive keeps dev.online=false client offline even when conns>0 at 0 B/s",
+		zrow["192.168.1.192"] ~= nil
+		and zrow["192.168.1.192"].conns == 5
+		and zrow["192.168.1.192"].online == false
+		and zrow["192.168.1.193"] ~= nil and zrow["192.168.1.193"].online == true
+		and zrow["192.168.1.194"] ~= nil and zrow["192.168.1.194"].online == true
+		and tl_z.summary and tl_z.summary.active_hosts == 2)
+
+	-- 16c. Structural verification for ARP Flags=0x0 filter, IDX.read_presence_online, and arping -w 2
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	local pres_src = deps.read_all("./root/usr/lib/lua/zora/presence.lua") or ""
+	check("zora.core skips /proc/net/arp Flags==0x0 and uses IDX.read_presence_online",
+		core_src:find('flags ~= "0x0"', 1, true) ~= nil
+		and core_src:find("IDX.read_presence_online = function", 1, true) ~= nil
+		and core_src:find("IDX.parse_neigh_state = function", 1, true) ~= nil)
+	check("presence.lua uses arping -w 2 for DTIM wake margin",
+		pres_src:find("arping -q -I br-lan -f -c 2 -w 2", 1, true) ~= nil)
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))

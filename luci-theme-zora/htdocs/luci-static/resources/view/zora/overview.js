@@ -2075,6 +2075,7 @@ return view.extend({
 			var name = rawHost || vendor || d.name || '';
 			var blocked = !!(d.blocked || (inv && inv.blocked));
 			var isNew = !!(inv && inv.is_new);
+			var online = (typeof d.online === 'boolean') ? d.online : (inv && typeof inv.online === 'boolean' ? inv.online : true);
 			var d_dn = Number(d.direct_dn != null ? d.direct_dn : (d.direct || 0));
 			var d_up = Number(d.direct_up || 0);
 			var p_dn = honkOn ? Number(d.proxy_dn != null ? d.proxy_dn : (d.proxy || 0)) : 0;
@@ -2093,6 +2094,7 @@ return view.extend({
 				rawHost: rawHost,
 				vendor: vendor,
 				name: name,
+				online: online,
 				blocked: blocked,
 				is_new: isNew,
 				total: tot,
@@ -2131,6 +2133,7 @@ return view.extend({
 				rawHost: rawHost,
 				vendor: vendor,
 				name: rawHost || vendor || ip || mac,
+				online: d.online !== false,
 				blocked: !!d.blocked,
 				is_new: !!d.is_new,
 				total: 0,
@@ -2228,9 +2231,12 @@ return view.extend({
 				statusPill = '<button type="button" class="flow-status-pill is-new" style="cursor:pointer;" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" title="' + esc(Ltxt('点击打开设备详情审核准入', 'Click to inspect & review device')) + '"><span class="pill-mini-dot"></span>' + Ltxt('待准入', 'Pending') + '</button>';
 			}
 
+			var isOffline = (d.online === false && liveBps === 0);
 			var rateHtml = liveBps > 0
-				? ('↓ ' + fmtRate(d.dn_bps) + ' · ↑ ' + fmtRate(d.up_bps))
-				: '<span class="is-idle">' + Ltxt('空闲 · 0 B/s', 'Idle · 0 B/s') + '</span>';
+				? ('<span class="client-state-dot is-active" aria-hidden="true"></span>↓ ' + fmtRate(d.dn_bps) + ' · ↑ ' + fmtRate(d.up_bps))
+				: (isOffline
+					? '<span class="is-offline"><span class="client-state-dot is-offline" aria-hidden="true"></span>' + esc(T('common.offline')) + '</span>'
+					: '<span class="is-idle"><span class="client-state-dot is-idle" aria-hidden="true"></span>' + Ltxt('空闲 · 0 B/s', 'Idle · 0 B/s') + '</span>');
 			var rateTip = (honkOn && liveBps > 0 && (directLive > 0 || proxyLive > 0))
 				? (T('common.direct') + ' ' + fmtRate(directLive) + ' · ' + T('common.proxy') + ' ' + fmtRate(proxyLive))
 				: '';
@@ -2241,7 +2247,7 @@ return view.extend({
 			var splitTip = T('common.direct') + ' ' + fmtBytes(d.direct) + ' (↓ ' + fmtBytes(d.direct_dn) + ' · ↑ ' + fmtBytes(d.direct_up) + ')' +
 				(honkOn ? (' · ' + T('common.proxy') + ' ' + fmtBytes(proxy) + ' (↓ ' + fmtBytes(d.proxy_dn) + ' · ↑ ' + fmtBytes(d.proxy_up) + ')') : '');
 
-			return '<div class="client-card" role="button" tabindex="0" title="' + esc(fullTip) + '" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" data-total="' + d.total + '" data-direct="' + d.direct + '" data-proxy="' + proxy + '" data-live="' + liveBps + '">' +
+			return '<div class="client-card' + (isOffline ? ' is-offline' : '') + '" role="button" tabindex="0" title="' + esc(fullTip) + '" data-open-ip="' + esc(d.ip) + '" data-open-mac="' + esc(d.mac) + '" data-total="' + d.total + '" data-direct="' + d.direct + '" data-proxy="' + proxy + '" data-live="' + liveBps + '">' +
 				'<div class="client-id">' +
 					'<span class="dev-avatar is-hero" style="background:' + avatarPalette[idx % avatarPalette.length] + '">' + zrpc.devIconSVG(kind) + '</span>' +
 					'<div class="client-id-text">' +
