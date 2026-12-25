@@ -2063,7 +2063,7 @@ return baseclass.extend({
 			d = d || {};
 			var mode = d.mode || 'both';
 			var sel = function(v) { return mode === v ? ' selected' : ''; };
-			return '<div class="zora-game-dev-row" style="display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,0.8fr) minmax(0,1fr) auto;gap:8px;align-items:end;">' +
+			return '<div class="zora-game-dev-row">' +
 				'<label class="zora-field"><span>' + esc(L('设备 IP', 'Device IP')) + '</span><input type="text" class="zora-input mono" data-f="ip" value="' + esc(d.ip || '') + '" placeholder="192.168.1.20"></label>' +
 				'<label class="zora-field"><span>' + esc(L('识别方式', 'Matching Mode')) + '</span><select class="zora-select" data-f="mode">' +
 					'<option value="both"' + sel('both') + '>' + esc(L('包长 + 端口', 'Length + Ports')) + '</option>' +
