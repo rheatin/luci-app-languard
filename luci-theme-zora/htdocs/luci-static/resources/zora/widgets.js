@@ -2,6 +2,7 @@
 'require baseclass';
 'require zora.rpc as zrpc';
 'require zora.i18n as zi18n';
+'require zora.icons as zicons';
 
 var esc = zrpc.esc;
 var safeCall = zrpc.safeCall;
@@ -1088,9 +1089,10 @@ return baseclass.extend({
 				routeText = [stripEmoji(f.outbound), stripEmoji(f.node)].filter(Boolean).join(' · ') || (en ? 'Proxy' : '代理');
 			}
 
-			var appName = stripEmoji(f.app) || f.app || '';
+			var rawApp = f.app || '';
+			var appName = stripEmoji(rawApp) || rawApp || '';
 			var appEl = appName
-				? '<span style="font-size:11px;font-weight:600;color:var(--accent);white-space:nowrap;flex-shrink:0;">' + esc(appName) + '</span>'
+				? '<span class="zora-lf-app">' + zicons.appBadgeHTML(rawApp, f.app_class || f.class || '', 16, 'is-micro') + '<span class="zora-lf-app-lbl">' + esc(appName) + '</span></span>'
 				: '<span style="font-size:11px;color:var(--ink-muted);white-space:nowrap;flex-shrink:0;">' + (en ? 'Unclassified' : '未归类') + '</span>';
 			var bytesTip = (dom && f.dst_ip ? (dstAddr + ' · ') : '') +
 				fmtBytes(f.bytes || 0) + (en ? (' (↓' + fmtBytes(f.dn || 0) + ' / ↑' + fmtBytes(f.up || 0) + ')') : (' (下' + fmtBytes(f.dn || 0) + ' / 上' + fmtBytes(f.up || 0) + ')'));
@@ -2028,22 +2030,32 @@ return baseclass.extend({
 
 		var devMap = {};
 		var allDevs = [];
-		var pushDev = function(mac, host, ip, vendor) {
+		var pushDev = function(mac, host, ip, vendor, dtype, icon) {
 			if (!mac) return;
 			var ml = String(mac).toLowerCase();
-			if (devMap[ml]) return;
-			devMap[ml] = true;
-			allDevs.push({
+			if (devMap[ml]) {
+				if (icon && !devMap[ml].icon) devMap[ml].icon = icon;
+				if (dtype && !devMap[ml].device_type) devMap[ml].device_type = dtype;
+				if (vendor && !devMap[ml].vendor) devMap[ml].vendor = vendor;
+				return;
+			}
+			var item = {
 				mac: ml,
+				host: host || '',
 				name: stripEmoji(host) || stripEmoji(vendor) || ip || ml,
-				ip: ip || ''
-			});
+				ip: ip || '',
+				vendor: vendor || '',
+				device_type: dtype || '',
+				icon: icon || ''
+			};
+			devMap[ml] = item;
+			allDevs.push(item);
 		};
-		(this.ov.devInv || []).forEach(function(d) { pushDev(d.mac, d.host, d.ip, d.vendor); });
+		(this.ov.devInv || []).forEach(function(d) { pushDev(d.mac, d.host, d.ip, d.vendor, d.device_type, d.icon); });
 		var tDevs = (this.ov.trafficClients && Array.isArray(this.ov.trafficClients.devices)) ? this.ov.trafficClients.devices : [];
-		tDevs.forEach(function(d) { pushDev(d.mac, d.name, d.ip, ''); });
+		tDevs.forEach(function(d) { pushDev(d.mac, d.name, d.ip, d.vendor, d.device_type, d.icon); });
 		if (isEdit && Array.isArray(grp.members)) {
-			grp.members.forEach(function(m) { pushDev(m.mac, m.host, m.ip, ''); });
+			grp.members.forEach(function(m) { pushDev(m.mac, m.host, m.ip, m.vendor, m.device_type, m.icon); });
 		}
 		allDevs.sort(function(a, b) {
 			var sa = selectedMap[a.mac] ? 0 : 1;
@@ -2069,6 +2081,7 @@ return baseclass.extend({
 						var chk = !!selectedMap[d.mac];
 						return '<label class="zora-gd-dev-item">' +
 							'<input type="checkbox" class="zora-gd-chk" value="' + esc(d.mac) + '"' + (chk ? ' checked' : '') + '>' +
+							zicons.deviceBadgeHTML(d, 18, 'is-micro') +
 							'<span class="zora-gd-dev-name">' + esc(d.name) + '</span>' +
 							'<span class="mono zora-muted-note">' + esc(d.ip || d.mac) + '</span>' +
 						'</label>';
