@@ -179,22 +179,34 @@ html[data-zora-mode="dark"][data-zora-wallpaper="custom"] body:not(.zora-blank-p
 html[data-darkmode="true"][data-zora-wallpaper="custom"] body:not(.zora-blank-page)::after {
 	background: linear-gradient(180deg, rgba(10, 12, 16, 0.48) 0%, rgba(10, 12, 16, 0.62) 100%);
 }
-/* Boost glass pane backing subtly over photo wallpapers so charts & text keep high contrast */
+/* Liquid Glass optical frost boost over photo wallpapers: thick creamy center + silky color refraction (keeps settled perimeter rim untouched) */
 html[data-zora-wallpaper="bing"],
 html[data-zora-wallpaper="custom"] {
-	--card-bg: rgba(255, 255, 255, 0.68);
-	--card-fill: rgba(255, 255, 255, 0.74);
-	--rail-bg: rgba(255, 255, 255, 0.76);
-	--rail-fill: rgba(255, 255, 255, 0.80);
+	--glass-blur-1: blur(36px) saturate(190%) brightness(1.03);
+	--glass-blur-2: blur(40px) saturate(195%) brightness(1.03);
+	--card-bg: rgba(252, 253, 255, 0.84);
+	--card-fill:
+		radial-gradient(125% 78% at 50% -8%, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.16) 46%, rgba(255, 255, 255, 0) 100%),
+		radial-gradient(86% 80% at 50% 52%, rgba(252, 253, 255, 0.88) 0%, rgba(244, 248, 255, 0.80) 100%);
+	--rail-bg: rgba(252, 253, 255, 0.84);
+	--rail-fill:
+		radial-gradient(120% 90% at 50% -20%, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0) 100%),
+		linear-gradient(180deg, rgba(252, 253, 255, 0.88) 0%, rgba(244, 248, 255, 0.82) 100%);
 }
 html[data-zora-mode="dark"][data-zora-wallpaper="bing"],
 html[data-darkmode="true"][data-zora-wallpaper="bing"],
 html[data-zora-mode="dark"][data-zora-wallpaper="custom"],
 html[data-darkmode="true"][data-zora-wallpaper="custom"] {
-	--card-bg: rgba(18, 20, 26, 0.62);
-	--card-fill: rgba(18, 20, 26, 0.68);
-	--rail-bg: rgba(20, 22, 28, 0.72);
-	--rail-fill: rgba(20, 22, 28, 0.76);
+	--glass-blur-1: blur(38px) saturate(185%) brightness(0.96);
+	--glass-blur-2: blur(42px) saturate(190%) brightness(0.97);
+	--card-bg: rgba(16, 18, 24, 0.84);
+	--card-fill:
+		radial-gradient(125% 78% at 50% -10%, rgba(255, 255, 255, 0.062) 0%, rgba(255, 255, 255, 0.016) 44%, rgba(255, 255, 255, 0) 100%),
+		radial-gradient(86% 80% at 50% 52%, rgba(15, 17, 23, 0.87) 0%, rgba(20, 23, 31, 0.79) 100%);
+	--rail-bg: rgba(18, 20, 26, 0.84);
+	--rail-fill:
+		radial-gradient(120% 90% at 50% -20%, rgba(255, 255, 255, 0.058) 0%, rgba(255, 255, 255, 0) 100%),
+		linear-gradient(180deg, rgba(20, 23, 30, 0.87) 0%, rgba(15, 17, 23, 0.81) 100%);
 }
 
 /* Apple Ambient Mesh Canvas (Default Solid Mode) */
@@ -344,16 +356,18 @@ svg {
 	--btn-ink: rgba(15, 23, 42, 0.88);
 
 	/* 3-Tier Rex Liquid Glass Optical Vibrancy & Dual-Edge Specular Rim System */
-	--glass-blur-1: blur(18px) saturate(155%);
-	--glass-blur-2: blur(24px) saturate(165%);
-	--glass-blur-3: blur(28px) saturate(170%);
+	--glass-blur-1: blur(26px) saturate(175%);
+	--glass-blur-2: blur(32px) saturate(185%);
+	--glass-blur-3: blur(36px) saturate(185%);
 
 	/* Continuous masked 1px specular rim gradient (smooth around 24px corners, zero stair-step notch) */
 	--glass-rim-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.58) 14%, rgba(255, 255, 255, 0.40) 50%, rgba(255, 255, 255, 0.56) 86%, rgba(255, 255, 255, 0.88) 100%);
 
 	/* Tier 2: Floating Chrome (Topbar & Dock) */
-	--rail-bg: rgba(255, 255, 255, 0.68);
-	--rail-fill: rgba(255, 255, 255, 0.72);
+	--rail-bg: rgba(255, 255, 255, 0.76);
+	--rail-fill:
+		radial-gradient(120% 90% at 50% -20%, rgba(255, 255, 255, 0.50) 0%, rgba(255, 255, 255, 0) 100%),
+		linear-gradient(180deg, rgba(255, 255, 255, 0.82) 0%, rgba(248, 250, 254, 0.76) 100%);
 	--rail-border: rgba(255, 255, 255, 0.68);
 	--rail-shadow:
 		0 0 0 1px rgba(0, 0, 0, 0.095),
@@ -362,9 +376,11 @@ svg {
 		0 0 0 1px rgba(0, 0, 0, 0.105),
 		0 18px 38px -12px rgba(0, 0, 0, 0.24);
 
-	/* Tier 1: Resting Glass Panes */
-	--card-bg: rgba(255, 255, 255, 0.56);
-	--card-fill: rgba(255, 255, 255, 0.62);
+	/* Tier 1: Resting Glass Panes (luminous convex liquid center + settled rim) */
+	--card-bg: rgba(255, 255, 255, 0.76);
+	--card-fill:
+		radial-gradient(125% 78% at 50% -8%, rgba(255, 255, 255, 0.50) 0%, rgba(255, 255, 255, 0.12) 46%, rgba(255, 255, 255, 0) 100%),
+		radial-gradient(86% 80% at 50% 52%, rgba(255, 255, 255, 0.82) 0%, rgba(247, 250, 255, 0.75) 100%);
 	--card-border: rgba(255, 255, 255, 0.64);
 	--card-shadow:
 		0 0 0 1px rgba(0, 0, 0, 0.095),
@@ -459,16 +475,18 @@ html[data-darkmode="true"] {
 	--ink-muted: rgba(164, 174, 184, 0.58);
 	--btn-ink: rgba(236, 241, 246, 0.90);
 
-	--glass-blur-1: blur(18px) saturate(155%);
-	--glass-blur-2: blur(24px) saturate(165%);
-	--glass-blur-3: blur(28px) saturate(170%);
+	--glass-blur-1: blur(26px) saturate(175%);
+	--glass-blur-2: blur(32px) saturate(185%);
+	--glass-blur-3: blur(36px) saturate(185%);
 
 	/* Velvety micro-specular 1px rim (unified with resting glass diffuse top sheen, zero harsh white outline) */
 	--glass-rim-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.042) 14%, rgba(255, 255, 255, 0.022) 50%, rgba(255, 255, 255, 0.036) 86%, rgba(255, 255, 255, 0.065) 100%);
 
 	/* Rex Floating Chrome (Dark Obsidian Glass — benchmarked to velvety resting card lighting) */
-	--rail-bg: rgba(18, 20, 22, 0.62);
-	--rail-fill: rgba(19, 21, 24, 0.68);
+	--rail-bg: rgba(18, 20, 24, 0.78);
+	--rail-fill:
+		radial-gradient(120% 90% at 50% -20%, rgba(255, 255, 255, 0.052) 0%, rgba(255, 255, 255, 0) 100%),
+		linear-gradient(180deg, rgba(22, 24, 30, 0.82) 0%, rgba(16, 18, 23, 0.78) 100%);
 	--rail-border: rgba(255, 255, 255, 0.09);
 	--rail-shadow:
 		inset 0 10px 14px -10px rgba(255, 255, 255, 0.095),
@@ -481,9 +499,11 @@ html[data-darkmode="true"] {
 		0 0 0 1px rgba(0, 0, 0, 0.58),
 		0 22px 44px -12px rgba(0, 0, 0, 0.74);
 
-	/* Rex Resting Glass Panes (Dark --pane / --pane-edge) */
-	--card-bg: rgba(18, 20, 22, 0.56);
-	--card-fill: rgba(18, 20, 22, 0.62);
+	/* Rex Resting Glass Panes (Dark Liquid Frost core + settled perimeter rim & shadow) */
+	--card-bg: rgba(16, 18, 23, 0.78);
+	--card-fill:
+		radial-gradient(125% 78% at 50% -10%, rgba(255, 255, 255, 0.052) 0%, rgba(255, 255, 255, 0.014) 44%, rgba(255, 255, 255, 0) 100%),
+		radial-gradient(86% 80% at 50% 52%, rgba(16, 18, 23, 0.82) 0%, rgba(20, 22, 28, 0.75) 100%);
 	--card-border: rgba(255, 255, 255, 0.10);
 	--card-shadow:
 		inset 0 10px 14px -10px rgba(255, 255, 255, 0.095),
