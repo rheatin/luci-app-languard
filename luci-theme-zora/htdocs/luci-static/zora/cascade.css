@@ -6355,23 +6355,23 @@ html[data-darkmode="true"] {
 	.cbi-title-ref:not(:where(.oc *)):hover {
 		text-decoration: underline;
 	}
-	html[data-zora-mode="dark"] #view div[style]:has(> svg),
-	html[data-darkmode="true"] #view div[style]:has(> svg) {
+	html[data-zora-mode="dark"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]):has(> svg:not([class*="zora-"])),
+	html[data-darkmode="true"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]):has(> svg:not([class*="zora-"])) {
 		background: var(--surface-well) !important;
 		border-color: var(--hairline-strong) !important;
 		border-radius: 14px;
 		overflow: hidden;
 	}
-	html[data-zora-mode="dark"] #view div[style] > svg,
-	html[data-darkmode="true"] #view div[style] > svg {
+	html[data-zora-mode="dark"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]) > svg:not([class*="zora-"]),
+	html[data-darkmode="true"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]) > svg:not([class*="zora-"]) {
 		background: var(--surface-well) !important;
 	}
-	html[data-zora-mode="dark"] #view div[style] > svg line,
-	html[data-darkmode="true"] #view div[style] > svg line {
+	html[data-zora-mode="dark"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]) > svg:not([class*="zora-"]) line,
+	html[data-darkmode="true"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]) > svg:not([class*="zora-"]) line {
 		stroke: rgba(255, 252, 246, 0.14) !important;
 	}
-	html[data-zora-mode="dark"] #view div[style] > svg text,
-	html[data-darkmode="true"] #view div[style] > svg text {
+	html[data-zora-mode="dark"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]) > svg:not([class*="zora-"]) text,
+	html[data-darkmode="true"] #view div[style]:not([id^="zora-"]):not([class*="zora-"]) > svg:not([class*="zora-"]) text {
 		fill: var(--ink-muted) !important;
 	}
 
@@ -9516,7 +9516,7 @@ html[data-darkmode="true"] {
 	}
 	.zora-lc-kpi {
 		min-width: 0;
-		padding: 6px 10px;
+		padding: 6px 8px;
 		border-radius: 0;
 		background: transparent;
 		border: none;
@@ -9607,13 +9607,13 @@ html[data-darkmode="true"] {
 	.zora-lc-plot {
 		display: flex;
 		align-items: stretch;
-		gap: 7px;
+		gap: 6px;
 		flex: 1;
 		min-width: 0;
 		min-height: 0;
 	}
 	.zora-lc-yaxis {
-		width: 58px;
+		width: 40px;
 		flex-shrink: 0;
 		display: flex;
 		flex-direction: column;
@@ -9627,7 +9627,7 @@ html[data-darkmode="true"] {
 		padding: 3px 0 18px;
 		user-select: none;
 	}
-	.zora-lc-wrap.is-w4 .zora-lc-yaxis { width: 50px; font-size: 11px; }
+	.zora-lc-wrap.is-w4 .zora-lc-yaxis { width: 38px; font-size: 11px; }
 	.zora-lc-yaxis .is-zero {
 		color: var(--ink-secondary);
 		font-weight: 600;
@@ -9639,14 +9639,14 @@ html[data-darkmode="true"] {
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		padding-right: 10px;
+		padding-right: 0;
 	}
 	.zora-lc-stage {
 		position: relative;
 		width: 100%;
 		flex: 1 1 auto;
 		min-height: 92px;
-		padding-right: 10px;
+		padding-right: 6px;
 		border-radius: 10px;
 		background: transparent;
 		border: none;
@@ -9774,7 +9774,7 @@ html[data-darkmode="true"] {
 		.zora-lc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 		.zora-lc-kpi:nth-child(odd) { border-left: none; padding-left: 2px; }
 		.zora-lc-kpi:nth-child(n+3) { border-top: 1px solid var(--hairline); }
-		.zora-lc-yaxis { width: 50px; font-size: 11px; }
+		.zora-lc-yaxis { width: 38px; font-size: 11px; }
 	}
 	@media (max-width: 760px) {
 		#zora-live-chart-body { overflow: visible; }
