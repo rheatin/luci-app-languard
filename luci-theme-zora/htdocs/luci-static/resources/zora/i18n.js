@@ -302,7 +302,20 @@ var DICT = {
 		'apps.mode_app': '按应用',
 		'apps.mode_device': '按设备',
 		'apps.no_devices': '暂无设备明细',
-		'apps.dev_count': '{n} 台设备'
+		'apps.dev_count': '{n} 台设备',
+
+		// Domain Allowlist
+		'dom.allow': '放行',
+		'dom.allow_title': '永久放行 {domain}（免疫订阅刷新）',
+		'dom.allowlist_title': '放行白名单',
+		'dom.allowlist_hint': '白名单域名永不被黑名单订阅拦截，刷新订阅不会重新拉黑',
+		'dom.allow_placeholder': '输入放行域名 (如 t.co)',
+		'dom.allow_add': '放行',
+		'dom.allow_empty': '暂无放行域名',
+		'dom.toast_allowed': '已放行域名 {domain}',
+		'dom.toast_allow_failed': '放行域名失败: {msg}',
+		'dom.toast_allow_removed': '已移出放行白名单 {domain}',
+		'dom.toast_allow_del_failed': '移出放行失败: {msg}'
 	},
 
 	en: {
@@ -603,7 +616,20 @@ var DICT = {
 		'apps.mode_app': 'By App',
 		'apps.mode_device': 'By Device',
 		'apps.no_devices': 'No device breakdown',
-		'apps.dev_count': '{n} clients'
+		'apps.dev_count': '{n} clients',
+
+		// Domain Allowlist
+		'dom.allow': 'Allow',
+		'dom.allow_title': 'Permanently allow {domain} (bypasses all blocklist feeds)',
+		'dom.allowlist_title': 'Allowlist',
+		'dom.allowlist_hint': 'Allowed domains bypass all blocklist feeds and stay unblocked across refreshes',
+		'dom.allow_placeholder': 'Domain to allow (e.g. t.co)',
+		'dom.allow_add': 'Allow',
+		'dom.allow_empty': 'No allowed domains',
+		'dom.toast_allowed': 'Allowed domain {domain}',
+		'dom.toast_allow_failed': 'Allow domain failed: {msg}',
+		'dom.toast_allow_removed': 'Removed {domain} from allowlist',
+		'dom.toast_allow_del_failed': 'Remove from allowlist failed: {msg}'
 	}
 };
 

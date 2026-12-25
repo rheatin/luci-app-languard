@@ -72,9 +72,11 @@ var callIpAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipadd', 
 var callIpDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipdel', params: ['ip'] }));
 var callIpFlush = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipflush', params: ['confirm'] }));
 
-var callDomainList = rpc.declare({ object: 'zora.core', method: 'domainlist' });
+var callDomainList = rpc.declare({ object: 'zora.core', method: 'domainlist', params: ['q'] });
 var callDomainAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domainadd', params: ['name'] }));
 var callDomainDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domaindel', params: ['name'] }));
+var callDomainAllow = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domainallow', params: ['name', 'note'] }));
+var callDomainAllowDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domainallowdel', params: ['name'] }));
 var callDomainToggle = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domaintoggle', params: ['on_'] }));
 
 var callWlList = rpc.declare({ object: 'zora.core', method: 'wllist' });
@@ -668,6 +670,8 @@ return baseclass.extend({
 	callDomainList: callDomainList,
 	callDomainAdd: callDomainAdd,
 	callDomainDel: callDomainDel,
+	callDomainAllow: callDomainAllow,
+	callDomainAllowDel: callDomainAllowDel,
 	callDomainToggle: callDomainToggle,
 	callWlList: callWlList,
 	callWlAdd: callWlAdd,

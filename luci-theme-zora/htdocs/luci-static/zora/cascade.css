@@ -3385,6 +3385,11 @@ html[data-darkmode="true"] {
 		font-size: 12px;
 		color: var(--ink-primary);
 	}
+	.zora-chip.is-allow {
+		background: color-mix(in srgb, var(--ok) 10%, var(--surface-pure));
+		border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+		color: var(--ok);
+	}
 	.zora-chip-x {
 		display: inline-flex;
 		align-items: center;
@@ -3912,6 +3917,7 @@ html[data-darkmode="true"] {
 	.zora-textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 	.btn-tactile.is-danger-soft,
 	.btn-ghost.is-danger-txt { color: var(--danger); }
+	.btn-ghost.is-ok-txt { color: var(--ok); }
 
 	.seg-control {
 		position: relative;
@@ -8823,6 +8829,12 @@ html[data-darkmode="true"] {
 	html[data-darkmode="true"] .zora-chip {
 		background: rgba(255, 255, 255, 0.055);
 		border-color: rgba(255, 255, 255, 0.06);
+	}
+	html[data-zora-mode="dark"] .zora-chip.is-allow,
+	html[data-darkmode="true"] .zora-chip.is-allow {
+		background: color-mix(in srgb, var(--ok) 14%, transparent);
+		border-color: color-mix(in srgb, var(--ok) 34%, transparent);
+		color: var(--ok);
 	}
 	html[data-zora-mode="dark"] .zora-ir-inbox,
 	html[data-darkmode="true"] .zora-ir-inbox,

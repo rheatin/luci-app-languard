@@ -65,11 +65,13 @@ if arg[1] == "list" then
 		appreset    = { confirm = "" },
 		devmerge    = { mac = "", into = "" },
 		devunmerge  = { mac = "" },
-		domainlist  = {},
+		domainlist  = { q = "" },
 		domainhits  = { limit = "" },
 		domaintogglelog = { on_ = "" },
-		domainadd   = { name = "" },
+		domainadd   = { name = "", note = "" },
 		domaindel   = { name = "" },
+		domainallow = { name = "", note = "" },
+		domainallowdel = { name = "" },
 		domaintoggle = { on_ = "" },
 		exportconfig = {},
 		exportfile  = {},
@@ -3304,6 +3306,8 @@ methods.domaintogglelog = domm.togglelog
 methods.domainlist = domm.list
 methods.domainadd = domm.add
 methods.domaindel = domm.del
+methods.domainallow = domm.allow_add
+methods.domainallowdel = domm.allow_del
 methods.domaintoggle = domm.toggle
 
 -- 订阅源
@@ -6010,11 +6014,13 @@ local HANDLERS = {
 	appreset           = { f = function() return methods.appreset(req.confirm) end, audit = "action" },
 	devmerge           = { f = function() return methods.devmerge(req.mac, req.into) end, audit = "action" },
 	devunmerge         = { f = function() return methods.devunmerge(req.mac) end, audit = "action" },
-	domainlist         = { f = function() return methods.domainlist() end, arrays = { "domains" } },
+	domainlist         = { f = function() return methods.domainlist(req.q) end, arrays = { "domains", "items", "allow" } },
 	domainhits         = { f = function() return methods.domainhits(req.limit) end, arrays = { "hits" } },
 	domaintogglelog    = { f = function() return methods.domaintogglelog(req.on_) end, audit = "action" },
-	domainadd          = { f = function() return methods.domainadd(req.name) end, audit = "action" },
+	domainadd          = { f = function() return methods.domainadd(req.name, req.note) end, audit = "action" },
 	domaindel          = { f = function() return methods.domaindel(req.name) end, audit = "action" },
+	domainallow        = { f = function() return methods.domainallow(req.name, req.note) end, audit = "action" },
+	domainallowdel     = { f = function() return methods.domainallowdel(req.name) end, audit = "action" },
 	domaintoggle       = { f = function() return methods.domaintoggle(req.on_) end, audit = "action" },
 	ensure_dnsmasq     = { f = function() return methods.ensure_dnsmasq() end, audit = "action" },
 	exportfile         = { f = function() return methods.exportfile() end, audit = "action" },

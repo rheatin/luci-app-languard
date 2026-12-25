@@ -1065,6 +1065,117 @@ do
 		ok_r3 == true and ino3 == ino1
 		and body_m3:find("0.0.0.0", 1, true) == nil
 		and body_l3:find("0.0.0.0", 1, true) == nil)
+
+	-- 9b. Persistent Domain Allowlist (feed-refresh-proof + server-side search + override semantics)
+	local lsys = require "luci.sys"
+	local orig_sys_call = lsys.call
+	local hup_calls = 0
+	lsys.call = function(cmd)
+		if type(cmd) == "string" and cmd:find("kill -HUP", 1, true) then
+			hup_calls = hup_calls + 1
+		end
+		return 0
+	end
+	local ok_al_test, al_err = pcall(function()
+		local feedm_al = require "zora.feeds"
+		jsonm.save(dom_file, {
+			enabled = true,
+			names = {
+				["t.co"] = { since = 100, source = "feed", feed = "19", note = "feed: Peter Lowe" },
+				["ads.doubleclick.net"] = { since = 200, source = "feed", feed = "19", note = "feed: Peter Lowe" },
+				["tracker.t.co.example.org"] = { since = 300, source = "manual" },
+			},
+		})
+		-- Server-side search before allowing t.co (exact match ranks first even with newer substring matches)
+		local l_pre = domm.list("T.CO")
+		check("domains.list(q) performs case-insensitive substring search and ranks exact match first",
+			l_pre and l_pre.success == true and l_pre.count == 3
+			and type(l_pre.items) == "table" and #l_pre.items == 2
+			and l_pre.items[1] and l_pre.items[1].domain == "t.co"
+			and type(l_pre.allow) == "table" and l_pre.allow_count == 0)
+
+		-- allow_add removes t.co from names, persists in allow, omits from hosts, and HUPs dnsmasq
+		local r_al = domm.allow_add("  T.CO. ", "Twitter")
+		local body_al = deps.read_all(dom_hosts) or ""
+		local body_al_live = deps.read_all(live_hosts) or ""
+		local st_al = domm.load()
+		check("domains.allow_add removes t.co from names, stores in allow, and omits from hosts",
+			r_al and r_al.success == true and r_al.name == "t.co"
+			and r_al.removed_block == true and r_al.count == 2 and r_al.allow_count == 1
+			and st_al.names["t.co"] == nil and st_al.allow["t.co"] ~= nil and st_al.allow["t.co"].note == "Twitter"
+			and body_al:find("0.0.0.0 t.co\n", 1, true) == nil
+			and body_al:find("0.0.0.0 ads.doubleclick.net\n", 1, true) ~= nil
+			and body_al_live:find("0.0.0.0 t.co\n", 1, true) == nil
+			and hup_calls >= 1)
+
+		-- Defensive write_hosts: even if names still had t.co alongside allow, render_hosts skips it
+		st_al.names["t.co"] = { since = 999, source = "feed", feed = "19" }
+		domm.save(st_al)
+		domm.render_hosts()
+		local body_def = deps.read_all(dom_hosts) or ""
+		check("domains.render_hosts skips any domain present in allow even if present in names",
+			body_def:find("0.0.0.0 t.co\n", 1, true) == nil
+			and body_def:find(":: t.co\n", 1, true) == nil)
+		st_al.names["t.co"] = nil
+		domm.save(st_al)
+
+		-- feeds.merge_feed_domains skips t.co while still adding other feed domains
+		feedm_al.setup({
+			MAX_DOMAINS = 20000,
+			load_domains = function() return domm.load() end,
+			save_domains = function(doc) return domm.save(doc) end,
+		})
+		local changed = feedm_al.merge_feed_domains(
+			{ id = 19, name = "Peter Lowe Ad Servers" },
+			{ ["t.co"] = true, ["ads.doubleclick.net"] = true, ["new-ad.example.net"] = true },
+			500
+		)
+		local st_after_feed = domm.load()
+		check("feeds.merge_feed_domains skips allowed t.co while adding other feed domains",
+			changed == 1
+			and st_after_feed.names["t.co"] == nil
+			and st_after_feed.names["new-ad.example.net"] ~= nil
+			and st_after_feed.allow["t.co"] ~= nil)
+
+		-- domains.list("t.co") shows t.co in allow and NOT in items
+		local l_post = domm.list("t.co")
+		local found_exact_tco_in_items = false
+		for _, it in ipairs(l_post.items or {}) do
+			if it.domain == "t.co" then found_exact_tco_in_items = true end
+		end
+		check("domains.list returns allow & allow_count and omits allowed t.co from items",
+			l_post and l_post.allow_count == 1
+			and type(l_post.allow) == "table" and #l_post.allow == 1
+			and l_post.allow[1].name == "t.co" and l_post.allow[1].note == "Twitter"
+			and found_exact_tco_in_items == false)
+
+		-- allow_del removes t.co from allow
+		local r_del = domm.allow_del("t.co")
+		local st_del = domm.load()
+		check("domains.allow_del removes domain from allow",
+			r_del and r_del.success == true and r_del.name == "t.co" and r_del.allow_count == 0
+			and st_del.allow["t.co"] == nil)
+
+		-- Explicit domains.add("t.co") clears prior allow so manual block wins
+		domm.allow_add("t.co", "temp")
+		local r_blk = domm.add("t.co")
+		local st_blk = domm.load()
+		local body_blk = deps.read_all(dom_hosts) or ""
+		check("domains.add clears allow so explicit manual block wins",
+			r_blk and r_blk.success == true
+			and st_blk.allow["t.co"] == nil
+			and st_blk.names["t.co"] ~= nil
+			and body_blk:find("0.0.0.0 t.co\n", 1, true) ~= nil)
+
+		-- Rejects invalid domain token
+		local r_bad = domm.allow_add("not_a_domain")
+		check("domains.allow_add rejects invalid domain tokens",
+			r_bad and r_bad.success == false)
+	end)
+	lsys.call = orig_sys_call
+	if not ok_al_test then
+		check("domains allowlist test block ran without error: " .. tostring(al_err), false)
+	end
 end
 
 -- ---------- 10. zora.traffic.devicetraffic ----------
