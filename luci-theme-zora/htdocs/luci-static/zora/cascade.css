@@ -12943,17 +12943,17 @@ html[data-darkmode="true"] {
 	.zora-ut-mini-row:not(:last-child)::after {
 		content: "";
 		position: absolute;
-		left: 6px;
-		right: 6px;
+		left: 12px;
+		right: 12px;
 		bottom: 0;
 		height: 1px;
-		background: var(--hairline);
+		background: linear-gradient(90deg, transparent 0%, var(--hairline) 10px, var(--hairline) calc(100% - 10px), transparent 100%);
 		pointer-events: none;
-		opacity: 0.68;
+		opacity: 0.45;
 	}
 	.client-card:not(:last-child)::after {
-		left: 8px;
-		right: 8px;
+		left: 14px;
+		right: 14px;
 		z-index: 2;
 	}
 	.zora-ep-row:not(:last-child)::after {
