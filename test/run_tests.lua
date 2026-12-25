@@ -538,6 +538,13 @@ do
 		and type(ad2.dry_run.log) == "table" and #ad2.dry_run.log == 20
 		and ad2.dry_run.log[1] == "dry line 6" and ad2.dry_run.log[20] == "dry line 25")
 	modm.autodirectact("set_enabled", "0")
+	check("modules _is_autodirect_cmdline matches real zora-autodirect invocations and ignores log-file args",
+		modm._is_autodirect_cmdline("/bin/sh\0/usr/sbin/zora-autodirect\0dry\0") == true
+		and modm._is_autodirect_cmdline("/usr/sbin/zora-autodirect\0run\0") == true
+		and modm._is_autodirect_cmdline("busybox\0sh\0/usr/sbin/zora-autodirect\0dry\0") == true
+		and modm._is_autodirect_cmdline("grep\0-rnE\0foo\0/tmp/zora-autodirect-dry.log\0") == false
+		and modm._is_autodirect_cmdline("ash\0-c\0cat /tmp/zora-autodirect-dry.log\0") == false
+		and modm._is_autodirect_cmdline("") == false)
 end
 local bset = modm.proxybudgetset('{"kind":"node","name":"HK-01","mult":2,"limit_gb":100}')
 check("modules proxybudgetset persists node budget",

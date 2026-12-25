@@ -79,6 +79,7 @@ return baseclass.extend({
 		inst._classifyTarget = null;
 		inst._adDryOpen = false;
 		inst._adDryPending = false;
+		inst._adDryDismissed = false;
 		inst._adDryTimers = [];
 		inst.groupDrawerEl = null;
 		inst.classifyModalEl = null;
@@ -745,6 +746,7 @@ return baseclass.extend({
 		this._adDryTimers = [];
 		this._adDryOpen = true;
 		this._adDryPending = true;
+		this._adDryDismissed = false;
 		this.updateAutoDirect();
 
 		if (btn) btn.disabled = true;
@@ -861,7 +863,8 @@ return baseclass.extend({
 
 		var dryHtml = '';
 		var dryBusy = dryRunning || this._adDryPending;
-		if (this._adDryOpen || dryBusy) {
+		if (!dryBusy) this._adDryDismissed = false;
+		if (this._adDryOpen || (dryBusy && !this._adDryDismissed)) {
 			var dryTitle = dryBusy
 				? (en ? 'Dry Run Output · Running…' : '试运行输出 · 试运行中…')
 				: ((en ? 'Dry Run Output' : '试运行输出') + (dryTs ? (' · ' + fmtTime(dryTs)) : ''));
@@ -879,8 +882,10 @@ return baseclass.extend({
 					'</div>' +
 					'<pre class="zora-ad-dry-pre mono">' + esc(dryText) + '</pre>' +
 				'</div>';
-		} else if (dryLog.length > 0) {
-			var dryCollapsedLbl = (en ? 'Dry Run Output' : '上次试运行输出') + (dryTs ? (' · ' + fmtTime(dryTs)) : '');
+		} else if (dryLog.length > 0 || dryBusy) {
+			var dryCollapsedLbl = dryBusy
+				? (en ? 'Dry Run Output · Running…' : '试运行输出 · 试运行中…')
+				: ((en ? 'Dry Run Output' : '上次试运行输出') + (dryTs ? (' · ' + fmtTime(dryTs)) : ''));
 			dryHtml =
 				'<div class="zora-ad-dry-box is-collapsed">' +
 					'<div class="zora-ad-dry-head">' +
@@ -928,6 +933,7 @@ return baseclass.extend({
 		if (dryOpenBtn) {
 			dryOpenBtn.addEventListener('click', function() {
 				self._adDryOpen = true;
+				self._adDryDismissed = false;
 				self.updateAutoDirect();
 			});
 		}
@@ -936,6 +942,7 @@ return baseclass.extend({
 			dryCloseBtn.addEventListener('click', function() {
 				self._adDryOpen = false;
 				self._adDryPending = false;
+				self._adDryDismissed = true;
 				self.updateAutoDirect();
 			});
 		}

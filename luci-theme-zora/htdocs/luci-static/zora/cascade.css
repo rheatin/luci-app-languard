@@ -3033,8 +3033,8 @@ html[data-darkmode="true"] {
 		.zora-trend-xaxis { gap: 2px; }
 	}
 
-	.zora-app-list { display: flex; flex-direction: column; gap: 10px; }
-	.zora-app-row { display: flex; align-items: center; gap: 10px; }
+	.zora-app-list { display: flex; flex-direction: column; gap: 4px; padding: 2px 3px; }
+	.zora-app-row { display: flex; align-items: center; gap: 10px; padding: 3px 4px; }
 	.zora-app-badge {
 		width: 30px;
 		height: 30px;
@@ -11299,10 +11299,13 @@ html[data-darkmode="true"] {
 	}
 	.zora-app-row.is-clickable {
 		cursor: pointer;
-		padding: 4px 6px;
-		margin: -4px -6px;
+		padding: 5px 6px;
+		margin: 0;
 		border-radius: 10px;
 		transition: background-color 140ms var(--ease-out);
+	}
+	.zora-apps-dev-card .zora-app-row {
+		padding: 0;
 	}
 	.zora-app-chev {
 		display: inline-flex;
@@ -11422,6 +11425,9 @@ html[data-darkmode="true"] {
 	   UNIFIED REAL DEVICE & APP SVG ICONS (.zora-ico-badge) + ICON PICKER
 	   ====================================================================== */
 	.zora-ico-badge {
+		box-sizing: border-box;
+		position: relative;
+		overflow: hidden;
 		display: inline-grid;
 		place-items: center;
 		flex-shrink: 0;
@@ -11430,13 +11436,16 @@ html[data-darkmode="true"] {
 		color: var(--zico-fg, #FFFFFF);
 		line-height: 1;
 		user-select: none;
-		border: 1px solid rgba(15, 23, 42, 0.07);
+		border: none;
 		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.28),
-			0 1px 2px rgba(15, 23, 42, 0.10);
-		transition: filter 160ms var(--ease-out), transform 140ms var(--ease-out);
+			inset 0 0 0 1px rgba(15, 23, 42, 0.08),
+			inset 0 1px 0 rgba(255, 255, 255, 0.22),
+			0 1px 2px rgba(15, 23, 42, 0.08);
+		transition: opacity 160ms var(--ease-out), transform 140ms var(--ease-out);
 	}
 	.zora-ico-badge > svg {
+		position: relative;
+		z-index: 1;
 		display: block;
 		pointer-events: none;
 	}
@@ -11451,37 +11460,72 @@ html[data-darkmode="true"] {
 	}
 	.zora-ico-badge.is-micro {
 		border-radius: 5px;
-		box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+		box-shadow:
+			inset 0 0 0 1px rgba(15, 23, 42, 0.08),
+			inset 0 1px 0 rgba(255, 255, 255, 0.20);
 	}
 	.client-card.is-offline .zora-ico-badge {
-		filter: saturate(0.28) opacity(0.74);
+		opacity: 0.56;
+		box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
 	}
 
-	/* Dark mode optical luminance & saturation calibration + dark tile contrast rim */
+	/* Dark mode optical calibration: crisp symmetrical inner rim + clean even shadow without CSS filter halo */
 	html[data-zora-mode="dark"] .zora-ico-badge,
 	html[data-darkmode="true"] .zora-ico-badge,
 	[data-theme="dark"] .zora-ico-badge {
-		filter: saturate(0.84) brightness(0.90);
-		border-color: rgba(255, 255, 255, 0.12);
 		box-shadow:
-			inset 0 1px 0 rgba(255, 255, 255, 0.16),
-			0 1px 3px rgba(0, 0, 0, 0.35);
+			inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+			0 1px 2px rgba(0, 0, 0, 0.24);
+	}
+	html[data-zora-mode="dark"] .zora-ico-badge::after,
+	html[data-darkmode="true"] .zora-ico-badge::after,
+	[data-theme="dark"] .zora-ico-badge::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		border-radius: inherit;
+		background: rgba(0, 0, 0, 0.08);
+		pointer-events: none;
+	}
+	html[data-zora-mode="dark"] .zora-ico-badge > svg,
+	html[data-darkmode="true"] .zora-ico-badge > svg,
+	[data-theme="dark"] .zora-ico-badge > svg {
+		opacity: 0.94;
+	}
+	html[data-zora-mode="dark"] .zora-ico-badge.is-micro,
+	html[data-darkmode="true"] .zora-ico-badge.is-micro,
+	[data-theme="dark"] .zora-ico-badge.is-micro {
+		box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 	}
 	html[data-zora-mode="dark"] .client-card.is-offline .zora-ico-badge,
 	html[data-darkmode="true"] .client-card.is-offline .zora-ico-badge,
 	[data-theme="dark"] .client-card.is-offline .zora-ico-badge {
-		filter: saturate(0.25) brightness(0.78) opacity(0.72);
+		opacity: 0.50;
+		box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
 	}
 	@media (prefers-color-scheme: dark) {
 		html:not([data-zora-mode="light"]) .zora-ico-badge {
-			filter: saturate(0.84) brightness(0.90);
-			border-color: rgba(255, 255, 255, 0.12);
 			box-shadow:
-				inset 0 1px 0 rgba(255, 255, 255, 0.16),
-				0 1px 3px rgba(0, 0, 0, 0.35);
+				inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+				0 1px 2px rgba(0, 0, 0, 0.24);
+		}
+		html:not([data-zora-mode="light"]) .zora-ico-badge::after {
+			content: "";
+			position: absolute;
+			inset: 0;
+			border-radius: inherit;
+			background: rgba(0, 0, 0, 0.08);
+			pointer-events: none;
+		}
+		html:not([data-zora-mode="light"]) .zora-ico-badge > svg {
+			opacity: 0.94;
+		}
+		html:not([data-zora-mode="light"]) .zora-ico-badge.is-micro {
+			box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 		}
 		html:not([data-zora-mode="light"]) .client-card.is-offline .zora-ico-badge {
-			filter: saturate(0.25) brightness(0.78) opacity(0.72);
+			opacity: 0.50;
+			box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
 		}
 	}
 
