@@ -1895,28 +1895,31 @@ return baseclass.extend({
 				setArcHover(pid, false);
 				hideTip();
 			});
-			el.addEventListener('focus', function() {
-				setArcHover(pid, true);
-				showTip(el, null, null);
-			});
-			el.addEventListener('blur', function() {
-				setArcHover(pid, false);
-				hideTip();
-			});
 			el.addEventListener('click', function() {
 				if (self._didDrag || self.boxZoomMode) return;
 				setArcHover(pid, false);
 				hideTip();
 				self.openRegionDrawer(kind, key);
 			});
-			el.addEventListener('keydown', function(ev) {
-				if (ev.key === 'Enter' || ev.key === ' ') {
-					ev.preventDefault();
+			// Guard focus/blur/keydown behind tabindex so Blink never treats .zora-pm-arc-hit <path> as focusable
+			if (el.hasAttribute('tabindex')) {
+				el.addEventListener('focus', function() {
+					setArcHover(pid, true);
+					showTip(el, null, null);
+				});
+				el.addEventListener('blur', function() {
 					setArcHover(pid, false);
 					hideTip();
-					self.openRegionDrawer(kind, key);
-				}
-			});
+				});
+				el.addEventListener('keydown', function(ev) {
+					if (ev.key === 'Enter' || ev.key === ' ') {
+						ev.preventDefault();
+						setArcHover(pid, false);
+						hideTip();
+						self.openRegionDrawer(kind, key);
+					}
+				});
+			}
 		});
 
 		body.querySelectorAll('[data-pm-open-kind]').forEach(function(btn) {
