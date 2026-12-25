@@ -2406,28 +2406,32 @@ local function render_game_qos(dscp_lines)
 		end
 
 		local function port_expr(set, l4)
-			local list = {}
-			for p in pairs(set) do list[#list + 1] = p end
-			table.sort(list)
-			if #list == 0 then return nil end
-			-- nft 的 dport 支持 a-b 区间和单值
-			local parts = {}
-			for _, p in ipairs(list) do
-				if p:find("-", 1, true) then
-					local lo, hi = p:match("^(%d+)%-(%d+)$")
-					if lo then parts[#parts + 1] = lo .. "-" .. hi end
-				else
-					local n = tonumber(p)
-					if n then parts[#parts + 1] = tostring(n) end
+			-- 端口表达式: 正选 3074 / 27015-27030,反选 !443 / !=443 / !80-100
+			-- 两者可搭配:命中正选且不在反选内;只有反选时表示除这些端口外全部
+			local pos, neg = {}, {}
+			for p in pairs(set) do
+				local negated, body = false, p
+				if body:sub(1, 2) == "!=" then negated, body = true, body:sub(3)
+				elseif body:sub(1, 1) == "!" then negated, body = true, body:sub(2) end
+				local lo, hi = body:match("^(%d+)%-(%d+)$")
+				local part
+				if lo then part = lo .. "-" .. hi
+				elseif tonumber(body) then part = tostring(tonumber(body)) end
+				if part then
+					local target = negated and neg or pos
+					target[#target + 1] = part
 				end
 			end
-			if #parts == 0 then return nil end
-			-- 多值必须用集合语法;裸逗号列表在 nft 里是语法错误
-			if #parts == 1 then
-				return "meta l4proto " .. l4 .. " " .. l4 .. " dport " .. parts[1]
+			if #pos == 0 and #neg == 0 then return nil end
+			table.sort(pos); table.sort(neg)
+			local function set_expr(parts, op)
+				if #parts == 1 then return l4 .. " dport " .. op .. parts[1] end
+				return l4 .. " dport " .. op .. "{ " .. table.concat(parts, ", ") .. " }"
 			end
-			return "meta l4proto " .. l4 .. " " .. l4 .. " dport { " ..
-			       table.concat(parts, ", ") .. " }"
+			local expr = "meta l4proto " .. l4
+			if #pos > 0 then expr = expr .. " " .. set_expr(pos, "") end
+			if #neg > 0 then expr = expr .. " " .. set_expr(neg, "!= ") end
+			return expr
 		end
 
 		-- ---- 按用途分类 --------------------------------------------------
@@ -2498,7 +2502,9 @@ local function render_game_qos(dscp_lines)
 				local max_len = tonumber(dev.max_len) or tonumber(cfg.max_len) or 512
 				local dev_ports = {}
 				for p in pairs(udp_ports) do dev_ports[p] = true end
-				for _, dp in ipairs(dev.extra_ports or {}) do dev_ports[dp] = true end
+				for _, dp in ipairs(dev.extra_ports or {}) do
+					if dp:sub(1, 1) ~= "!" then dev_ports[dp] = true end
+				end
 				local u = port_expr(dev_ports, "udp")
 				local t = port_expr(tcp_ports, "tcp")
 				-- 识别方式: small=只按包长(加密游戏端口每局变时用), ports=只按游戏端口
@@ -2512,6 +2518,19 @@ local function render_game_qos(dscp_lines)
 					lines[#lines + 1] = string.format(
 						"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp-ports:%s\"",
 						ip, u, GAME_DSCP, ip)
+				end
+				-- 反选单独一条:除这些端口外全部优先(如 !80 !443 排除网页/QUIC)
+				if mode ~= "small" then
+					local neg_set = {}
+					for _, dp in ipairs(dev.extra_ports or {}) do
+						if dp:sub(1, 1) == "!" then neg_set[dp] = true end
+					end
+					local ne = port_expr(neg_set, "udp")
+					if ne then
+						lines[#lines + 1] = string.format(
+							"\t\tip saddr %s %s ip dscp set %s counter comment \"game:udp-except:%s\"",
+							ip, ne, GAME_DSCP, ip)
+					end
 				end
 				if t then
 					lines[#lines + 1] = string.format(
@@ -3006,11 +3025,14 @@ function methods.gameqosset(enabled, devices, extra_ports, interval)
 					or (type(d.extra_ports) == "string" and { d.extra_ports } or {})
 				for _, p in ipairs(raw_eps) do
 					for tok in tostring(p):gmatch("[^,%s]+") do
-						local lo, hi = tok:match("^(%d+)%-(%d+)$")
+						local prefix, body = "", tok
+						if body:sub(1, 2) == "!=" then prefix, body = "!", body:sub(3)
+						elseif body:sub(1, 1) == "!" then prefix, body = "!", body:sub(2) end
+						local lo, hi = body:match("^(%d+)%-(%d+)$")
 						if lo and tonumber(lo) >= 1 and tonumber(hi) <= 65535 and tonumber(lo) <= tonumber(hi) then
-							eps[#eps + 1] = lo .. "-" .. hi
-						elseif tok:match("^%d+$") and tonumber(tok) >= 1 and tonumber(tok) <= 65535 then
-							eps[#eps + 1] = tok
+							eps[#eps + 1] = prefix .. lo .. "-" .. hi
+						elseif body:match("^%d+$") and tonumber(body) >= 1 and tonumber(body) <= 65535 then
+							eps[#eps + 1] = prefix .. body
 						else
 							return err("invalid port: " .. tok)
 						end

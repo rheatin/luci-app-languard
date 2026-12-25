@@ -2071,7 +2071,7 @@ return baseclass.extend({
 					'<option value="ports"' + sel('ports') + '>' + esc(L('仅端口', 'Ports only')) + '</option>' +
 				'</select></label>' +
 				'<label class="zora-field"><span>' + esc(L('小包阈值 (字节)', 'Threshold (bytes)')) + '</span><input type="number" class="zora-input" data-f="maxlen" min="0" max="1500" value="' + esc(d.max_len == null ? 512 : d.max_len) + '"></label>' +
-				'<label class="zora-field"><span>' + esc(L('额外 UDP 端口', 'Extra UDP Ports')) + '</span><input type="text" class="zora-input mono" data-f="ports" value="' + esc((d.extra_ports || []).join(', ')) + '" placeholder="3074, 27015-27030"></label>' +
+				'<label class="zora-field"><span>' + esc(L('额外 UDP 端口', 'Extra UDP Ports')) + '</span><input type="text" class="zora-input mono" data-f="ports" value="' + esc((d.extra_ports || []).join(', ')) + '" placeholder="3074, !80, !443"></label>' +
 				'<button type="button" class="btn-ghost is-danger-txt" data-del-game-dev>' + esc(L('删除', 'Delete')) + '</button>' +
 			'</div>';
 		};
@@ -2581,7 +2581,7 @@ return baseclass.extend({
 					}
 					var rawPorts = get('ports') ? get('ports').split(/[\s,]+/).filter(Boolean) : [];
 					for (var k = 0; k < rawPorts.length; k++) {
-						var pm = rawPorts[k].match(/^(\d{1,5})(?:-(\d{1,5}))?$/);
+						var pm = rawPorts[k].match(/^!?(?:=)?(\d{1,5})(?:-(\d{1,5}))?$/);
 						if (!pm || Number(pm[1]) < 1 || Number(pm[2] || pm[1]) > 65535 || Number(pm[1]) > Number(pm[2] || pm[1])) {
 							toast(L('UDP 端口范围无效 (1-65535): ', 'Invalid UDP port range (1-65535): ') + rawPorts[k], 'danger');
 							return;
