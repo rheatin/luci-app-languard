@@ -9282,6 +9282,30 @@ html[data-darkmode="true"] {
 		border: 1px solid var(--hairline);
 		background: #F4F6F9;
 		box-shadow: none;
+		user-select: none;
+		-webkit-user-select: none;
+	}
+	.zora-pm-stage.is-pannable {
+		cursor: grab;
+		touch-action: none;
+	}
+	.zora-pm-stage.is-panning {
+		cursor: grabbing;
+		touch-action: none;
+	}
+	.zora-pm-stage.is-boxzoom {
+		cursor: crosshair;
+		touch-action: none;
+	}
+	.zora-pm-stage.is-boxzoom .zora-pm-arc-hit,
+	.zora-pm-stage.is-boxzoom .zora-pm-node,
+	.zora-pm-stage.is-boxzoom .zora-pm-hub {
+		cursor: crosshair;
+	}
+	.zora-pm-stage.is-panning .zora-pm-arc-hit,
+	.zora-pm-stage.is-panning .zora-pm-node,
+	.zora-pm-stage.is-panning .zora-pm-hub {
+		cursor: grabbing;
 	}
 	.zora-pm-svg {
 		width: 100%;
@@ -9309,9 +9333,20 @@ html[data-darkmode="true"] {
 		stroke-linecap: round;
 		pointer-events: none;
 		opacity: 0.36;
-		transition: opacity 180ms var(--ease-out);
+		transition: opacity 160ms var(--ease-out), stroke-width 160ms var(--ease-out);
 	}
 	.zora-pm-arc.is-active { opacity: 0.72; }
+	.zora-pm-arc.is-arc-hover { opacity: 0.98 !important; }
+	.zora-pm-arc-hit {
+		fill: none;
+		stroke: transparent;
+		stroke-linecap: round;
+		pointer-events: stroke;
+		cursor: pointer;
+	}
+	.zora-pm-hit {
+		pointer-events: all;
+	}
 	.zora-pm-arc.is-egress { stroke: var(--proxy-down); }
 	.zora-pm-arc.is-direct { stroke: var(--direct-down); }
 	.zora-pm-arc.is-ingress { stroke: var(--ok); }
@@ -9360,7 +9395,7 @@ html[data-darkmode="true"] {
 	.zora-pm-hub-pulse {
 		fill: none;
 		stroke: var(--accent);
-		stroke-width: 1.2;
+		stroke-width: calc(1.2px * var(--pm-s, 1));
 		opacity: 0.24;
 	}
 	.zora-pm-hub-ring {
@@ -9370,28 +9405,39 @@ html[data-darkmode="true"] {
 	.zora-pm-hub-core {
 		fill: var(--accent);
 		stroke: #FFFFFF;
-		stroke-width: 1.3;
-	}
-	.zora-pm-hub.is-selected .zora-pm-hub-ring { stroke-width: 2.2; }
-
-	.zora-pm-node {
-		cursor: pointer;
-		outline: none;
+		stroke-width: calc(1.3px * var(--pm-s, 1));
 		transform-box: fill-box;
 		transform-origin: center;
 		transition: transform 160ms var(--ease-spring);
 	}
-	.zora-pm-node:focus-visible {
-		transform: scale(1.22);
+	.zora-pm-hub:focus-visible .zora-pm-hub-core {
+		transform: scale(1.18);
 	}
 	@media (hover: hover) and (pointer: fine) {
-		.zora-pm-node:hover {
-			transform: scale(1.22);
+		.zora-pm-hub:hover .zora-pm-hub-core {
+			transform: scale(1.18);
 		}
+	}
+	.zora-pm-hub.is-selected .zora-pm-hub-ring { stroke-width: calc(2.2px * var(--pm-s, 1)); }
+
+	.zora-pm-node {
+		cursor: pointer;
+		outline: none;
 	}
 	.zora-pm-node .zora-pm-dot {
 		stroke: #FFFFFF;
-		stroke-width: 1.1;
+		stroke-width: calc(1.1px * var(--pm-s, 1));
+		transform-box: fill-box;
+		transform-origin: center;
+		transition: transform 160ms var(--ease-spring);
+	}
+	.zora-pm-node:focus-visible .zora-pm-dot {
+		transform: scale(1.26);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-pm-node:hover .zora-pm-dot {
+			transform: scale(1.26);
+		}
 	}
 	.zora-pm-node.is-egress .zora-pm-dot { fill: var(--proxy-down); }
 	.zora-pm-node.is-direct .zora-pm-dot { fill: var(--direct-down); }
@@ -9400,12 +9446,13 @@ html[data-darkmode="true"] {
 	.zora-pm-node.is-attack .zora-pm-dot { fill: var(--danger); }
 	.zora-pm-node.is-selected .zora-pm-dot {
 		stroke: var(--ink-primary);
-		stroke-width: 1.8;
+		stroke-width: calc(1.8px * var(--pm-s, 1));
 	}
 	.zora-pm-halo {
 		fill: none;
-		stroke-width: 1;
+		stroke-width: calc(1px * var(--pm-s, 1));
 		opacity: 0.22;
+		pointer-events: none;
 	}
 	.zora-pm-halo.is-egress { stroke: var(--proxy-down); }
 	.zora-pm-halo.is-ingress { stroke: var(--ok); }
@@ -9416,7 +9463,7 @@ html[data-darkmode="true"] {
 		fill: var(--ink-secondary);
 		paint-order: stroke;
 		stroke: rgba(244, 246, 249, 0.92);
-		stroke-width: 2.6px;
+		stroke-width: calc(2.6px * var(--pm-s, 1));
 		stroke-linejoin: round;
 		pointer-events: none;
 		user-select: none;
@@ -9426,6 +9473,83 @@ html[data-darkmode="true"] {
 		font-weight: 600;
 	}
 	.zora-pm-label.is-attack { fill: var(--danger); }
+
+	/* Box-Select Zoom Translucent Rectangle */
+	.zora-pm-box {
+		position: absolute;
+		z-index: 8;
+		pointer-events: none;
+		border-radius: 6px;
+		border: 1.5px solid var(--accent);
+		background: rgba(var(--accent-rgb), 0.14);
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45) inset;
+	}
+
+	/* Floating Apple Liquid Glass Map Controls Pill */
+	.zora-pm-controls {
+		position: absolute;
+		right: 8px;
+		bottom: 8px;
+		z-index: 9;
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 3px;
+		border-radius: 999px;
+		background: rgba(255, 255, 255, 0.76);
+		backdrop-filter: var(--glass-blur-1);
+		-webkit-backdrop-filter: var(--glass-blur-1);
+		border: 1px solid rgba(15, 23, 42, 0.10);
+		box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+	}
+	.zora-pm-zoom-badge {
+		padding: 0 6px 0 7px;
+		font-size: 10.5px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+		color: var(--ink-secondary);
+		line-height: 1;
+		white-space: nowrap;
+		pointer-events: none;
+	}
+	.zora-pm-ctrl-btn {
+		width: 24px;
+		height: 24px;
+		border-radius: 999px;
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--ink-secondary);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		cursor: pointer;
+		transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 140ms var(--ease-spring);
+	}
+	.zora-pm-ctrl-btn:disabled {
+		opacity: 0.34;
+		cursor: default;
+		pointer-events: none;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-pm-ctrl-btn:hover {
+			background: rgba(15, 23, 42, 0.07);
+			color: var(--ink-primary);
+		}
+	}
+	.zora-pm-ctrl-btn:active {
+		transform: scale(0.92);
+	}
+	.zora-pm-ctrl-btn:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 1px;
+	}
+	.zora-pm-ctrl-btn.is-active {
+		background: var(--accent-soft);
+		border-color: rgba(var(--accent-rgb), 0.42);
+		color: var(--accent);
+		box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.14);
+	}
 
 	.zora-pm-tooltip {
 		position: absolute;
@@ -9772,6 +9896,40 @@ html[data-darkmode="true"] {
 		background: rgba(22, 24, 32, 0.96);
 		border: 1px solid var(--hairline-strong);
 		box-shadow: var(--overlay-shadow);
+	}
+	html[data-zora-mode="dark"] .zora-pm-box,
+	html[data-darkmode="true"] .zora-pm-box {
+		border-color: var(--accent-bright);
+		background: rgba(var(--accent-rgb), 0.20);
+		box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+	}
+	html[data-zora-mode="dark"] .zora-pm-controls,
+	html[data-darkmode="true"] .zora-pm-controls {
+		background: rgba(18, 22, 30, 0.74);
+		border-color: rgba(255, 255, 255, 0.11);
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+	}
+	html[data-zora-mode="dark"] .zora-pm-zoom-badge,
+	html[data-darkmode="true"] .zora-pm-zoom-badge {
+		color: rgba(238, 242, 248, 0.84);
+	}
+	html[data-zora-mode="dark"] .zora-pm-ctrl-btn,
+	html[data-darkmode="true"] .zora-pm-ctrl-btn {
+		color: rgba(226, 232, 244, 0.78);
+	}
+	@media (hover: hover) and (pointer: fine) {
+		html[data-zora-mode="dark"] .zora-pm-ctrl-btn:hover,
+		html[data-darkmode="true"] .zora-pm-ctrl-btn:hover {
+			background: rgba(255, 255, 255, 0.10);
+			color: #FFFFFF;
+		}
+	}
+	html[data-zora-mode="dark"] .zora-pm-ctrl-btn.is-active,
+	html[data-darkmode="true"] .zora-pm-ctrl-btn.is-active {
+		background: rgba(var(--accent-rgb), 0.24);
+		border-color: rgba(var(--accent-rgb), 0.52);
+		color: var(--accent-bright);
+		box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.18);
 	}
 	html[data-zora-mode="dark"] .zora-pm-drawer-kpi,
 	html[data-darkmode="true"] .zora-pm-drawer-kpi {

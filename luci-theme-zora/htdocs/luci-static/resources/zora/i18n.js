@@ -350,7 +350,13 @@ var DICT = {
 		'ep.load_failed': '端点数据加载失败',
 		'ep.dev_list_empty': '今日暂无设备使用该应用',
 		'ep.toast_blocked': '已拦截域名 {domain}',
-		'ep.toast_block_failed': '拦截域名失败: {msg}'
+		'ep.toast_block_failed': '拦截域名失败: {msg}',
+
+		// Topology Map Zoom & Pan Controls
+		'pm.zoom_in': '放大',
+		'pm.zoom_out': '缩小',
+		'pm.box_zoom': '框选局部放大（或按住 Shift 拖框）',
+		'pm.reset_view': '重置视口'
 	},
 
 	en: {
@@ -699,7 +705,13 @@ var DICT = {
 		'ep.load_failed': 'Failed to load endpoints',
 		'ep.dev_list_empty': 'No devices used this app today',
 		'ep.toast_blocked': 'Blocked domain {domain}',
-		'ep.toast_block_failed': 'Block domain failed: {msg}'
+		'ep.toast_block_failed': 'Block domain failed: {msg}',
+
+		// Topology Map Zoom & Pan Controls
+		'pm.zoom_in': 'Zoom in',
+		'pm.zoom_out': 'Zoom out',
+		'pm.box_zoom': 'Box zoom (or Shift+drag)',
+		'pm.reset_view': 'Reset view'
 	}
 };
 
