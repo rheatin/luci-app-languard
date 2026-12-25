@@ -7095,6 +7095,7 @@ html[data-darkmode="true"] {
 		width: min(510px, calc(100vw - 32px));
 		overflow: hidden;
 	}
+	.zora-td-content,
 	.ztd-content {
 		display: flex;
 		flex-direction: column;
@@ -7169,6 +7170,7 @@ html[data-darkmode="true"] {
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
+		padding-top: 2px;
 		padding-right: 2px;
 	}
 	.ztd-dev-row {
