@@ -13003,6 +13003,147 @@ html[data-darkmode="true"] {
 	}
 
 	/* ======================================================================
+	   DESKTOP SINGLE-LINE BENTO CARD HEADERS (ZERO VERTICAL BOUNCE ON LIVE TICKS)
+	   ====================================================================== */
+	@media (min-width: 761px) {
+		.bento-inner > .card-head {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.bento-inner > .card-head > .card-title {
+			flex: 1 1 auto;
+			min-width: 0;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		.bento-inner > .card-head .card-head-left {
+			flex: 1 1 auto;
+			min-width: 0;
+			flex-wrap: nowrap;
+			overflow: hidden;
+			gap: 8px;
+		}
+		.bento-inner > .card-head .card-head-left > .card-title {
+			flex-shrink: 0;
+			white-space: nowrap;
+		}
+		.bento-inner > .card-head .card-head-left > .badge-pill {
+			display: inline-block;
+			line-height: 20px;
+			flex: 0 1 auto;
+			min-width: 0;
+			max-width: 100%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.bento-inner > .card-head .card-head-right {
+			flex-shrink: 0;
+			flex-wrap: nowrap;
+			gap: 5px;
+		}
+
+		/* Clients card header: lock single-line even at ↓999.9 MB/s ↑999.9 MB/s */
+		.bento-widget-clients .card-head {
+			flex-wrap: nowrap;
+			gap: 8px;
+		}
+		.bento-widget-clients .card-head-left {
+			flex: 1 1 auto;
+			min-width: 0;
+			flex-wrap: nowrap;
+			overflow: hidden;
+			gap: 8px;
+		}
+		.bento-widget-clients #zora-wan-meta,
+		.bento-widget-clients .wan-capsule {
+			display: block;
+			flex: 0 1 auto;
+			min-width: 0;
+			padding: 0 2px;
+			line-height: 26px;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.bento-widget-clients .wan-capsule .zora-wan-if,
+		.bento-widget-clients .wan-capsule .zora-wan-if-sep {
+			margin-right: 6px;
+		}
+		.bento-widget-clients .wan-capsule .wan-metric + .wan-metric {
+			margin-left: 6px;
+		}
+		.bento-widget-clients .wan-capsule .zora-wan-mode-sep {
+			margin: 0 6px;
+		}
+		.bento-widget-clients.bento-w-4 .zora-wan-if,
+		.bento-widget-clients.bento-w-4 .zora-wan-if-sep,
+		.bento-widget-clients.bento-w-6 .zora-wan-if,
+		.bento-widget-clients.bento-w-6 .zora-wan-if-sep {
+			display: none;
+		}
+		.bento-widget-clients .card-head-right {
+			flex-shrink: 0;
+			flex-wrap: nowrap;
+			gap: 5px;
+		}
+		.bento-widget-clients .card-head-right .micro-pill {
+			padding: 0 9px;
+		}
+		.bento-widget-clients .card-head-right .micro-pill.zora-icon-pill {
+			width: 30px;
+			padding: 0;
+		}
+		.bento-widget-clients .card-head-right .micro-pill.zora-range-trigger {
+			padding: 0 21px 0 24px;
+			background-position: left 8px center, right 7px center, 0 0;
+		}
+		.bento-widget-clients .card-head-right .micro-pill.zora-sort-select {
+			padding: 0 20px 0 9px;
+			background-position: right 6px center;
+		}
+
+		/* Dynamic live status badges on Activity & Latency headers: ellipsize cleanly if squeezed */
+		.bento-widget-device_timeline #zora-dt-online-badge,
+		.bento-widget-wan_pulse #zora-wp-status {
+			min-width: 0;
+			overflow: hidden;
+		}
+		.bento-widget-device_timeline #zora-dt-online-badge > span:last-child,
+		.bento-widget-wan_pulse #zora-wp-status > span:last-child {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.bento-widget-wan_pulse .card-head-right {
+			flex-shrink: 1;
+			min-width: 0;
+		}
+		.bento-widget-live_flows .card-head .micro-pill,
+		.bento-widget-autodirect .card-head .micro-pill {
+			min-height: 28px;
+			padding: 0 9px;
+			font-size: 11px;
+		}
+		.bento-widget-live_flows .card-head .micro-pill.zora-icon-pill {
+			width: 28px;
+			padding: 0;
+		}
+		.bento-widget-live_flows .zora-mini-seg .seg-btn {
+			padding: 3px 7px;
+			font-size: 11px;
+		}
+	}
+	@media (min-width: 761px) and (max-width: 1380px) {
+		.bento-widget-clients.bento-w-8 .zora-wan-if,
+		.bento-widget-clients.bento-w-8 .zora-wan-if-sep {
+			display: none;
+		}
+	}
+
+	/* ======================================================================
 	   RETINA 2X+ TRUE 0.5PX (1 PHYSICAL PX) INNER HAIRLINES
 	   ====================================================================== */
 	@media not (prefers-contrast: more) {

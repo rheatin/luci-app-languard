@@ -1490,12 +1490,12 @@ return view.extend({
 				E('div', { 'class': 'card-head' }, [
 					E('div', { 'class': 'card-head-left' }, [
 						E('h2', { 'class': 'card-title' }, meta.title),
-						E('div', { 'class': 'wan-capsule tabular' }, [
-							E('span', { 'class': 'mono wan-iface' }, 'pppoe-wan'),
-							E('span', { 'style': 'opacity:0.35;' }, '·'),
+						E('div', { 'class': 'wan-capsule tabular', 'id': 'zora-wan-meta' }, [
+							E('span', { 'class': 'mono wan-iface zora-wan-if' }, 'pppoe-wan'),
+							E('span', { 'class': 'zora-wan-if-sep', 'style': 'opacity:0.35;' }, '·'),
 							E('span', { 'class': 'wan-metric tabular' }, [Ltxt('↓', '↓'), E('strong', { 'id': 'zora-wan-dn', 'class': 'tabular' }, '0 B/s')]),
 							E('span', { 'class': 'wan-metric tabular' }, [Ltxt('↑', '↑'), E('strong', { 'id': 'zora-wan-up', 'class': 'tabular' }, '0 B/s')]),
-							E('span', { 'style': 'opacity:0.35;' }, '·'),
+							E('span', { 'class': 'zora-wan-mode-sep', 'style': 'opacity:0.35;' }, '·'),
 							E('span', { 'id': 'zora-wan-mode', 'style': 'font-size:11px;font-weight:600;color:var(--accent);white-space:nowrap;' }, Ltxt('四维', '4-Way'))
 						])
 					]),
