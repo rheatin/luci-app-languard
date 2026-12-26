@@ -2127,8 +2127,14 @@ local function collect_app_stats(now)
 				}
 				counted = counted + delta
 			else
-				-- 未命中特征库的流也入账,否则应用总和永远对不上总流量
+				-- 未命中特征库的流也入账并记录设备明细,便于排查未识别域名/IP 并补特征库
 				record(st, "未识别", dev_ip, delta)
+				devapps_batch[#devapps_batch + 1] = {
+					ip = dev_ip, app = "未识别", bytes = delta,
+					host = host or "", dst_ip = remote_ip or "",
+					mode = IDX.is_non_proxy_ob(ob) and "direct" or "proxy",
+					outbound = ob or "",
+				}
 				counted = counted + delta
 			end
 		end
@@ -2212,6 +2218,11 @@ local function collect_app_stats(now)
 						counted = counted + delta
 					else
 						record(st, "未识别", dev_ip, delta)
+						devapps_batch[#devapps_batch + 1] = {
+							ip = dev_ip, app = "未识别", bytes = delta,
+							host = host or "", dst_ip = remote_ip or "",
+							mode = "direct", outbound = "direct",
+						}
 						counted = counted + delta
 					end
 				end
@@ -2991,10 +3002,11 @@ function methods.gameqosget()
 	local cfg = load_gameqos()
 	local out_devs = {}
 	for _, d in ipairs(cfg.devices or {}) do
+		local eps = (type(d.extra_ports) == "table") and d.extra_ports or (cfg.extra_ports or {})
 		out_devs[#out_devs + 1] = { ip = d.ip, name = d.name,
 			mode = d.mode or cfg.mode or "both",
 			max_len = tonumber(d.max_len) or tonumber(cfg.max_len) or 512,
-			extra_ports = d.extra_ports or {} }
+			extra_ports = eps }
 	end
 	-- 统计规则命中
 	local hits = {}
@@ -3016,12 +3028,14 @@ function methods.gameqosset(enabled, devices, extra_ports, interval)
 		cfg.enabled = (enabled == true or enabled == "1" or enabled == 1 or enabled == "true")
 	end
 	if type(devices) == "table" then
-		local clean_devs = {}
+		local clean_devs, seen_ip = {}, {}
 		for _, d in ipairs(devices) do
 			local raw_ip = type(d) == "table" and d.ip or tostring(d)
 			if raw_ip and raw_ip ~= "" then
 				local nip = normalize_ip(raw_ip)
 				if not nip then return err("invalid device IP: " .. tostring(raw_ip)) end
+				if seen_ip[nip] then return err("duplicate device IP: " .. nip) end
+				seen_ip[nip] = true
 				local entry = { ip = nip, name = type(d) == "table" and d.name or nil }
 			if type(d) == "table" then
 				if d.mode == "small" or d.mode == "ports" or d.mode == "both" then entry.mode = d.mode end
@@ -3052,11 +3066,14 @@ function methods.gameqosset(enabled, devices, extra_ports, interval)
 		end
 		cfg.devices = clean_devs
 	elseif type(devices) == "string" then
-		local clean_devs = {}
+		local clean_devs, seen_ip = {}, {}
 		for ip in devices:gmatch("[^,%s]+") do
 			local nip = normalize_ip(ip)
 			if not nip then return err("invalid device IP: " .. tostring(ip)) end
-			clean_devs[#clean_devs + 1] = { ip = nip }
+			if not seen_ip[nip] then
+				seen_ip[nip] = true
+				clean_devs[#clean_devs + 1] = { ip = nip }
+			end
 		end
 		cfg.devices = clean_devs
 	end

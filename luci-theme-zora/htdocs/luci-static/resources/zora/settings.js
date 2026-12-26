@@ -2063,6 +2063,8 @@ return baseclass.extend({
 			d = d || {};
 			var mode = d.mode || 'both';
 			var sel = function(v) { return mode === v ? ' selected' : ''; };
+			var mlDis = (mode === 'ports') ? ' disabled' : '';
+			var ptDis = (mode === 'small') ? ' disabled' : '';
 			return '<div class="zora-game-dev-row">' +
 				'<label class="zora-field"><span>' + esc(L('设备 IP', 'Device IP')) + '</span><input type="text" class="zora-input mono" data-f="ip" value="' + esc(d.ip || '') + '" placeholder="192.168.1.20"></label>' +
 				'<label class="zora-field"><span>' + esc(L('识别方式', 'Matching Mode')) + '</span><select class="zora-select" data-f="mode">' +
@@ -2070,8 +2072,8 @@ return baseclass.extend({
 					'<option value="small"' + sel('small') + '>' + esc(L('仅包长', 'Length only')) + '</option>' +
 					'<option value="ports"' + sel('ports') + '>' + esc(L('仅端口', 'Ports only')) + '</option>' +
 				'</select></label>' +
-				'<label class="zora-field"><span>' + esc(L('小包阈值 (字节)', 'Threshold (bytes)')) + '</span><input type="number" class="zora-input" data-f="maxlen" min="0" max="1500" value="' + esc(d.max_len == null ? 512 : d.max_len) + '"></label>' +
-				'<label class="zora-field"><span>' + esc(L('额外 UDP 端口', 'Extra UDP Ports')) + '</span><input type="text" class="zora-input mono" data-f="ports" value="' + esc((d.extra_ports || []).join(', ')) + '" placeholder="3074, !80, !443"></label>' +
+				'<label class="zora-field"><span>' + esc(L('小包阈值 (字节)', 'Threshold (bytes)')) + '</span><input type="number" class="zora-input" data-f="maxlen" min="0" max="1500" value="' + esc(d.max_len == null ? 512 : d.max_len) + '"' + mlDis + '></label>' +
+				'<label class="zora-field"><span>' + esc(L('额外 UDP 端口', 'Extra UDP Ports')) + '</span><input type="text" class="zora-input mono" data-f="ports" value="' + esc((d.extra_ports || []).join(', ')) + '" placeholder="3074, 27015-27030"' + ptDis + '></label>' +
 				'<button type="button" class="btn-ghost is-danger-txt" data-del-game-dev>' + esc(L('删除', 'Delete')) + '</button>' +
 			'</div>';
 		};
@@ -2144,7 +2146,7 @@ return baseclass.extend({
 								'<h2 class="card-title">' + esc(L('游戏优先', 'Game UDP')) + '</h2>' +
 								'<span class="badge-pill tabular' + (hitTotal > 0 ? ' is-ok' : '') + '" title="nft chain inet zora_tag post">' + hitTotal + ' packets</span>' +
 							'</div>' +
-							'<p class="zora-card-desc">' + esc(L('每台设备独立设置：包长规则覆盖端口每局变的加密游戏，端口规则覆盖大包游戏，命中后在 zora_tag (-160) 标记 EF 进入 QoSmate 1:11', 'Per-device settings: packet-length covers encrypted games with rotating ports, port matching covers large-packet games; hits are tagged EF in zora_tag (-160) for QoSmate 1:11')) + '</p>' +
+							'<p class="zora-card-desc">' + esc(L('每台设备独立设置：包长覆盖端口每局变的加密游戏，端口覆盖大包游戏；写 !80 !443 表示排除这些端口后其余 UDP 全部优先。命中后标记 EF 进入 QoSmate 1:11', 'Per-device settings: length covers rotating-port games, ports cover large-packet games; using !80 !443 prioritizes all other UDP except those ports. Hits are tagged EF for QoSmate 1:11')) + '</p>' +
 						'</div>' +
 						'<button type="button" class="zora-switch" id="zora-q-game-sw" role="switch" aria-checked="' + String(!!g.enabled) + '"></button>' +
 					'</div>' +
@@ -2531,22 +2533,45 @@ return baseclass.extend({
 		}
 
 		var gDevList = document.getElementById('zora-q-game-devs');
-		var bindGameDevDel = function(scope) {
+		var syncGameDevMode = function(row) {
+			if (!row) return;
+			var mEl = row.querySelector('[data-f="mode"]');
+			var mlEl = row.querySelector('[data-f="maxlen"]');
+			var ptEl = row.querySelector('[data-f="ports"]');
+			var mode = mEl ? mEl.value : 'both';
+			if (mlEl) mlEl.disabled = (mode === 'ports');
+			if (ptEl) ptEl.disabled = (mode === 'small');
+		};
+		var bindGameDevRow = function(scope) {
 			(scope || document).querySelectorAll('[data-del-game-dev]').forEach(function(btn) {
 				btn.addEventListener('click', function() {
 					var row = btn.closest('.zora-game-dev-row');
 					if (row) row.remove();
 				});
 			});
+			(scope || document).querySelectorAll('[data-f="mode"]').forEach(function(sel) {
+				sel.addEventListener('change', function() {
+					syncGameDevMode(sel.closest('.zora-game-dev-row'));
+				});
+			});
 		};
-		bindGameDevDel(gDevList);
+		bindGameDevRow(gDevList);
 		var addGameDev = function(ip) {
 			if (!gDevList || !self.gameDevRow) return;
+			if (ip) {
+				var exists = Array.prototype.some.call(gDevList.querySelectorAll('[data-f="ip"]'), function(inp) {
+					return inp.value.trim() === ip;
+				});
+				if (exists) {
+					toast(L('该设备已在列表中: ', 'Device already listed: ') + ip, 'info');
+					return;
+				}
+			}
 			var tmp = document.createElement('div');
 			tmp.innerHTML = self.gameDevRow({ ip: ip || '' });
 			var row = tmp.firstChild;
 			gDevList.appendChild(row);
-			bindGameDevDel(row);
+			bindGameDevRow(row);
 		};
 		var gPick = document.getElementById('zora-q-game-pick');
 		if (gPick) {
