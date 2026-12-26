@@ -838,7 +838,9 @@ function M.sigadd(name, proto, dport, host, ip)
 		D.learn_app_ip(target.name, nip)
 	end
 	if D.invalidate_idx then D.invalidate_idx() end
-	return D.ok({ count = #target.sigs, created = created, name = target.name })
+	local rc_res = D.reclassify_dest and D.reclassify_dest(target.name, nh, nip) or nil
+	return D.ok({ count = #target.sigs, created = created, name = target.name,
+	              reclassified = rc_res and rc_res.moved or 0 })
 end
 
 function M.sigdel(name, idx)

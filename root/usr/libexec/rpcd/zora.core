@@ -20,7 +20,7 @@ if arg[1] == "list" then
 		proxylist   = {},
 		proxyadd    = { ip = "" },
 		proxydel    = { ip = "" },
-		ipadd       = { ip = "", note = "", source = "", fast = "", evidence = "" },
+		ipadd       = { ip = "", note = "", source = "", fast = "", evidence = "", minutes = "" },
 		ipdel       = { ip = "" },
 		ipflush     = { confirm = "" },
 		scan        = {},
@@ -103,7 +103,7 @@ if arg[1] == "list" then
 		notifytest   = { id = "" },
 		expire      = {},
 		honkpoll    = {},
-		trafficlive = { range = "", day = "", start_at = "", end_at = "" },
+		trafficlive = { range = "", day = "", start_at = "", end_at = "", start_ts = "", end_ts = "" },
 		trafficseries = { span = "", start_ts = "", end_ts = "", max_points = "" },
 		devicetraffic = { ip = "", day = "" },
 		trafficreset = {},
@@ -3236,7 +3236,7 @@ function IDX.parse_tagview_conntrack(lines_iter, prefix, dns_ips, apps, wan_ips)
 		return (a.dst or "") < (b.dst or "")
 	end)
 	local top_flows = {}
-	local cap = #marked_flows < 12 and #marked_flows or 12
+	local cap = #marked_flows < 30 and #marked_flows or 30
 	for i = 1, cap do
 		top_flows[i] = marked_flows[i]
 	end
@@ -3997,8 +3997,10 @@ methods.notifytest = ntfm.test
 
 -- 域名黑名单
 domm = require "zora.domains"
+MAX_DOMAINS = domm.adaptive_max_domains()
 domm.setup({
 	STATE_DIR = STATE_DIR,
+	MAX_DOMAINS = MAX_DOMAINS,
 	domain_file = DOMAIN_FILE, hosts = DOMAIN_HOSTS,
 	dnshits_file = STATE_DIR .. "/dnshits.json",
 	dnshits_tmp_file = "/tmp/zora-dnshits.json",
@@ -4028,6 +4030,7 @@ feedm.setup({
 	FEEDS_FILE = FEEDS_FILE, IPSTATE_FILE = IPSTATE_FILE,
 	DOMAIN_FILE = DOMAIN_FILE,
 	MAX_FEED_IPS = MAX_FEED_IPS, MAX_DOMAINS = MAX_DOMAINS,
+	entry_meta = domm.entry_meta,
 	with_domain_lock = domm.with_lock,
 	pb_field = function(d, i) return pb_field(d, i) end,
 	methods = methods,
@@ -4076,6 +4079,63 @@ appm.setup({
 	is_trusted_proxy = function(v) return is_trusted_proxy(v) end,
 	invalidate_appips = function() IDX.appips = nil; IDX.appip_rev = nil; IDX.appip_rev_gen = nil end,
 	invalidate_idx = function() IDX.cache = nil; IDX.src = nil end,
+	reclassify_dest = function(app_name, host, ip)
+		if not (IDX.devapps and IDX.devapps.reclassify_dest) then return nil end
+		local res = IDX.devapps.reclassify_dest(app_name, host, ip)
+		if type(res) == "table" and (tonumber(res.moved) or 0) > 0 and (tonumber(res.bytes) or 0) > 0 then
+			local st = load_json_map(APPSTAT_FILE, function() return nil end)
+			if type(st) == "table" then
+				local changed = false
+				if type(st.apps) == "table" and type(res.by_src) == "table" then
+					local added_tot = 0
+					for src, mb in pairs(res.by_src) do
+						mb = tonumber(mb) or 0
+						if src ~= app_name and mb > 0 then
+							local cur = tonumber(st.apps[src]) or 0
+							if cur > 0 then
+								local rem = cur - mb
+								if rem <= 0 then st.apps[src] = nil else st.apps[src] = rem end
+							end
+							added_tot = added_tot + mb
+							changed = true
+						end
+					end
+					if added_tot > 0 then
+						st.apps[app_name] = (tonumber(st.apps[app_name]) or 0) + added_tot
+					end
+				end
+				if type(st.dev) == "table" and type(res.by_dev) == "table" then
+					for dip, smap in pairs(res.by_dev) do
+						if type(smap) == "table" then
+							local dm = st.dev[dip]
+							if type(dm) ~= "table" then
+								dm = {}
+								st.dev[dip] = dm
+							end
+							local d_added = 0
+							for src, mb in pairs(smap) do
+								mb = tonumber(mb) or 0
+								if src ~= app_name and mb > 0 then
+									local cur = tonumber(dm[src]) or 0
+									if cur > 0 then
+										local rem = cur - mb
+										if rem <= 0 then dm[src] = nil else dm[src] = rem end
+									end
+									d_added = d_added + mb
+									changed = true
+								end
+							end
+							if d_added > 0 then
+								dm[app_name] = (tonumber(dm[app_name]) or 0) + d_added
+							end
+						end
+					end
+				end
+				if changed then save_json_map(APPSTAT_FILE, st) end
+			end
+		end
+		return res
+	end,
 	learn_app_ip = function(app, ip)
 		learn_app_ip(app, ip)
 		if IDX.appips_dirty and IDX.appips then
@@ -4949,6 +5009,7 @@ function methods.iplist(limit, cat)
 			ip = ip,
 			note = meta.note or "",
 			since = meta.since,
+			expires = meta.expires,
 			family = ip:find(":") and "ipv6" or "ipv4",
 			source = meta.source or "manual",
 			feed = meta.feed,
@@ -4988,29 +5049,42 @@ end
 -- in the middle of an attack). The rule file is still refreshed so a reboot
 -- restores the same state.
 
-function methods.ipadd(ip, note, source, fast, evidence)
+function methods.ipadd(ip, note, source, fast, evidence, minutes)
 	local norm = normalize_ip(ip)
 	if not norm then return err("invalid IP address or CIDR") end
 	if is_trusted_proxy(norm) then
 		return err("refusing to block a trusted proxy: it would cut every " ..
 		           "service behind it")
 	end
+	local mins = tonumber(minutes) or 0
+	local exp = (mins > 0) and (os.time() + math.floor(mins) * 60) or nil
 	local dup = false
+	local updated_ttl = false
 	local wrote = update_ipstate(function(st)
-		if st[norm] ~= nil then dup = true return end
+		if st[norm] ~= nil then
+			if exp ~= nil then
+				st[norm].expires = exp
+				updated_ttl = true
+			else
+				dup = true
+			end
+			return
+		end
 		st[norm] = {
 			since = os.time(),
-			note = (note ~= "" and note) or nil,
-			source = (source ~= "" and source) or "manual",
-			evidence = (evidence ~= "" and evidence) or nil,
+			note = (note ~= nil and note ~= "" and note) or nil,
+			source = (source ~= nil and source ~= "" and source) or "manual",
+			evidence = (evidence ~= nil and evidence ~= "" and evidence) or nil,
+			expires = exp,
 		}
 	end)
 	if dup then return ok({ ip = norm, duplicate = true }) end
 	if not wrote then return err("cannot write state") end
+	if updated_ttl then return ok({ ip = norm, expires = exp, updated = true }) end
 	render_rules(load_state())
-	local src = (source ~= "" and source) or "manual"
+	local src = (source ~= nil and source ~= "" and source) or "manual"
 	if src == "auto" then
-		notify_event("auto_block", "Blocked " .. norm, tostring(note ~= "" and note or "automatic"))
+		notify_event("auto_block", "Blocked " .. norm, tostring(note ~= nil and note ~= "" and note or "automatic"))
 	end
 	if fast == true or fast == "1" then
 		-- the running ruleset may already have the set; if not, fall back
@@ -5018,7 +5092,7 @@ function methods.ipadd(ip, note, source, fast, evidence)
 	else
 		reload_firewall()
 	end
-	return ok({ ip = norm })
+	return ok({ ip = norm, expires = exp })
 end
 
 function methods.ipdel(ip)
@@ -6075,18 +6149,57 @@ function methods.expire()
 		st_snap = state
 		return #removed > 0
 	end)
-	if #removed > 0 then
-		for _, mac in ipairs(removed) do
-			notify_event("expire", "Unblocked " .. mac, "temporary block expired")
+	local ip_removed = {}
+	if update_ipstate then
+		local has_due = false
+		for _, meta in pairs(load_ipstate()) do
+			local u = type(meta) == "table" and meta["expires"]
+			if u and tonumber(u) and tonumber(u) <= now then
+				has_due = true
+				break
+			end
 		end
-		if next(st_snap) == nil and next(load_ipstate()) == nil then
+		if has_due then
+			update_ipstate(function(ips)
+				for ip, meta in pairs(ips) do
+					local u = type(meta) == "table" and meta["expires"]
+					if u and tonumber(u) and tonumber(u) <= now then
+						ips[ip] = nil
+						ip_removed[#ip_removed + 1] = ip
+					end
+				end
+			end)
+		end
+	end
+	local mac_changed = #removed > 0
+	local ip_changed = #ip_removed > 0
+	for _, mac in ipairs(removed) do
+		notify_event("expire", "Unblocked " .. mac, "temporary block expired")
+	end
+	for _, ip in ipairs(ip_removed) do
+		removed[#removed + 1] = ip
+		notify_event("expire", "Unblocked " .. ip, "temporary IP block expired")
+	end
+	if mac_changed or ip_changed then
+		local cur_st = st_snap or (load_state and load_state()) or {}
+		if next(cur_st) == nil and next(load_ipstate()) == nil then
 			fs.unlink(RULE_FILE)
 		else
-			render_rules(st_snap)
+			render_rules(cur_st)
 		end
-		reload_firewall()
+		if mac_changed then
+			reload_firewall()
+		else
+			local need_reload = false
+			for _, ip in ipairs(ip_removed) do
+				if not (set_element_live and set_element_live(ip, false)) then
+					need_reload = true
+				end
+			end
+			if need_reload then reload_firewall() end
+		end
 	end
-	return { success = true, running = true, expired = removed }
+	return { success = true, running = true, expired = removed, expired_ips = ip_removed }
 end
 
 -- Called once a minute by the watcher: schedules first, then expiry.
@@ -7133,7 +7246,7 @@ local HANDLERS = {
 	deviceiconset      = { f = function() return methods.deviceiconset(req.mac, req.icon) end, audit = "action" },
 	sync               = { f = function() return methods.sync() end, audit = "action" },
 	iplist             = { f = function() return methods.iplist(req.limit, req.cat) end, arrays = { "ips" } },
-	ipadd              = { f = function() return methods.ipadd(req.ip, req.note, req.source, req.fast, req.evidence) end, audit = "action" },
+	ipadd              = { f = function() return methods.ipadd(req.ip, req.note, req.source, req.fast, req.evidence, req.minutes) end, audit = "action" },
 	ipdel              = { f = function() return methods.ipdel(req.ip) end, audit = "action" },
 	ipflush            = { f = function() return methods.ipflush(req.confirm) end, audit = "action" },
 	proxylist          = { f = function() return methods.proxylist() end, arrays = { "proxies" } },
@@ -7195,7 +7308,7 @@ local HANDLERS = {
 	prefsget           = { f = function() return methods.prefsget() end },
 	prefsset           = { f = function() return methods.prefsset(req.payload) end, audit = "action", redact = { payload = true, token = true, password = true, private_key = true } },
 	honkpoll           = { f = function() return methods.honkpoll() end, audit = "daemon" },
-	trafficlive        = { f = function() return methods.trafficlive and methods.trafficlive(req.range, req.day, req.start_at, req.end_at) or err("traffic module missing") end, arrays = { "devices", "series", "daily", "live_ring" } },
+	trafficlive        = { f = function() return methods.trafficlive and methods.trafficlive(req.range, req.day, req.start_at, req.end_at, req.start_ts, req.end_ts) or err("traffic module missing") end, arrays = { "devices", "series", "daily", "live_ring" } },
 	trafficseries      = { f = function() return methods.trafficseries and methods.trafficseries({ span = req.span, start_ts = req.start_ts, end_ts = req.end_ts, max_points = req.max_points }) or err("traffic module missing") end, arrays = { "points" } },
 	devicetraffic      = { f = function() return methods.devicetraffic and methods.devicetraffic(req.ip, req.day) or err("traffic module missing") end, arrays = { "days", "hours", "available_days", "hourly_days" } },
 	trafficreset       = { f = function() return methods.trafficreset and methods.trafficreset() or err("traffic module missing") end, audit = "action" },

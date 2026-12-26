@@ -1141,8 +1141,9 @@ do
 		local st_after_feed = domm.load()
 		check("feeds.merge_feed_domains shadows allowed t.co while adding other feed domains",
 			changed == 2
-			and st_after_feed.names["t.co"] ~= nil and st_after_feed.names["t.co"].source == "feed"
-			and st_after_feed.names["new-ad.example.net"] ~= nil
+			and st_after_feed.names["t.co"] == "19"
+			and domm.entry_meta(st_after_feed.names["t.co"]).source == "feed"
+			and st_after_feed.names["new-ad.example.net"] == "19"
 			and st_after_feed.allow["t.co"] ~= nil)
 
 		-- domains.list("t.co") shows t.co in allow and marks shadowed entry in items
@@ -2179,9 +2180,9 @@ end)()
 			check("tagview parser formats unknown dscp as hex 0x%02x",
 				top_flows[6].dscp == 3 and top_flows[6].dscp_name == "0x03" and top_flows[6].bytes == 250)
 
-			-- 13b. Top-12 cap and descending sort on 16 marked flows
+			-- 13b. Top-30 cap and descending sort on 34 marked flows
 			local many = {}
-			for i = 1, 16 do
+			for i = 1, 34 do
 				local b_up = i * 100
 				local b_dn = i * 50
 				local mk = (i % 2 == 0) and 174 or 138 -- ef or af11
@@ -2189,7 +2190,7 @@ end)()
 					"ipv4     2 tcp      6 60 ESTABLISHED src=192.168.1.%d dst=198.51.100.%d sport=40000 dport=443 packets=2 bytes=%d src=198.51.100.%d dst=192.168.1.%d sport=443 dport=40000 packets=2 bytes=%d mark=%d zone=0 use=2",
 					10 + i, i, b_up, i, 10 + i, b_dn, mk)
 			end
-			-- Add one cs0 line with huge bytes to prove it never enters top 12
+			-- Add one cs0 line with huge bytes to prove it never enters top 30
 			many[#many + 1] = "ipv4     2 tcp      6 60 ESTABLISHED src=192.168.1.2 dst=198.51.100.99 sport=40000 dport=443 packets=99 bytes=9999999 src=198.51.100.99 dst=192.168.1.2 sport=443 dport=40000 packets=99 bytes=9999999 mark=128 zone=0 use=2"
 			local big_text = table.concat(many, "\n")
 			local _, big_total, big_top, big_marked = parse_ct(big_text:gmatch("[^\n]+"), "192.168.1.", {}, nil)
@@ -2197,10 +2198,10 @@ end)()
 			for i = 2, #big_top do
 				if big_top[i - 1].bytes < big_top[i].bytes then desc_ok = false end
 			end
-			check("tagview parser caps marked_flows at top 12 sorted descending while tracking full marked_total",
-				big_total == 17 and big_marked == 16 and #big_top == 12
-				and desc_ok and big_top[1].bytes == 2400 and big_top[1].dst == "198.51.100.16"
-				and big_top[12].bytes == 750 and big_top[12].dst == "198.51.100.5")
+			check("tagview parser caps marked_flows at top 30 sorted descending while tracking full marked_total",
+				big_total == 35 and big_marked == 34 and #big_top == 30
+				and desc_ok and big_top[1].bytes == 5100 and big_top[1].dst == "198.51.100.34"
+				and big_top[30].bytes == 750 and big_top[30].dst == "198.51.100.5")
 
 			-- 13c. Inbound WAN DNAT, inbound-to-router WAN, outbound LAN->WAN, router-originated WAN DNS, and DDNS guard
 			local nat_dns = {
@@ -5811,6 +5812,475 @@ end)()
 		and type(snap_opts_seen) == "table" and snap_opts_seen.skip_collect == true)
 
 	require("luci.sys").exec = orig_sys_exec
+end)()
+
+-- ---------- 25b. Adaptive MAX_DOMAINS, compact feed storage, timed IP blocks & long-range trafficlive ----------
+;(function()
+	local dm25 = require "zora.domains"
+	local fm25 = require "zora.feeds"
+	local tr25 = require "zora.traffic"
+	local mod25 = require "zora.modules"
+	local dir25 = tmpdir .. "/sec25"
+	os.execute("mkdir -p " .. dir25 .. " 2>/dev/null")
+
+	-- 25.1 Adaptive MAX_DOMAINS tier scaling (numeric kB & /proc/meminfo file)
+	check("domains.adaptive_max_domains scales cleanly across RAM tiers (<256M/<512M/<1G/>=1G)",
+		dm25.adaptive_max_domains(131072) == 15000
+		and dm25.adaptive_max_domains(262144) == 30000
+		and dm25.adaptive_max_domains(524288) == 60000
+		and dm25.adaptive_max_domains(1048576) == 150000
+		and dm25.adaptive_max_domains(2097152) == 150000)
+
+	local memf = dir25 .. "/meminfo"
+	local mfh = io.open(memf, "w")
+	mfh:write("MemTotal:        2048000 kB\nMemFree:         1024000 kB\n")
+	mfh:close()
+	check("domains.adaptive_max_domains parses MemTotal kB from meminfo file",
+		dm25.adaptive_max_domains(memf) == 150000)
+
+	-- 25.2 Compact feed storage + entry_meta + manual headroom invariant when feeds fill max_domains
+	local dom_f25 = dir25 .. "/domains.json"
+	local feeds_f25 = dir25 .. "/feeds.json"
+	local hosts_f25 = dir25 .. "/domainblock.hosts"
+	local sf_f25 = dir25 .. "/domainblock.servers"
+	local orig_call25 = require("luci.sys").call
+	require("luci.sys").call = function(cmd)
+		local out_p = type(cmd) == "string" and cmd:match("-o%s+'([^']+)'") or nil
+		if out_p then
+			local fh = io.open(out_p, "w")
+			if fh then
+				fh:write("! Synthetic AdGuard feed with 8 unique block domains + 2 dupes + 1 allow\n")
+				fh:write("||ad1.example.com^\n||ad2.example.com^\n||ad3.example.com^\n")
+				fh:write("||ad4.example.com^\n||ad5.example.com^\n||ad6.example.com^\n")
+				fh:write("||ad7.example.com^\n||ad8.example.com^\n")
+				fh:write("||ad1.example.com^\n||ad8.example.com^\n")
+				fh:write("@@||ok.example.com^\n")
+				fh:close()
+			end
+			return 0
+		end
+		return 0
+	end
+
+	dm25.setup({
+		STATE_DIR = dir25,
+		MAX_DOMAINS = 3,
+		domain_file = dom_f25,
+		hosts = hosts_f25,
+		servers_file = sf_f25,
+		live_hosts_dir = "",
+		feeds_file = feeds_f25,
+		upstream = "127.0.0.1#5399",
+		serversfile_ok = true,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	fm25.setup({
+		FEEDS_FILE = feeds_f25,
+		IPSTATE_FILE = dir25 .. "/ipstate.json",
+		DOMAIN_FILE = dom_f25,
+		MAX_FEED_IPS = 20000,
+		MAX_DOMAINS = 3,
+		entry_meta = dm25.entry_meta,
+		with_domain_lock = dm25.with_lock,
+		is_domain_token = dm25.is_token,
+		normalize_ip = netm.normalize_ip,
+		is_trusted_proxy = function() return false end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		load_ipstate = function() return {} end,
+		save_ipstate = function() end,
+		load_domains = dm25.load,
+		save_domains = dm25.save,
+		apply_domains = function() end,
+		load_apps = function() return { seq = 0, apps = {} } end,
+		save_apps = function() end,
+		load_state = function() return {} end,
+		render_rules = function() end,
+		reload_firewall = function() end,
+		apply_ip_delta = function() end,
+		lock_acquire = function(p, t) return jsonm.lock(p, t) end,
+		lock_release = function(lk) return jsonm.unlock(lk) end,
+		shq = jsonm.shq,
+		read_all = deps.read_all,
+	})
+
+	local fadd25 = fm25.feedadd("BigAdList", "https://example.com/big-ad.txt", 86400, "domain")
+	local fid25 = fadd25 and fadd25.id
+	local fref25 = fm25.feedrefresh(fid25)
+	local fl25 = fm25.feedlist()
+	local frow25 = fl25 and fl25.feeds and fl25.feeds[1]
+	local dom_doc25 = dm25.load()
+	local compact_ok = true
+	local feed_stored = 0
+	for _, v in pairs(dom_doc25.names or {}) do
+		feed_stored = feed_stored + 1
+		if type(v) ~= "string" or v ~= tostring(fid25) then compact_ok = false end
+	end
+
+	check("feeds.feedrefresh reports true upstream last_total=8, imported=3, truncated=true, cap=MAX_DOMAINS(3)",
+		fref25 and fref25.success == true
+		and fref25.total == 8 and fref25.truncated == true and fref25.cap == 3
+		and frow25 ~= nil and frow25.total == 8 and frow25.last_count == 3 and frow25.imported == 3
+		and feed_stored == 3 and compact_ok == true)
+
+	-- Manual domainadd MUST succeed even though feeds filled max_domains (3/3)
+	local madd25 = dm25.add("manual-headroom.example.com", "manual override")
+	local ag25 = dm25.adguard_status()
+	local dlist25 = dm25.list("", 2)
+	local ddoc_after25 = dm25.load()
+	check("domains.add succeeds when feeds fill max_domains (manual headroom) and domains.list respects limit",
+		madd25 and madd25.success == true
+		and type(ddoc_after25.names["manual-headroom.example.com"]) == "table"
+		and ddoc_after25.names["manual-headroom.example.com"].source == "manual"
+		and ag25 and ag25.manual_count == 1 and ag25.feed_count == 3 and ag25.count == 4 and ag25.max_domains == 3
+		and dlist25 and dlist25.count == 4 and dlist25.matched == 4 and #dlist25.items == 2
+		and dlist25.items[1].domain == "manual-headroom.example.com"
+		and dlist25.items[2].source == "feed" and dlist25.items[2].feed == tostring(fid25))
+
+	-- allow_add keeps compact string feed entry shadowed; feeddel removes compact feed entries & keeps manual
+	local first_feed_dom = nil
+	for k, v in pairs(ddoc_after25.names) do
+		if type(v) == "string" then first_feed_dom = k; break end
+	end
+	local al25 = first_feed_dom and dm25.allow_add(first_feed_dom, "false positive")
+	local after_al25 = dm25.load()
+	local fdel25 = fm25.feeddel(fid25)
+	local after_del25 = dm25.load()
+	check("allow_add shadows compact feed entry and feeddel prunes compact feed entries while keeping manual",
+		al25 and al25.success == true and after_al25.names[first_feed_dom] == tostring(fid25)
+		and fdel25 and fdel25.success == true
+		and after_del25.names[first_feed_dom] == nil
+		and after_del25.names["manual-headroom.example.com"] ~= nil)
+
+	require("luci.sys").call = orig_call25
+
+	-- 25.3 Timed IP blocklist (minutes / expires) + iplist + expire() + ingressradar recent_blocks
+	local core_src25 = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	local il_s = core_src25:find("function methods.iplist(", 1, true)
+	local il_e = core_src25:find("\nfunction methods.ipdel(", il_s or 1, true)
+	local ex_s25 = core_src25:find("function methods.expire()", 1, true)
+	local ex_e25 = core_src25:find("\n-- Called once a minute by the watcher:", ex_s25 or 1, true)
+	check("zora.core iplist/ipadd/expire blocks located for Section 25 harness",
+		il_s ~= nil and il_e ~= nil and il_e > il_s and ex_s25 ~= nil and ex_e25 ~= nil and ex_e25 > ex_s25)
+	if il_s and il_e and ex_s25 and ex_e25 then
+		local h25_src = [[
+			local d = ...
+			local methods = {}
+			local devm = { update_state = d.update_state }
+			local fs = { unlink = d.unlink }
+			local RULE_FILE = d.RULE_FILE
+			local IP_CATS = { "manual", "auto", "feed", "import", "other" }
+			local ip_category = function(meta) return (meta and meta.source) or "manual" end
+			local ip_counters = function() return {} end
+			local load_feeds = function() return { feeds = {} } end
+			local is_private_ip = function() return false end
+			local geo_lookup = function() return nil end
+			local normalize_ip = d.normalize_ip
+			local is_trusted_proxy = d.is_trusted_proxy
+			local load_ipstate = d.load_ipstate
+			local update_ipstate = d.update_ipstate
+			local load_state = d.load_state
+			local render_rules = d.render_rules
+			local reload_firewall = d.reload_firewall
+			local set_element_live = d.set_element_live
+			local notify_event = d.notify_event
+			local ok = d.ok
+			local err = d.err
+		]] .. core_src25:sub(il_s, il_e) .. "\n" .. core_src25:sub(ex_s25, ex_e25) .. "\nreturn methods\n"
+		local ld25, lerr25 = loadstring(h25_src, "zora_ip_ttl_harness")
+		check("zora.core timed IP block harness compiles under Lua 5.1", ld25 ~= nil and lerr25 == nil)
+		if ld25 then
+			local ip_file25 = dir25 .. "/blocked_ips.json"
+			local live_dels, render25, reload25 = {}, 0, 0
+			local m25 = ld25({
+				RULE_FILE = dir25 .. "/90-zora-block.nft",
+				normalize_ip = netm.normalize_ip,
+				is_trusted_proxy = function() return false end,
+				load_ipstate = function() return jsonm.load(ip_file25, function() return {} end) end,
+				update_ipstate = function(fn)
+					local st = jsonm.load(ip_file25, function() return {} end)
+					fn(st)
+					return jsonm.save(ip_file25, st)
+				end,
+				update_state = function(fn) fn({}); return false end,
+				load_state = function() return {} end,
+				render_rules = function() render25 = render25 + 1; return true end,
+				reload_firewall = function() reload25 = reload25 + 1 end,
+				set_element_live = function(ip, is_add)
+					if not is_add then live_dels[#live_dels + 1] = ip end
+					return true
+				end,
+				unlink = function() end,
+				notify_event = function() end,
+				ok = deps.ok,
+				err = deps.err,
+			})
+			local t_now25 = os.time()
+			local r_timed = m25.ipadd("203.0.113.55", "scanner", "manual", "1", "", "60")
+			local r_upd = m25.ipadd("203.0.113.55", "", "", "", "", "120")
+			local r_perm = m25.ipadd("203.0.113.66", "permanent", "manual", "1", "", "0")
+			local ipl25 = m25.iplist("100", "")
+			local by_ip25 = {}
+			for _, row in ipairs(ipl25.ips or {}) do by_ip25[row.ip] = row end
+			check("methods.ipadd writes/updates expires and methods.iplist exposes expires",
+				r_timed and r_timed.success == true and type(r_timed.expires) == "number"
+				and r_timed.expires >= t_now25 + 3590 and r_timed.expires <= t_now25 + 3610
+				and r_upd and r_upd.success == true and r_upd.updated == true
+				and r_upd.expires >= t_now25 + 7190 and r_upd.expires <= t_now25 + 7210
+				and r_perm and r_perm.success == true and r_perm.expires == nil
+				and by_ip25["203.0.113.55"] ~= nil and by_ip25["203.0.113.55"].expires == r_upd.expires
+				and by_ip25["203.0.113.66"] ~= nil and by_ip25["203.0.113.66"].expires == nil)
+
+			-- modules.ingressradar exposes expires on recent_blocks
+			mod25.setup({
+				STATE_DIR = dir25,
+				LOGIN_LOG = dir25 .. "/login.log",
+				PENDING_FILE = dir25 .. "/pending.json",
+				load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+				save_json_map = function(p, v) return jsonm.save(p, v) end,
+				collect_devices_lite = function() return {} end,
+				geo_lookup = function() return nil end,
+				read_all = deps.read_all,
+				trim = deps.trim,
+				ok = deps.ok,
+				err = deps.err,
+			})
+			local ir25 = mod25.ingressradar()
+			local rb_55 = nil
+			for _, b in ipairs(ir25 and ir25.recent_blocks or {}) do
+				if b.ip == "203.0.113.55" then rb_55 = b end
+			end
+			check("modules.ingressradar recent_blocks includes expires for timed IP block",
+				rb_55 ~= nil and rb_55.expires == r_upd.expires)
+
+			-- Backdate .55 past now and verify methods.expire() removes .55 live while keeping permanent .66
+			local raw_ips25 = jsonm.load(ip_file25, function() return {} end)
+			raw_ips25["203.0.113.55"].expires = t_now25 - 15
+			jsonm.save(ip_file25, raw_ips25)
+			local renders_before = render25
+			local exp_res25 = m25.expire()
+			local after_exp25 = jsonm.load(ip_file25, function() return {} end)
+			check("methods.expire() auto-removes expired timed IP live and preserves permanent IP block",
+				exp_res25 and exp_res25.success == true
+				and #exp_res25.expired == 1 and exp_res25.expired[1] == "203.0.113.55"
+				and #live_dels == 1 and live_dels[1] == "203.0.113.55"
+				and render25 == renders_before + 1
+				and after_exp25["203.0.113.55"] == nil
+				and after_exp25["203.0.113.66"] ~= nil)
+		end
+	end
+
+	-- 25.4 Long-range & custom time window support in traffic.live / traffic.trafficlive / traffic.series
+	local t_now_tr = os.time({ year = 2026, month = 7, day = 15, hour = 14, min = 30, sec = 0 })
+	local hist_f25 = dir25 .. "/traffic_history.json"
+	local live_f25 = dir25 .. "/traffic_live.json"
+	local lim_f25 = dir25 .. "/limits.json"
+	local function day_key_offset(days_ago)
+		local tm = os.date("*t", t_now_tr)
+		local t = os.time({ year = tm.year, month = tm.month, day = tm.day - days_ago, hour = 12 })
+		return os.date("%Y-%m-%d", t), t
+	end
+	local d200 = day_key_offset(200)
+	local d150 = day_key_offset(150)
+	local d100 = day_key_offset(100)
+	local d10, t_d10 = day_key_offset(10)
+	local d5, t_d5 = day_key_offset(5)
+	local d0 = day_key_offset(0)
+	local h_base = os.time({ year = 2026, month = 7, day = 15, hour = 8, min = 0, sec = 0 })
+	local h_k1 = os.date("%Y-%m-%d %H", h_base)
+	local h_k2 = os.date("%Y-%m-%d %H", h_base + 3 * 3600)
+	jsonm.save(hist_f25, {
+		updated = t_now_tr,
+		days = {
+			[d200] = { du = 100, dd = 200, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 100, 200, 0, 0 } } },
+			[d150] = { du = 300, dd = 400, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 300, 400, 0, 0 } } },
+			[d100] = { du = 500, dd = 600, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 500, 600, 0, 0 } } },
+			[d10]  = { du = 700, dd = 800, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 700, 800, 0, 0 } } },
+			[d5]   = { du = 900, dd = 1000, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 900, 1000, 0, 0 } } },
+			[d0]   = { du = 50, dd = 50, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 50, 50, 0, 0 } } },
+		},
+		hours = {
+			[h_k1] = { du = 111, dd = 222, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 111, 222, 0, 0 } } },
+			[h_k2] = { du = 333, dd = 444, pu = 0, pd = 0, dev = { ["192.168.1.10"] = { 333, 444, 0, 0 } } },
+		},
+	})
+	jsonm.save(live_f25, { ts = t_now_tr, bps = {}, conns = {}, capped = {}, ring = {} })
+	jsonm.save(lim_f25, { rules = {} })
+	tr25.setup({
+		STATE_DIR = dir25,
+		HIST_TMP = dir25 .. "/hist_tmp.json",
+		HIST_FILE = hist_f25,
+		LIVE_FILE = live_f25,
+		LIMIT_FILE = lim_f25,
+		NAME_FILE = dir25 .. "/names.json",
+		KNOWN_FILE = dir25 .. "/known.json",
+		MINS_TMP = dir25 .. "/mins_tmp.json",
+		MINS_FILE = dir25 .. "/mins.json",
+		MINCUR_TMP = dir25 .. "/mincur_tmp.json",
+		now_fn = function() return t_now_tr end,
+		collect_devices_lite = function() return {} end,
+		ip_to_mac = function() return {} end,
+	})
+
+	local r90 = tr25.live("90d")
+	local r180 = tr25.live("180d")
+	local rall = tr25.live("all")
+	local rcust_d = tr25.live("custom", t_d10, t_d5)
+	local rcust_h = tr25.live("custom", h_base, h_base + 5 * 3600)
+	local s180 = tr25.series({ span = "180d", max_points = 200 })
+	local sall = tr25.series({ span = "all", max_points = 250 })
+
+	check("traffic.live supports 90d, 180d, all ranges with accurate day counts and totals",
+		r90 and r90.success == true and #r90.series == 90 and r90.summary.total_bytes == 3500
+		and r180 and r180.success == true and #r180.series == 180 and r180.summary.total_bytes == 5300
+		and rall and rall.success == true and #rall.series == 201 and rall.summary.total_bytes == 5600)
+
+	check("traffic.live('custom', start_ts, end_ts) supports both multi-day daily and short hourly windows",
+		rcust_d and rcust_d.success == true and #rcust_d.series == 6 and rcust_d.summary.total_bytes == 3400
+		and rcust_h and rcust_h.success == true and #rcust_h.series == 6 and rcust_h.summary.total_bytes == 1110)
+
+	check("traffic.series supports 180d and all spans",
+		s180 and s180.success == true and #s180.points >= 180
+		and sall and sall.success == true and #sall.points >= 200)
+
+	-- 25.5 Geosite AppID feedlist count, auto-discovered upstream DNS & real Honk node latency
+	local geo_feeds_f = dir25 .. "/geo_feeds.json"
+	jsonm.save(geo_feeds_f, {
+		seq = 2,
+		feeds = {
+			{ id = 1, name = "Geosite AppID", url = "https://example.com/geosite.dat", enabled = true, kind = "geosite", last_count = 1335 },
+			{ id = 2, name = "App Fallback", url = "https://example.com/apps.json", enabled = true, kind = "app", last_count = 42 },
+		},
+	})
+	fm25.setup({
+		FEEDS_FILE = geo_feeds_f,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		load_ipstate = function() return {} end,
+		load_domains = function() return { names = {} } end,
+		load_apps = function()
+			return {
+				seq = 3,
+				apps = {
+					{ id = 1, name = "APPLE-CN", feed = "1", sigs = {} },
+					{ id = 2, name = "BILIBILI", feed = "1", sigs = {} },
+					{ id = 3, name = "ManualApp", sigs = {} },
+				},
+			}
+		end,
+	})
+	local gfl = fm25.feedlist()
+	local by_gname = {}
+	for _, r in ipairs((gfl and gfl.feeds) or {}) do by_gname[r.name] = r end
+	check("feeds.feedlist counts active apps in apps.json for kind=geosite/app instead of 0",
+		by_gname["Geosite AppID"] ~= nil and by_gname["Geosite AppID"].imported == 2
+		and by_gname["App Fallback"] ~= nil and by_gname["App Fallback"].imported == 42)
+
+	-- modules.discover_upstream_dns: Honk config.dae -> resolv.conf.auto -> 223.5.5.5
+	local honk_cfg25 = dir25 .. "/config.dae"
+	local res_auto25 = dir25 .. "/resolv.conf.auto"
+	local res_loop25 = dir25 .. "/resolv.loop"
+	local hf25 = io.open(honk_cfg25, "w")
+	hf25:write([[
+global { log_level: warn }
+dns {
+    bind: '127.0.0.1:5399'
+    upstream {
+        # isp_dns: 'udp://9.9.9.9:53' -> direct
+        local_loop: 'udp://127.0.0.1:53' -> direct
+        isp_dns: 'udp://221.6.4.66:53' -> direct
+        fast_dns: 'https://1.1.1.1/dns-query' -> proxy
+        isp_dns6: 'udp://[2408:8000:aaaa::]:53' -> direct
+    }
+}
+]])
+	hf25:close()
+	local rf25 = io.open(res_auto25, "w")
+	rf25:write("# Interface wan\nnameserver 127.0.0.1\nnameserver 2408:8000:aaaa::\nnameserver 58.240.57.33\n")
+	rf25:close()
+	local lf25 = io.open(res_loop25, "w")
+	lf25:write("nameserver 127.0.0.1\n")
+	lf25:close()
+
+	check("modules.discover_upstream_dns parses Honk config.dae udp://221.6.4.66:53, resolv.conf.auto, and 223.5.5.5 fallback",
+		mod25.discover_upstream_dns({ honk_config = honk_cfg25, resolv_auto = res_auto25, resolv_conf = res_loop25 }) == "221.6.4.66"
+		and mod25.discover_upstream_dns({ honk_config = dir25 .. "/missing.dae", resolv_auto = res_auto25, resolv_conf = res_loop25 }) == "58.240.57.33"
+		and mod25.discover_upstream_dns({ honk_config = dir25 .. "/missing.dae", resolv_auto = dir25 .. "/missing.auto", resolv_conf = res_loop25 }) == "223.5.5.5")
+
+	-- proxy.probe_proxy_latency: Honk native /api/v1/nodes + /api/v1/groups active selection & fallback
+	local pm25 = require "zora.proxy"
+	local mock_nodes25 = {
+		nodes = {
+			{ id = "n-blk", name = "block", protocol = "block", health = {} },
+			{ id = "n-dir", name = "direct", protocol = "direct", health = { { latency_ms = 1.0, state = "healthy" } } },
+			{ id = "n-hk1", name = "HK-01", protocol = "trojan", health = { { moving_avg_ms = 60.4, avg10_ms = 65.0, latency_ms = 70.0, state = "healthy" } } },
+			{ id = "n-jp1", name = "JP-01", protocol = "hysteria2", health = { { avg10_ms = 100.0, latency_ms = 120.0, state = "healthy" } } },
+			{ id = "n-us1", name = "US-01", protocol = "trojan", health = { { latency_ms = 300.0, state = "healthy" } } },
+			{ id = "n-bad", name = "BAD-01", protocol = "trojan", health = { { moving_avg_ms = 999.0, state = "unhealthy" } } },
+		},
+	}
+	local mock_groups25 = {
+		{ id = "g-hk", name = "hk", selection = { tcp_member_id = "n-hk1" } },
+		{ id = "g-auto", name = "auto", selection = { tcp_member_id = "g-jp" } },
+		{ id = "g-jp", name = "jp", selection = { tcp_member_id = "n-jp1" } },
+	}
+	pm25.setup({
+		fetch_json = function(url)
+			if url:find("/api/v1/nodes", 1, true) then return mock_nodes25 end
+			if url:find("/api/v1/groups", 1, true) then return mock_groups25 end
+			return nil
+		end,
+	})
+	local h_ms_multi, h_lbl_multi = pm25.probe_proxy_latency({ engine = "honk", api = "http://127.0.0.1:9527", clash_api = "" })
+	check("proxy.probe_proxy_latency averages active selected Honk nodes via moving_avg_ms/avg10_ms",
+		h_ms_multi == 80.2 and h_lbl_multi == "Honk nodes")
+
+	-- Single active selected node returns exact node name
+	mock_groups25 = { { id = "g-hk", name = "hk", selection = { tcp_member_id = "n-hk1" } } }
+	local h_ms_one, h_lbl_one = pm25.probe_proxy_latency({ engine = "honk", api = "http://127.0.0.1:9527", clash_api = "" })
+	check("proxy.probe_proxy_latency returns active node name when one Honk node is selected",
+		h_ms_one == 60.4 and h_lbl_one == "HK-01")
+
+	-- Empty group selections fall back to all healthy nodes (60.4 + 100.0 + 300.0) / 3 = 153.5
+	mock_groups25 = {}
+	local h_ms_all, h_lbl_all = pm25.probe_proxy_latency({ engine = "honk", api = "http://127.0.0.1:9527", clash_api = "" })
+	check("proxy.probe_proxy_latency falls back to all healthy Honk nodes when no group selection matches",
+		h_ms_all == 153.5 and h_lbl_all == "Honk nodes")
+	pm25.setup({})
+
+	-- devapps.reclassify_dest: retroactive re-bucketing across dests & devapps totals
+	local rc_dir = tmpdir .. "/devapps_reclassify"
+	os.execute("mkdir -p " .. rc_dir)
+	local devapps_rc = require "zora.devapps"
+	local t_rc = os.time({ year = 2026, month = 6, day = 20, hour = 16, min = 10, sec = 0 })
+	devapps_rc.setup({
+		STATE_DIR = rc_dir,
+		DEVAPPS_TMP = rc_dir .. "/zora-devapps.json",
+		DEVAPPS_FILE = rc_dir .. "/devapps.json",
+		DESTS_TMP = rc_dir .. "/zora-app-dests.json",
+		APPSTAT_FILE = rc_dir .. "/appstats.json",
+		KNOWN_FILE = rc_dir .. "/known.json",
+		now_fn = function() return t_rc end,
+		ip_to_mac = function() return { ["192.168.1.120"] = "aa:bb:cc:dd:ee:30" } end,
+	})
+	devapps_rc.record_batch(t_rc, {
+		{ ip = "192.168.1.120", app = "未识别", bytes = 12000, host = "foo.example.com", dst_ip = "203.0.113.10", mode = "proxy", outbound = "Proxy" },
+		{ ip = "192.168.1.120", app = "未识别", bytes = 4000,  host = "keep.other.net",  dst_ip = "203.0.113.20", mode = "direct", outbound = "direct" },
+	})
+	local rc_res = devapps_rc.reclassify_dest("MyApp", "foo.example.com", "")
+	local ep_new = devapps_rc.endpoints("MyApp", "192.168.1.120", "", t_rc + 5, {})
+	local ep_old = devapps_rc.endpoints("未识别", "192.168.1.120", "", t_rc + 5, {})
+	local vw_rc = devapps_rc.view("192.168.1.120", "", "today", t_rc + 5)
+	local vw_by_app = {}
+	for _, a in ipairs((vw_rc and vw_rc.apps) or {}) do vw_by_app[a.name] = a.bytes end
+	check("devapps.reclassify_dest moves matching endpoint out of 未识别 into MyApp and shifts bytes cleanly",
+		rc_res and rc_res.moved == 1 and rc_res.bytes == 12000
+		and rc_res.by_src and rc_res.by_src["未识别"] == 12000
+		and rc_res.by_dev and rc_res.by_dev["192.168.1.120"] and rc_res.by_dev["192.168.1.120"]["未识别"] == 12000
+		and ep_new and #ep_new.endpoints == 1 and ep_new.endpoints[1].key == "foo.example.com" and ep_new.total_bytes == 12000
+		and ep_old and #ep_old.endpoints == 1 and ep_old.endpoints[1].key == "keep.other.net" and ep_old.total_bytes == 4000
+		and vw_by_app["MyApp"] == 12000 and vw_by_app["未识别"] == 4000)
 end)()
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

@@ -16,6 +16,7 @@ local PATHS = {
 	CAPS_CACHE   = "/tmp/zora-caps-cache.json",
 	DNS_IPS      = "/tmp/zora-dns-ips.json",
 	WAN_PULSE    = "/tmp/zora-wan-pulse.json",
+	WAN_TARGET   = "/tmp/zora-wan-target.json",
 	LAN_CACHE    = "/tmp/zora-lan.json",
 	AUTODIR_DRY  = "/tmp/zora-autodirect-dry.log",
 }
@@ -1468,7 +1469,133 @@ local function ubus_iface_status(name)
 	return nil
 end
 
-local function probe_local_dns_ms(seed)
+local function is_valid_nonloopback_ipv4(ip)
+	if type(ip) ~= "string" or ip == "" then return false end
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not a or not b or not c or not d then return false end
+	if a > 255 or b > 255 or c > 255 or d > 255 then return false end
+	if a == 127 or a == 0 then return false end
+	return true
+end
+
+local function parse_honk_upstream_dns(raw)
+	if type(raw) ~= "string" or raw == "" then return nil end
+	local lines = {}
+	for line in (raw .. "\n"):gmatch("([^\n]*)\n") do
+		lines[#lines + 1] = (line:gsub("#.*$", ""))
+	end
+	local clean = table.concat(lines, "\n")
+	local depth, dns_depth, up_depth = 0, nil, nil
+	for seg, br in clean:gmatch("([^{}]*)([{}]?)") do
+		if seg == "" and br == "" then break end
+		if up_depth ~= nil then
+			for ip in seg:gmatch("udp://(%d+%.%d+%.%d+%.%d+):53") do
+				if is_valid_nonloopback_ipv4(ip) then return ip end
+			end
+		end
+		if br == "{" then
+			depth = depth + 1
+			if dns_depth == nil and (seg:match("^%s*dns%s*$") or seg:match("[%s;]dns%s*$")) then
+				dns_depth = depth
+			elseif dns_depth ~= nil and up_depth == nil
+				and (seg:match("^%s*upstream%s*$") or seg:match("[%s;]upstream%s*$")) then
+				up_depth = depth
+			end
+		elseif br == "}" then
+			if up_depth ~= nil and depth == up_depth then up_depth = nil end
+			if dns_depth ~= nil and depth == dns_depth then dns_depth = nil end
+			if depth > 0 then depth = depth - 1 end
+		end
+	end
+	return nil
+end
+
+local function parse_resolv_dns(raw)
+	if type(raw) ~= "string" or raw == "" then return nil end
+	for line in raw:gmatch("[^\n]+") do
+		local clean = (line:gsub("#.*$", ""))
+		local ip = clean:match("^%s*nameserver%s+(%d+%.%d+%.%d+%.%d+)%s*$")
+		if ip and is_valid_nonloopback_ipv4(ip) then
+			return ip
+		end
+	end
+	return nil
+end
+
+function M.discover_upstream_dns(opts)
+	opts = type(opts) == "table" and opts or {}
+	local honk_cfg = opts.honk_config or D.HONK_CONFIG or "/etc/honk/config.dae"
+	local resolv_auto = opts.resolv_auto or D.RESOLV_AUTO or "/tmp/resolv.conf.d/resolv.conf.auto"
+	local resolv_conf = opts.resolv_conf or D.RESOLV_CONF or "/etc/resolv.conf"
+
+	local ip = parse_honk_upstream_dns(read_all(honk_cfg))
+	if ip then return ip end
+	ip = parse_resolv_dns(read_all(resolv_auto))
+	if ip then return ip end
+	ip = parse_resolv_dns(read_all(resolv_conf))
+	if ip then return ip end
+	return "223.5.5.5"
+end
+
+local function discover_wan_gateway(wan_st)
+	if type(wan_st) == "table" then
+		local v4 = wan_st["ipv4-address"]
+		if type(v4) == "table" and type(v4[1]) == "table" then
+			local ptp = tostring(v4[1].ptpaddress or "")
+			if is_valid_nonloopback_ipv4(ptp) then return ptp end
+		end
+		local routes = wan_st.route
+		if type(routes) == "table" then
+			for _, rt in ipairs(routes) do
+				if type(rt) == "table" and tostring(rt.target or "") == "0.0.0.0"
+					and (tonumber(rt.mask) or -1) == 0 then
+					local nh = tostring(rt.nexthop or "")
+					if is_valid_nonloopback_ipv4(nh) then return nh end
+				end
+			end
+		end
+	end
+	local out = sys.exec("ip -4 route show default 2>/dev/null") or ""
+	local gw = out:match("default%s+via%s+(%d+%.%d+%.%d+%.%d+)")
+	if gw and is_valid_nonloopback_ipv4(gw) then return gw end
+	return nil
+end
+
+local function ping_responds(ip)
+	if not is_valid_nonloopback_ipv4(ip) then return false end
+	local out = sys.exec("ping -c 1 -W 1 " .. shq(ip) .. " 2>/dev/null") or ""
+	return out:match("time=([%d%.]+)") ~= nil
+end
+
+local function discover_wan_target(isp_dns, wan_st, now)
+	now = tonumber(now) or os.time()
+	local cache_path = D.WAN_TARGET_FILE or PATHS.WAN_TARGET
+	local gw_ip = discover_wan_gateway(wan_st)
+	local cached = load_json_map(cache_path, function() return nil end)
+	if type(cached) == "table"
+		and is_valid_nonloopback_ipv4(cached.ip)
+		and type(cached.label) == "string" and cached.label ~= ""
+		and (now - (tonumber(cached.ts) or 0)) >= 0
+		and (now - (tonumber(cached.ts) or 0)) < 600 then
+		-- Re-probe if PPPoE re-dialed to a different BRAS gateway IP
+		if cached.label ~= "WAN GW" or not gw_ip or gw_ip == cached.ip then
+			return cached.ip, cached.label
+		end
+	end
+
+	local ip, label = "223.5.5.5", "Public"
+	if gw_ip and ping_responds(gw_ip) then
+		ip, label = gw_ip, "WAN GW"
+	elseif isp_dns and isp_dns ~= "" and isp_dns ~= "223.5.5.5" and ping_responds(isp_dns) then
+		ip, label = isp_dns, "ISP DNS"
+	end
+	save_json_map(cache_path, { ip = ip, label = label, ts = now })
+	return ip, label
+end
+
+local function probe_local_dns_ms(seed, target_ip)
+	local dst = (type(target_ip) == "string" and target_ip ~= "") and target_ip or "127.0.0.1"
 	local ok_s, sock = pcall(nixio.socket, "inet", "dgram")
 	if not ok_s or not sock then return nil end
 
@@ -1484,7 +1611,7 @@ local function probe_local_dns_ms(seed)
 	local ok_run = pcall(function()
 		pcall(function() sock:setsockopt("socket", "rcvtimeo", 1, 0) end)
 		local s1, us1 = nixio.gettimeofday()
-		local sent = sock:sendto(pkt, "127.0.0.1", 53)
+		local sent = sock:sendto(pkt, dst, 53)
 		if not sent then return end
 
 		local ready = true
@@ -1579,18 +1706,25 @@ function M.wanpulse_sample()
 		end
 	end
 
-	local ping_out = sys.exec("ping -c 1 -W 2 223.5.5.5 2>/dev/null") or ""
+	local isp_dns = M.discover_upstream_dns()
+	local wan_target, wan_target_label = discover_wan_target(isp_dns, wan_st, now)
+	local ping_out = sys.exec("ping -c 1 -W 2 " .. shq(wan_target) .. " 2>/dev/null") or ""
 	local ping_ms = ping_out:match("time=([%d%.]+)")
 	local cn_ms = ping_ms and (math.floor((tonumber(ping_ms) or 0) * 10 + 0.5) / 10) or nil
 	local cn_loss = cn_ms and 0 or 1
 
-	local dns_ms = probe_local_dns_ms(now)
+	local dns_ms = probe_local_dns_ms(now, isp_dns)
 
-	local proxy_ms = nil
+	local proxy_ms, proxy_target = nil, ""
 	if caps.proxy_active then
 		local p = get_proxy().detect(false)
-		local pms = get_proxy().probe_proxy_latency(p)
+		local pms, psrc = get_proxy().probe_proxy_latency(p)
 		proxy_ms = pms
+		if type(psrc) == "string" and psrc ~= "" then
+			proxy_target = psrc
+		elseif type(psrc) == "table" and type(psrc.node) == "string" and psrc.node ~= "" then
+			proxy_target = psrc.node
+		end
 	end
 
 	local q11_drops = nil
@@ -1638,6 +1772,10 @@ function M.wanpulse_sample()
 	doc.wan_uptime = wan_uptime
 	doc.wan_ip = wan_ip
 	doc.wan_ip6 = wan_ip6
+	doc.wan_target = wan_target
+	doc.wan_target_label = wan_target_label
+	doc.dns_target = isp_dns .. ":53"
+	doc.proxy_target = proxy_target
 	doc.jitter_ms = jitter_ms
 	doc.loss_pct = loss_pct
 	doc.latest = sample
@@ -1650,6 +1788,16 @@ local function build_wanpulse(caps)
 	local doc = load_json_map(PATHS.WAN_PULSE, function() return nil end)
 	if not doc or type(doc.samples) ~= "table" or #doc.samples == 0 then
 		doc = M.wanpulse_sample()
+	end
+	if not doc.wan_target or doc.wan_target == "" then
+		doc.wan_target = "223.5.5.5"
+		doc.wan_target_label = doc.wan_target_label or "Public"
+	end
+	if not doc.dns_target or doc.dns_target == "" then
+		doc.dns_target = M.discover_upstream_dns() .. ":53"
+	end
+	if doc.proxy_target == nil then
+		doc.proxy_target = ""
 	end
 	doc.proxy_active = caps.proxy_active and true or false
 	doc.proxy_label = caps.proxy_label
@@ -1744,13 +1892,14 @@ function M.ingressradar()
 					note = meta.note or "",
 					source = meta.source or "manual",
 					ts = ts,
+					expires = meta.expires,
 				}
 			end
 		end
 	end
 	table.sort(block_arr, function(a, b) return a.ts > b.ts end)
 	local recent_blocks = {}
-	for i = 1, math.min(15, #block_arr) do
+	for i = 1, math.min(50, #block_arr) do
 		local b = block_arr[i]
 		b.cc = geo_country(b.ip)
 		recent_blocks[i] = b
