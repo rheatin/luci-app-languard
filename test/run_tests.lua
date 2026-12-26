@@ -1832,10 +1832,21 @@ end
 					and feedm.is_routing_geosite("custom-tld") == true
 					and feedm.is_routing_geosite("apple-cn") == false)
 
-				-- Seed all curated presets (v5, 101 presets), then add legacy feed twins to verify merge_geosite pruning
+				-- Seed all curated presets (v6, 102 presets), then add legacy feed twins to verify merge_geosite pruning
 				appsm.seed_presets(curated_db, false)
-				check("app_presets bumped to version 5 with 101 curated presets",
-					presetsm.version == 5 and #presetsm.presets == 101 and curated_db.preset_ver == 5)
+				local cf_preset = nil
+				local cf_has_1111 = false
+				for _, p in ipairs(presetsm.presets or {}) do
+					if p.name == "Cloudflare" then
+						cf_preset = p
+						for _, h in ipairs(p.hosts or {}) do
+							if h == "one.one.one.one" then cf_has_1111 = true end
+						end
+					end
+				end
+				check("app_presets bumped to version 6 with 102 curated presets including Cloudflare (one.one.one.one)",
+					presetsm.version == 6 and #presetsm.presets == 102 and curated_db.preset_ver == 6
+					and cf_preset ~= nil and cf_has_1111 == true)
 
 				curated_db.seq = curated_db.seq + 1
 				curated_db.apps[#curated_db.apps + 1] = {
@@ -4090,6 +4101,291 @@ end)()
 	local list_tbl = jsonc.parse(list_out)
 	check("zora.core list registers dry_run parameter on gameqosset",
 		type(list_tbl) == "table" and type(list_tbl.gameqosset) == "table" and list_tbl.gameqosset.dry_run == "")
+end)()
+
+-- ---------- 22. AppID 4-layer suffix priority, excluded tombstones, sigrestore & greatfire cleanup ----------
+;(function()
+	local appsm = require "zora.apps"
+	local feedm = require "zora.feeds"
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+
+	-- 22a. Strict 4-layer suffix matching (IDX.build + IDX.suffix_match + classify_flow)
+	local s_pos = core_src:find("local function port_in(", 1, true)
+	local e_pos = core_src:find("local function lan_prefix(", 1, true)
+	local chunk = [[
+		local netm = require "zora.net"
+		local cidr_match = netm.cidr_match
+		local APPIPS_FILE = ""
+		local function load_json_map(_, def) return def() end
+		local IDX = {}
+	]] .. core_src:sub(s_pos, e_pos - 1) .. "\nreturn IDX, classify_flow\n"
+	local loader, lerr = loadstring(chunk, "zora_4layer_harness")
+	check("4-layer suffix harness compiles cleanly", loader ~= nil and lerr == nil)
+	if loader then
+		local IDX_4, classify_4 = loader()
+
+		-- Layer 0 (manual=true) beats Layer 1 (curated), Layer 2 (feed), Layer 3 (generic) even with shorter parent domain
+		local db_man = {
+			seq = 4,
+			apps = {
+				{
+					id = 1, name = "ManualOverride", class = "other", feed = "16", generic = true,
+					sigs = { { proto = "", dport = "", host = "claude.ai", dict = "", manual = true } },
+				},
+				{
+					id = 2, name = "CuratedClaude", class = "ai", curated = true, generic = false,
+					sigs = { { proto = "", dport = "", host = "downloads.claude.ai", dict = "" } },
+				},
+				{
+					id = 3, name = "FeedClaude", class = "other", feed = "16", generic = false,
+					sigs = { { proto = "tcp", dport = "", host = "downloads.claude.ai", dict = "" } },
+				},
+				{
+					id = 4, name = "GenericUmbrella", class = "other", feed = "16", generic = true,
+					sigs = { { proto = "tcp", dport = "", host = "downloads.claude.ai", dict = "" } },
+				},
+			},
+		}
+		local built_man = IDX_4.build(db_man)
+		local sm_man = IDX_4.suffix_match(built_man, "downloads.claude.ai")
+		local cf_man, conf_man = classify_4(db_man, "tcp", 443, "1.2.3.4", "downloads.claude.ai")
+		check("Layer 0 manual rule (claude.ai) beats Layer 1/2/3 longer exact subdomain (downloads.claude.ai)",
+			sm_man ~= nil and sm_man.name == "ManualOverride"
+			and cf_man ~= nil and cf_man.name == "ManualOverride" and conf_man == "high")
+
+		-- Layer 1 (curated Claude with claude.ai) beats Layer 2/3 longer subdomain (downloads.claude.ai)
+		local db_cur = {
+			seq = 3,
+			apps = {
+				{
+					id = 1, name = "Claude", class = "ai", curated = true, generic = false,
+					sigs = { { proto = "", dport = "", host = "claude.ai", dict = "" } },
+				},
+				{
+					id = 2, name = "FeedSub", class = "other", feed = "16", generic = false,
+					sigs = { { proto = "tcp", dport = "", host = "api.claude.ai", dict = "" } },
+				},
+				{
+					id = 3, name = "GenericFeed", class = "other", feed = "16", generic = true,
+					sigs = { { proto = "tcp", dport = "", host = "downloads.claude.ai", dict = "" } },
+				},
+			},
+		}
+		local built_cur = IDX_4.build(db_cur)
+		local sm_cur1 = IDX_4.suffix_match(built_cur, "downloads.claude.ai")
+		local sm_cur2 = IDX_4.suffix_match(built_cur, "api.claude.ai")
+		local cf_cur1 = classify_4(db_cur, "tcp", 443, "1.2.3.4", "downloads.claude.ai")
+		check("Layer 1 curated (claude.ai) beats Layer 2/3 feed longer subdomains (downloads/api.claude.ai)",
+			sm_cur1 ~= nil and sm_cur1.name == "Claude"
+			and sm_cur2 ~= nil and sm_cur2.name == "Claude"
+			and cf_cur1 ~= nil and cf_cur1.name == "Claude")
+
+		-- Same-layer longest-suffix wins (curated Gemini vs curated GoogleApis)
+		local db_same = {
+			seq = 2,
+			apps = {
+				{
+					id = 1, name = "GoogleApis", class = "cloud", curated = true, generic = false,
+					sigs = { { proto = "", dport = "", host = "googleapis.com", dict = "" } },
+				},
+				{
+					id = 2, name = "Gemini", class = "ai", curated = true, generic = false,
+					sigs = { { proto = "", dport = "", host = "generativelanguage.googleapis.com", dict = "" } },
+				},
+			},
+		}
+		local cf_gem = classify_4(db_same, "tcp", 443, "1.2.3.4", "v1beta.generativelanguage.googleapis.com")
+		local cf_gap = classify_4(db_same, "tcp", 443, "1.2.3.4", "storage.googleapis.com")
+		check("Same-layer longest-suffix wins (Gemini generativelanguage.googleapis.com over googleapis.com)",
+			cf_gem ~= nil and cf_gem.name == "Gemini"
+			and cf_gap ~= nil and cf_gap.name == "GoogleApis")
+
+		-- label_manual strictly beats non-manual label
+		local db_lbl = {
+			seq = 2,
+			apps = {
+				{
+					id = 1, name = "CuratedLabel", class = "other", curated = true, generic = false,
+					sigs = { { proto = "", dport = "", host = "mycorp", dict = "" } },
+				},
+				{
+					id = 2, name = "ManualLabel", class = "other", feed = "16", generic = true,
+					sigs = { { proto = "", dport = "", host = "mycorp", dict = "", manual = true } },
+				},
+			},
+		}
+		local cf_lbl = classify_4(db_lbl, "tcp", 443, "1.2.3.4", "portal.mycorp.example")
+		check("label_manual strictly beats non-manual label",
+			cf_lbl ~= nil and cf_lbl.name == "ManualLabel")
+	end
+
+	-- 22b. Persistent excluded tombstones, sigdel / sigadd / sigrestore & greatfire-* pruning
+	local ex_dir = tmpdir .. "/appid_excl"
+	os.execute("mkdir -p " .. ex_dir .. " 2>/dev/null")
+	local ex_db = {
+		seq = 3,
+		apps = {
+			{
+				id = 1, name = "CUSTOMFEED", class = "other", feed = "16", generic = false,
+				sigs = {
+					{ proto = "tcp", dport = "", host = "drop.feed.example", dict = "" },
+					{ proto = "tcp", dport = "", host = "keep.feed.example", dict = "" },
+				},
+			},
+			{
+				id = 2, name = "GREATFIRE-ANALYZER", class = "other", feed = "16", generic = false,
+				sigs = {
+					{ proto = "tcp", dport = "", host = "one.one.one.one", dict = "" },
+					{ proto = "tcp", dport = "", host = "downloads.claude.ai", dict = "" },
+				},
+			},
+			{
+				id = 3, name = "GREATFIRE-MANUAL", class = "other", feed = "16", generic = false,
+				sigs = {
+					{ proto = "tcp", dport = "", host = "custom.gf.example", dict = "", manual = true },
+				},
+			},
+		},
+	}
+	local ex_inv = 0
+	appsm.setup({
+		APPSTAT_FILE = ex_dir .. "/appstats.json",
+		APPIPS_FILE = ex_dir .. "/appips.json",
+		PREFS_FILE = ex_dir .. "/prefs.json",
+		QOS_FILE = ex_dir .. "/qos.json",
+		QOS_LEVELS = deps.QOS_LEVELS,
+		load_apps = function() return ex_db end,
+		save_apps = function(d) ex_db = d; return true end,
+		load_appips = deps.load_appips,
+		load_qos = deps.load_qos,
+		apply_qos = deps.apply_qos,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+		normalize_ip = netm.normalize_ip,
+		is_private_ip = netm.is_private_ip,
+		learn_app_ip = function() end,
+		invalidate_idx = function() ex_inv = ex_inv + 1 end,
+		trim = deps.trim,
+		sig_usable = deps.sig_usable,
+		ok = deps.ok,
+		err = deps.err,
+	})
+	feedm.setup({
+		load_apps = function() return ex_db end,
+		save_apps = function(d) ex_db = d; return true end,
+	})
+
+	check("feeds.is_routing_geosite matches greatfire-analyzer and greatfire*",
+		feedm.is_routing_geosite("greatfire-analyzer") == true
+		and feedm.is_routing_geosite("greatfire") == true
+		and feedm.is_routing_geosite("greatfire-test") == true)
+
+	appsm.seed_presets(ex_db, false)
+	local function find_app(name)
+		for _, a in ipairs(ex_db.apps or {}) do
+			if a.name == name then return a end
+		end
+		return nil
+	end
+	local function find_sig_idx(app, host)
+		for i, sg in ipairs((app and app.sigs) or {}) do
+			if sg.host == host then return i end
+		end
+		return nil
+	end
+	local function has_excl(app, key)
+		for _, ek in ipairs((app and app.excluded) or {}) do
+			if ek == key then return true end
+		end
+		return false
+	end
+
+	check("seed_presets prunes feed-owned non-curated GREATFIRE-ANALYZER (0 manual rules) while keeping manual twin",
+		find_app("GREATFIRE-ANALYZER") == nil
+		and find_app("GREATFIRE-MANUAL") ~= nil
+		and find_app("Cloudflare") ~= nil
+		and find_sig_idx(find_app("Cloudflare"), "one.one.one.one") ~= nil)
+
+	-- sigdel on curated non-manual rule records excluded tombstone; seed_presets does not resurrect it
+	local cf_app = find_app("Cloudflare")
+	local idx_1111 = find_sig_idx(cf_app, "one.one.one.one")
+	local del_cf = appsm.sigdel("Cloudflare", idx_1111)
+	appsm.seed_presets(ex_db, false)
+	local cf_after_seed = find_app("Cloudflare")
+	local sl_cf = appsm.siglist("Cloudflare")
+	check("sigdel on curated non-manual rule records excluded tombstone and survives seed_presets",
+		del_cf and del_cf.success == true and del_cf.excluded_count == 1
+		and has_excl(cf_after_seed, "one.one.one.one") == true
+		and find_sig_idx(cf_after_seed, "one.one.one.one") == nil
+		and sl_cf and type(sl_cf.excluded) == "table" and sl_cf.excluded[1] == "one.one.one.one")
+
+	-- sigdel on feed non-manual rule records excluded tombstone; merge_geosite does not resurrect it
+	local feed_app = find_app("CUSTOMFEED")
+	local idx_drop = find_sig_idx(feed_app, "drop.feed.example")
+	local del_feed = appsm.sigdel("CUSTOMFEED", idx_drop)
+	feedm.merge_geosite({ id = 16, cls = "other" }, {
+		["CUSTOMFEED"] = { "drop.feed.example", "keep.feed.example", "added.feed.example" },
+	})
+	local feed_after = find_app("CUSTOMFEED")
+	check("sigdel on feed non-manual rule records excluded tombstone and survives merge_geosite",
+		del_feed and del_feed.success == true and del_feed.excluded_count == 1
+		and has_excl(feed_after, "drop.feed.example") == true
+		and find_sig_idx(feed_after, "drop.feed.example") == nil
+		and find_sig_idx(feed_after, "keep.feed.example") ~= nil
+		and find_sig_idx(feed_after, "added.feed.example") ~= nil)
+
+	-- sigdel on manual=true rule does NOT add to excluded
+	local add_man = appsm.sigadd("Cloudflare", "", "", "manual-temp.cloudflare.test", "")
+	local idx_man = find_sig_idx(find_app("Cloudflare"), "manual-temp.cloudflare.test")
+	local del_man = appsm.sigdel("Cloudflare", idx_man)
+	check("sigdel on manual=true rule does NOT add tombstone to excluded",
+		add_man and add_man.success == true
+		and del_man and del_man.success == true
+		and has_excl(find_app("Cloudflare"), "manual-temp.cloudflare.test") == false
+		and has_excl(find_app("Cloudflare"), "one.one.one.one") == true)
+
+	-- sigadd of a previously excluded rule clears it from excluded
+	local readd_1111 = appsm.sigadd("Cloudflare", "", "", "one.one.one.one", "")
+	check("sigadd of previously excluded rule clears tombstone from excluded",
+		readd_1111 and readd_1111.success == true
+		and has_excl(find_app("Cloudflare"), "one.one.one.one") == false
+		and find_sig_idx(find_app("Cloudflare"), "one.one.one.one") ~= nil)
+
+	-- sigrestore(name) clears excluded and restores built-in preset rules immediately
+	local idx_wk = find_sig_idx(find_app("Cloudflare"), "workers.dev")
+	appsm.sigdel("Cloudflare", idx_wk)
+	local pre_restore_missing = (find_sig_idx(find_app("Cloudflare"), "workers.dev") == nil)
+		and has_excl(find_app("Cloudflare"), "workers.dev")
+	local rest_res = appsm.sigrestore("Cloudflare")
+	check("sigrestore clears excluded tombstones and restores built-in preset rules immediately",
+		pre_restore_missing == true
+		and rest_res and rest_res.success == true and rest_res.ok == true and rest_res.name == "Cloudflare"
+		and type(rest_res.excluded) == "table" and #rest_res.excluded == 0
+		and find_app("Cloudflare").excluded == nil
+		and find_sig_idx(find_app("Cloudflare"), "workers.dev") ~= nil)
+
+	-- 22c. ACL & RPC registration parity for sigrestore
+	local list_out = ""
+	local p_list = io.popen("lua ./root/usr/libexec/rpcd/zora.core list </dev/null 2>/dev/null", "r")
+	if p_list then list_out = p_list:read("*a") or ""; p_list:close() end
+	local list_tbl = jsonc.parse(list_out)
+	local function acl_has_write_22(path, method)
+		local parsed = jsonc.parse(deps.read_all(path) or "")
+		if type(parsed) ~= "table" then return false end
+		for _, v in pairs(parsed) do
+			local arr = type(v) == "table" and v.write and v.write.ubus and v.write.ubus["zora.core"]
+			if type(arr) == "table" then
+				for _, m in ipairs(arr) do
+					if m == method then return true end
+				end
+			end
+		end
+		return false
+	end
+	check("sigrestore registered in zora.core list and both ACL write lists",
+		type(list_tbl) == "table" and type(list_tbl.sigrestore) == "table" and list_tbl.sigrestore.name == ""
+		and acl_has_write_22("./root/usr/share/rpcd/acl.d/zora-core.json", "sigrestore")
+		and acl_has_write_22("./luci-theme-zora/root/usr/share/rpcd/acl.d/luci-theme-zora.json", "sigrestore"))
 end)()
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

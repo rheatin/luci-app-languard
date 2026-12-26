@@ -208,7 +208,7 @@ local function is_routing_geosite(lc)
 		or lc:match("^tld") ~= nil
 		or lc:match("%-tld$") ~= nil
 		or lc == "cn" or lc == "china-list" or lc == "direct" or lc == "proxy" or lc == "private"
-		or lc == "gfw" or lc == "greatfire"
+		or lc == "gfw" or lc:match("^greatfire") ~= nil
 		or lc == "google-registry-tld" or lc == "connectivity-check" or lc == "win-spy"
 end
 
@@ -270,13 +270,22 @@ local function merge_geosite(fd, cats)
 				if ex.curated or not ex.feed then
 					skipped = skipped + 1
 				else
+					local excl_set = {}
+					if type(ex.excluded) == "table" then
+						for _, ek in ipairs(ex.excluded) do
+							if type(ek) == "string" then
+								local nk = ek:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+								if nk ~= "" then excl_set[nk] = true end
+							end
+						end
+					end
 					local sigs = {}
 					local seen_sig = {}
 					for _, dom in ipairs(domains) do
 						local dv = tostring(dom or ""):lower():gsub("^%.+", ""):gsub("%.+$", "")
 						if dv:find(".", 1, true) then
 							local k = dv .. "|tcp|||"
-							if not seen_sig[k] then
+							if not excl_set[k] and not excl_set[dv] and not seen_sig[k] then
 								sigs[#sigs + 1] = { proto = "tcp", dport = "", host = dv, dict = "" }
 								seen_sig[k] = #sigs
 							end
@@ -296,7 +305,7 @@ local function merge_geosite(fd, cats)
 							end
 						end
 					end
-					if #sigs > 0 then
+					if #sigs > 0 or next(excl_set) ~= nil then
 						ex.sigs = sigs
 						ex.feed = fid
 						ex.generic = generic

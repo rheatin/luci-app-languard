@@ -63,6 +63,7 @@ if arg[1] == "list" then
 		siglist     = { name = "" },
 		sigadd      = { name = "", proto = "", dport = "", host = "", ip = "" },
 		sigdel      = { name = "", idx = "" },
+		sigrestore  = { name = "" },
 		appreset    = { confirm = "" },
 		devmerge    = { mac = "", into = "" },
 		devunmerge  = { mac = "" },
@@ -1277,11 +1278,19 @@ IDX.GENERIC_TLDS = {
 
 function IDX.build(apps)
 	local idx = {
-		suffix = {}, suffix_manual = {}, label = {}, substr = {}, port = {},
+		suffix_layers = { [0] = {}, [1] = {}, [2] = {}, [3] = {} },
+		label_manual = {}, label = {},
+		substr_manual = {}, substr = {},
+		port = {},
 		ip = {}, ip_host = {}, ip_host_manual = {}, cidr_host = {},
 	}
 	-- Curated and specific apps own suffixes first; generic vendor umbrellas
 	-- (TENCENT/ALIBABA/APPLE/GOOGLE) come last so narrow apps never lose to them.
+	-- Strict 4-layer suffix priority:
+	--   0: manual = true (user overrides always win regardless of subdomain depth)
+	--   1: tier 0 (curated presets + custom non-feed apps)
+	--   2: tier 1 (focused feed apps)
+	--   3: tier 2 (generic = true feed umbrellas)
 	local function tier_of(a)
 		if a.curated or (not a.generic and not a.feed) then return 0 end
 		if not a.generic then return 1 end
@@ -1295,34 +1304,37 @@ function IDX.build(apps)
 		return #(x.sigs or {}) < #(y.sigs or {})
 	end)
 	for _, a in ipairs(order) do
+		local base_layer = tier_of(a) + 1
 		for _, sig in ipairs(a.sigs or {}) do
 			local h = sig.host and sig.host:lower() or ""
 			local has_ip = (sig.ip and sig.ip ~= "")
 			local is_man = sig.manual and true or false
+			local layer = is_man and 0 or base_layer
 			if h ~= "" then
 				if not h:find("*", 1, true) and h:find(".", 1, true) then
-					if not idx.suffix[h] or (is_man and not idx.suffix_manual[h]) then
-						idx.suffix[h] = a
-						if is_man then idx.suffix_manual[h] = true end
-					end
+					local st = idx.suffix_layers[layer]
+					if not st[h] then st[h] = a end
 				elseif not h:find(".", 1, true) then
 					-- a bare label like "xiaohongshu" matches any host that
 					-- carries it as one of its non-TLD labels; skip generic TLDs
 					-- and punycode TLDs so routing feeds cannot hijack *.cn etc.
 					if not IDX.GENERIC_TLDS[h] and h:sub(1, 4) ~= "xn--" then
-						idx.label[h] = idx.label[h] or a
+						if is_man then
+							idx.label_manual[h] = idx.label_manual[h] or a
+						else
+							idx.label[h] = idx.label[h] or a
+						end
 					end
 				else
-					idx.substr[#idx.substr + 1] = { host = h, app = a, proto = sig.proto }
+					local sl = is_man and idx.substr_manual or idx.substr
+					sl[#sl + 1] = { host = h, app = a, proto = sig.proto }
 					-- "*.googlevideo.com" is how the feed writes a domain rule;
 					-- registering the base makes a narrow app own it before a
 					-- broad category that spells the same domain out exactly
 					local base = h:match("^%*%.(.+)$")
 					if base and base:find(".", 1, true) and not base:find("*", 1, true) then
-						if not idx.suffix[base] or (is_man and not idx.suffix_manual[base]) then
-							idx.suffix[base] = a
-							if is_man then idx.suffix_manual[base] = true end
-						end
+						local st = idx.suffix_layers[layer]
+						if not st[base] then st[base] = a end
 					end
 				end
 			end
@@ -1471,14 +1483,21 @@ end
 
 function IDX.suffix_match(idx, host)
 	local h = host:lower()
-	local pos = 1
-	while true do
-		local a = idx.suffix[h:sub(pos)]
-		if a then return a end
-		local dot = h:find(".", pos, true)
-		if not dot then return nil end
-		pos = dot + 1
+	local layers = idx.suffix_layers
+	for layer = 0, 3 do
+		local t = layers[layer]
+		if t and next(t) ~= nil then
+			local pos = 1
+			while true do
+				local a = t[h:sub(pos)]
+				if a then return a end
+				local dot = h:find(".", pos, true)
+				if not dot then break end
+				pos = dot + 1
+			end
+		end
 	end
+	return nil
 end
 
 -- Returns the app and how it was recognised. A match on the hostname or an
@@ -1496,32 +1515,40 @@ local function classify_flow(apps, proto, port, ip, host)
 			if memo then memo[host] = { a, "high" } end
 			return a, "high"
 		end
-		-- Bare label fallback: check non-TLD segments only (skip the rightmost
-		-- dot-separated token so a TLD never hijacks unrelated domains).
-		local pos = 1
-		while true do
-			local dot = h:find(".", pos, true)
-			if not dot then
-				if pos == 1 then
-					local la = idx.label[h]
+		-- Bare label fallback: manual labels strictly beat non-manual labels;
+		-- check non-TLD segments only so a TLD never hijacks unrelated domains.
+		for pass = 1, 2 do
+			local lt = pass == 1 and idx.label_manual or idx.label
+			if lt and next(lt) ~= nil then
+				local pos = 1
+				while true do
+					local dot = h:find(".", pos, true)
+					if not dot then
+						if pos == 1 then
+							local la = lt[h]
+							if la then
+								if memo then memo[host] = { la, "high" } end
+								return la, "high"
+							end
+						end
+						break
+					end
+					local la = lt[h:sub(pos, dot - 1)]
 					if la then
 						if memo then memo[host] = { la, "high" } end
 						return la, "high"
 					end
+					pos = dot + 1
 				end
-				break
 			end
-			local la = idx.label[h:sub(pos, dot - 1)]
-			if la then
-				if memo then memo[host] = { la, "high" } end
-				return la, "high"
-			end
-			pos = dot + 1
 		end
-		for _, s in ipairs(idx.substr) do
-			if s.host ~= "" and h:find(s.host, 1, true) then
-				if not s.proto or s.proto == "" or s.proto == proto then
-					return s.app, "high"
+		for pass = 1, 2 do
+			local sl = pass == 1 and idx.substr_manual or idx.substr
+			for _, s in ipairs(sl) do
+				if s.host ~= "" and h:find(s.host, 1, true) then
+					if not s.proto or s.proto == "" or s.proto == proto then
+						return s.app, "high"
+					end
 				end
 			end
 		end
@@ -4013,7 +4040,7 @@ do
 	if ok_p and type(pm) == "table" then IDX.preset_ver = pm.version end
 end
 for _, name in ipairs({ "applist","appstats","appreset","appimport","appseed","siglist","sigadd",
-                        "sigdel","appdel","qoslist","qosadd","qosdel",
+                        "sigdel","sigrestore","appdel","qoslist","qosadd","qosdel",
                         "prefsget","prefsset",
                         "sample_start","sample_stop","sample_result","sample_save" }) do
 	methods[name] = appm[name]
@@ -6809,6 +6836,7 @@ local HANDLERS = {
 	siglist            = { f = function() return methods.siglist(req.name) end, arrays = { "sigs" } },
 	sigadd             = { f = function() return methods.sigadd(req.name, req.proto, req.dport, req.host, req.ip) end, audit = "action" },
 	sigdel             = { f = function() return methods.sigdel(req.name, req.idx) end, audit = "action" },
+	sigrestore         = { f = function() return methods.sigrestore(req.name) end, audit = "action" },
 	appdel             = { f = function() return methods.appdel(req.id, req.confirm) end, audit = "action" },
 	appreset           = { f = function() return methods.appreset(req.confirm) end, audit = "action" },
 	devmerge           = { f = function() return methods.devmerge(req.mac, req.into) end, audit = "action" },
