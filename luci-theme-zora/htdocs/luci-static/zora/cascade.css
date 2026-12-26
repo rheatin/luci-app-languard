@@ -1,7 +1,7 @@
 /* Offline Windows/Linux High-Quality CJK UI Font (HarmonyOS Sans SC, GB2312 L1 + Zora UI subset). macOS/iOS matches native PingFang SC first (0 bytes downloaded); Windows skips Microsoft YaHei for crisp TrueType-hinted 400/500 CJK weights even when WAN is offline. */
 @font-face {
 	font-family: "Zora Sans CJK";
-	src: local("PingFang SC"), local("PingFangSC-Regular"), local("HarmonyOS Sans SC"), local("MiSans"), url('/luci-static/zora/fonts/zora-cjk-400.woff2?v=3.8.0') format('woff2');
+	src: local("PingFang SC"), local("PingFangSC-Regular"), local("HarmonyOS Sans SC"), local("MiSans"), url('/luci-static/zora/fonts/zora-cjk-400.woff2?v=3.8.1') format('woff2');
 	font-weight: 400;
 	font-style: normal;
 	font-display: swap;
@@ -9,7 +9,7 @@
 }
 @font-face {
 	font-family: "Zora Sans CJK";
-	src: local("PingFang SC Medium"), local("PingFangSC-Medium"), local("HarmonyOS Sans SC Medium"), local("MiSans Medium"), url('/luci-static/zora/fonts/zora-cjk-500.woff2?v=3.8.0') format('woff2');
+	src: local("PingFang SC Medium"), local("PingFangSC-Medium"), local("HarmonyOS Sans SC Medium"), local("MiSans Medium"), url('/luci-static/zora/fonts/zora-cjk-500.woff2?v=3.8.1') format('woff2');
 	font-weight: 500 700;
 	font-style: normal;
 	font-display: swap;
