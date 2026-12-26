@@ -17,6 +17,49 @@ function L(zh, en) {
 	return zi18n.isEn() ? en : zh;
 }
 
+function clearTransientAnim(el, classes) {
+	if (!el) return;
+	if (el._zoraAnimStop) {
+		el._zoraAnimStop();
+		el._zoraAnimStop = null;
+	}
+	if (classes && classes.length) {
+		for (var i = 0; i < classes.length; i++)
+			el.classList.remove(classes[i]);
+	}
+}
+
+function triggerTransientAnim(el, cls, allClasses, fallbackMs) {
+	if (!el) return;
+	var list = allClasses || (cls ? [cls] : []);
+	clearTransientAnim(el, list);
+	if (!cls) return;
+	void el.offsetWidth;
+	el.classList.add(cls);
+	var done = false;
+	var timer = 0;
+	var onAnim = function(ev) {
+		if (ev && ev.target !== el) return;
+		finish();
+	};
+	var finish = function() {
+		if (done) return;
+		done = true;
+		if (timer) {
+			clearTimeout(timer);
+			timer = 0;
+		}
+		el.removeEventListener('animationend', onAnim);
+		el.removeEventListener('animationcancel', onAnim);
+		if (el._zoraAnimStop === finish) el._zoraAnimStop = null;
+		el.classList.remove(cls);
+	};
+	el._zoraAnimStop = finish;
+	el.addEventListener('animationend', onAnim);
+	el.addEventListener('animationcancel', onAnim);
+	timer = setTimeout(finish, fallbackMs || 260);
+}
+
 var _fallbackUpdateCheck = rpc.declare({ object: 'zora.core', method: 'updatecheck', params: ['force'] });
 var _fallbackUpdateApply = rpc.declare({ object: 'zora.core', method: 'updateapply', params: ['version'] });
 var _fallbackUpdateStatus = rpc.declare({ object: 'zora.core', method: 'updatestatus' });
@@ -740,9 +783,7 @@ return baseclass.extend({
 		else if (sec === 'logs') this.renderLogs();
 
 		if (this.bodyEl) {
-			this.bodyEl.classList.remove('zora-sec-enter');
-			void this.bodyEl.offsetWidth;
-			this.bodyEl.classList.add('zora-sec-enter');
+			triggerTransientAnim(this.bodyEl, 'zora-sec-enter', ['zora-sec-enter'], 260);
 		}
 	},
 
