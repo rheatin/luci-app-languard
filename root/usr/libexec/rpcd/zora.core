@@ -5764,7 +5764,9 @@ function methods.groupset(id, macs)
 	return err("no such group")
 end
 
--- Curfew: block every member of a group for a while (default: until 08:00).
+-- Curfew: block every member of a group (minutes="0"/0 = permanent,
+-- empty/nil/<0 = overnight until 08:00, >0 = timed minutes). Batches the
+-- state update into a single nftables render + reload instead of N reloads.
 function methods.curfew(id, minutes)
 	local g = load_groups()
 	local grp
@@ -5773,21 +5775,87 @@ function methods.curfew(id, minutes)
 	end
 	if not grp then return err("no such group") end
 
-	local mins = tonumber(minutes) or 0
-	if mins <= 0 then
+	local has_min = (minutes ~= nil and tostring(minutes) ~= "")
+	local mins = has_min and tonumber(minutes) or nil
+	if mins == nil or mins < 0 then
 		local t = os.date("*t", os.time())
-		local now = t.hour * 60 + t.min
+		local now_m = t.hour * 60 + t.min
 		local target = 8 * 60
-		mins = (target > now) and (target - now) or (24 * 60 - now + target)
+		mins = (target > now_m) and (target - now_m) or (24 * 60 - now_m + target)
 		if mins < 5 then mins = 5 end
 	end
 
-	local n = 0
-	for _, mac in ipairs(grp.macs) do
-		local r = methods.block(mac, "", "", "curfew", mins)
-		if r and r.success then n = n + 1 end
+	local function non_empty(v)
+		return (type(v) == "string" and v ~= "") and v or nil
 	end
-	return ok({ blocked = n, minutes = mins })
+
+	local leases = parse_leases()
+	local statics = parse_static_hosts()
+	local dev_by_mac = {}
+	for _, d in ipairs(collect_devices() or {}) do
+		if type(d) == "table" and d.mac then dev_by_mac[d.mac] = d end
+	end
+
+	local seen, targets = {}, {}
+	for _, raw_mac in ipairs(grp.macs or {}) do
+		local mac = normalize_mac(raw_mac)
+		if mac and not seen[mac] and not wl_has(mac) then
+			seen[mac] = true
+			local l = leases[mac]
+			local s = statics[mac]
+			local d = dev_by_mac[mac]
+			local ip = (l and non_empty(l.ip)) or (s and non_empty(s.ip)) or (d and non_empty(d.ip)) or nil
+			if not (ip and is_trusted_proxy(ip)) then
+				targets[#targets + 1] = { mac = mac, l = l, s = s, d = d, ip = ip }
+			end
+		end
+	end
+
+	if #targets == 0 then
+		return ok({ blocked = 0, minutes = mins, permanent = (mins == 0) })
+	end
+
+	local now = os.time()
+	local exp = (mins > 0) and (now + mins * 60) or nil
+	local audited = {}
+	local st_snap
+	local wrote = devm.update_state(function(state)
+		for _, item in ipairs(targets) do
+			local mac = item.mac
+			local prev = state[mac]
+			local ip = item.ip or (prev and non_empty(prev.ip)) or nil
+			if not (ip and is_trusted_proxy(ip)) then
+				local host = (prev and non_empty(prev.host))
+					or (item.s and non_empty(item.s.host))
+					or (item.l and non_empty(item.l.host))
+					or (item.d and non_empty(item.d.host))
+					or nil
+				local entry = {
+					source = "curfew",
+					since = (prev and prev.since) or now,
+					expires = exp,
+					host = host,
+					ip = ip,
+				}
+				state[mac] = entry
+				audited[#audited + 1] = { mac = mac, entry = entry }
+			end
+		end
+		st_snap = state
+		return #audited > 0
+	end)
+
+	if #audited == 0 then
+		return ok({ blocked = 0, minutes = mins, permanent = (mins == 0) })
+	end
+	if not wrote then return err("cannot write state") end
+
+	for _, a in ipairs(audited) do
+		IDX.audit("block", a.mac, a.entry.ip, a.entry.source .. (a.entry.expires and " (temporary)" or ""))
+	end
+	if not render_rules(st_snap) then return err("cannot write rules") end
+	reload_firewall()
+	return ok({ blocked = #audited, minutes = mins, permanent = (mins == 0) })
 end
 
 -- ---- port restrictions -------------------------------------------------

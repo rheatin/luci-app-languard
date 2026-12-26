@@ -2136,23 +2136,46 @@ return baseclass.extend({
 			var macs = Array.isArray(g.macs) ? g.macs : [];
 			var blockedMacs = [];
 			var maxRemMin = 0;
+			var permCount = 0;
+			var timedCount = 0;
 			macs.forEach(function(m) {
 				var dv = invByMac[String(m).toLowerCase()];
 				if (dv && dv.blocked) {
 					blockedMacs.push(m);
-					if (dv.blocked_until && Number(dv.blocked_until) > nowSec) {
-						var rem = Math.max(1, Math.ceil((Number(dv.blocked_until) - nowSec) / 60));
+					var until = dv.blocked_until ? Number(dv.blocked_until) : 0;
+					if (!until || until <= 0) {
+						permCount++;
+					} else if (until > nowSec) {
+						timedCount++;
+						var rem = Math.max(1, Math.ceil((until - nowSec) / 60));
 						if (rem > maxRemMin) maxRemMin = rem;
+					} else {
+						timedCount++;
 					}
 				}
 			});
-			return { g: g, macs: macs, blockedMacs: blockedMacs, maxRemMin: maxRemMin };
+			var total = macs.length;
+			var blockedCnt = blockedMacs.length;
+			var allBlocked = (total > 0 && blockedCnt === total);
+			var partialBlocked = (blockedCnt > 0 && blockedCnt < total);
+			return {
+				g: g,
+				macs: macs,
+				blockedMacs: blockedMacs,
+				total: total,
+				blockedCnt: blockedCnt,
+				allBlocked: allBlocked,
+				partialBlocked: partialBlocked,
+				permCount: permCount,
+				timedCount: timedCount,
+				maxRemMin: maxRemMin
+			};
 		});
 
 		var gcSig = lang + '|' + groupStates.map(function(gs) {
 			return [
-				gs.g.id, gs.g.name || '', gs.macs.length,
-				gs.blockedMacs.length, gs.maxRemMin,
+				gs.g.id, gs.g.name || '', gs.total,
+				gs.blockedCnt, gs.permCount, gs.timedCount, gs.maxRemMin,
 				gs.macs.join(','), gs.blockedMacs.join(',')
 			].join('~');
 		}).join('|');
@@ -2161,35 +2184,75 @@ return baseclass.extend({
 			return '<div class="zora-gc-list">' + groupStates.map(function(gs) {
 				var g = gs.g;
 				var macs = gs.macs;
-				var blockedMacs = gs.blockedMacs;
+				var total = gs.total;
+				var blockedCnt = gs.blockedCnt;
+				var allBlocked = gs.allBlocked;
+				var partialBlocked = gs.partialBlocked;
+				var permCount = gs.permCount;
 				var maxRemMin = gs.maxRemMin;
+				var gidAttr = esc(String(g.id));
 
 				var statusBadge = '';
-				if (blockedMacs.length > 0) {
-					statusBadge = maxRemMin > 0
-						? ('<span class="badge-pill is-danger tabular">' + (en ? ('Curfew · ' + maxRemMin + 'm left') : ('宵禁中 · 剩余 ' + maxRemMin + ' 分钟')) + '</span>')
-						: ('<span class="badge-pill is-danger tabular">' + (en ? 'Blocked (' : '断网中 (') + blockedMacs.length + '/' + macs.length + ')</span>');
+				if (allBlocked) {
+					if (maxRemMin > 0) {
+						statusBadge = permCount > 0
+							? ('<span class="badge-pill is-danger tabular">' + (en ? ('Blocked (' + blockedCnt + '/' + total + ') · ' + maxRemMin + 'm') : ('部分永久 · 剩余 ' + maxRemMin + ' 分钟')) + '</span>')
+							: ('<span class="badge-pill is-danger tabular">' + (en ? ('Curfew · ' + maxRemMin + 'm left') : ('宵禁中 · 剩余 ' + maxRemMin + ' 分钟')) + '</span>');
+					} else {
+						statusBadge = '<span class="badge-pill is-danger">' + (en ? 'Blocked forever' : '已永久断网') + '</span>';
+					}
+				} else if (partialBlocked) {
+					var partTxt = en
+						? ('Partial (' + blockedCnt + '/' + total + ')' + (maxRemMin > 0 ? (' · ' + maxRemMin + 'm') : ''))
+						: ('部分断网 (' + blockedCnt + '/' + total + ')' + (maxRemMin > 0 ? (' · ' + maxRemMin + '分') : ''));
+					statusBadge = '<span class="badge-pill is-warn tabular">' + partTxt + '</span>';
 				} else {
 					statusBadge = '<span class="badge-pill is-ok">' + (en ? 'Active' : '正常') + '</span>';
+				}
+
+				var emptyDisabled = !total
+					? (' disabled title="' + (en ? 'No devices in group' : '分组内暂无终端') + '"')
+					: '';
+				var permBtn = '<button type="button" class="micro-pill is-xs is-danger-txt" data-gc-curfew="' + gidAttr + '" data-gc-mins="0"' +
+					(!total ? emptyDisabled : (' title="' + (allBlocked
+						? (en ? 'Upgrade group curfew to permanent block (manual release required)' : '将本组宵禁升级为永久断网（需手动解除）')
+						: (en ? 'Permanently block WAN internet for all devices in this group (manual release required)' : '永久断开该组所有终端外网，不会到期自动恢复（需手动解除）')) + '"')) +
+					'>' + (en ? 'Forever' : '永久') + '</button>';
+
+				var actionBtns = '';
+				if (allBlocked) {
+					var relAllTip = en
+						? ('Unblock all ' + blockedCnt + ' device(s) in this group (shared members in other groups will also be unblocked)')
+						: ('解除本组全部 ' + blockedCnt + ' 台设备的断网状态（若含跨分组共享设备，也会一并恢复）');
+					actionBtns =
+						'<button type="button" class="micro-pill is-xs is-live" data-gc-release="' + gidAttr + '" title="' + esc(relAllTip) + '">' + (en ? 'Release' : '解除') + '</button>' +
+						(permCount < total ? permBtn : '');
+				} else {
+					var relPartTip = en
+						? ('Unblock ' + blockedCnt + ' blocked device(s) in this group (shared members in other groups will also be unblocked)')
+						: ('解除本组内已断网的 ' + blockedCnt + ' 台设备（若该设备同时属于其他分组，也会一并恢复上网）');
+					actionBtns =
+						'<button type="button" class="micro-pill is-xs" data-gc-curfew="' + gidAttr + '" data-gc-mins="30"' + (!total ? emptyDisabled : ' title="' + (en ? 'Block group internet for 30 minutes (auto-unblocks)' : '将该组终端临时断网 30 分钟，到期自动恢复') + '"') + '>' + (en ? '30m' : '30分') + '</button>' +
+						'<button type="button" class="micro-pill is-xs" data-gc-curfew="' + gidAttr + '" data-gc-mins="120"' + (!total ? emptyDisabled : ' title="' + (en ? 'Block group internet for 2 hours (auto-unblocks)' : '将该组终端临时断网 2 小时，到期自动恢复') + '"') + '>' + (en ? '2h' : '2小时') + '</button>' +
+						'<button type="button" class="micro-pill is-xs" data-gc-curfew="' + gidAttr + '" data-gc-mins="morning"' + (!total ? emptyDisabled : ' title="' + (en ? 'Block group internet until 07:00 tomorrow (auto-unblocks)' : '将该组终端断网至次日 07:00，到期自动恢复') + '"') + '>' + (en ? 'Until 7am' : '至明早') + '</button>' +
+						permBtn +
+						(partialBlocked
+							? '<button type="button" class="micro-pill is-xs is-live" data-gc-release="' + gidAttr + '" title="' + esc(relPartTip) + '">' + (en ? ('Release (' + blockedCnt + ')') : ('解除 (' + blockedCnt + ')')) + '</button>'
+							: '');
 				}
 
 				return '<div class="zora-gc-card">' +
 					'<div class="zora-gc-top">' +
 						'<div class="zora-gc-title-wrap">' +
 							'<span class="zora-gc-name">' + esc(stripEmoji(g.name) || g.name || (en ? 'Unnamed Group' : '未命名分组')) + '</span>' +
-							'<span class="badge-pill tabular">' + macs.length + (en ? ' devices' : ' 台设备') + '</span>' +
+							'<span class="badge-pill tabular">' + total + (en ? ' devices' : ' 台设备') + '</span>' +
 						'</div>' +
 						statusBadge +
 					'</div>' +
 					'<div class="zora-gc-acts">' +
-						'<span class="zora-gc-curfew-lbl" title="' + (en ? 'Temporarily block WAN internet for all devices in this group' : '对该分组内所有终端执行一键临时断网，到期自动恢复') + '">' + (en ? 'Curfew' : '断网宵禁') + '</span>' +
-						'<button type="button" class="micro-pill is-xs" data-gc-curfew="' + esc(String(g.id)) + '" data-gc-mins="30"' + (!macs.length ? ' disabled title="' + (en ? 'No devices in group' : '分组内暂无终端') + '"' : ' title="' + (en ? 'Block group internet for 30 minutes (auto-unblocks)' : '将该组终端临时断网 30 分钟，到期自动恢复') + '"') + '>' + (en ? '30m' : '30分') + '</button>' +
-						'<button type="button" class="micro-pill is-xs" data-gc-curfew="' + esc(String(g.id)) + '" data-gc-mins="120"' + (!macs.length ? ' disabled title="' + (en ? 'No devices in group' : '分组内暂无终端') + '"' : ' title="' + (en ? 'Block group internet for 2 hours (auto-unblocks)' : '将该组终端临时断网 2 小时，到期自动恢复') + '"') + '>' + (en ? '2h' : '2小时') + '</button>' +
-						'<button type="button" class="micro-pill is-xs" data-gc-curfew="' + esc(String(g.id)) + '" data-gc-mins="morning"' + (!macs.length ? ' disabled title="' + (en ? 'No devices in group' : '分组内暂无终端') + '"' : ' title="' + (en ? 'Block group internet until 07:00 tomorrow (auto-unblocks)' : '将该组终端断网至次日 07:00，到期自动恢复') + '"') + '>' + (en ? 'Until 7am' : '至明早') + '</button>' +
-						(blockedMacs.length > 0
-							? '<button type="button" class="micro-pill is-xs is-live" data-gc-release="' + esc(String(g.id)) + '">' + (en ? 'Release' : '解除') + '</button>'
-							: '') +
-						'<button type="button" class="btn-ghost is-xs" data-gc-edit="' + esc(String(g.id)) + '" style="margin-left:auto;">' + zi18n.t('common.edit') + '</button>' +
+						'<span class="zora-gc-curfew-lbl" title="' + (en ? 'Temporarily or permanently block WAN internet for devices in this group' : '对该分组内终端执行一键定时宵禁或永久断网') + '">' + (en ? 'Curfew' : '断网宵禁') + '</span>' +
+						actionBtns +
+						'<button type="button" class="btn-ghost is-xs" data-gc-edit="' + gidAttr + '" style="margin-left:auto;">' + zi18n.t('common.edit') + '</button>' +
 					'</div>' +
 				'</div>';
 			}).join('') + '</div>';
@@ -2202,6 +2265,7 @@ return baseclass.extend({
 			btn.addEventListener('click', function() {
 				var gid = btn.getAttribute('data-gc-curfew');
 				var rawM = btn.getAttribute('data-gc-mins');
+				var isPerm = (rawM === '0');
 				var mins = rawM;
 				if (rawM === 'morning') {
 					var nowDt = new Date();
@@ -2212,15 +2276,21 @@ return baseclass.extend({
 				}
 				btn.disabled = true;
 				zrpc.callCurfew(gid, mins).then(function(res) {
-					var m = res.minutes || mins;
-					var b = res.blocked || 0;
-					toast(en ? ('Curfew active for ' + m + 'm (' + b + ' devices)') : ('已对分组执行 ' + m + ' 分钟宵禁 (' + b + ' 台)'), 'warn');
+					var r = res || {};
+					var b = r.blocked || 0;
+					if (isPerm || r.permanent) {
+						toast(en ? ('Group permanently blocked (' + b + ' devices)') : ('已对分组永久断网 (' + b + ' 台)'), 'warn');
+					} else {
+						var m = (r.minutes !== undefined && r.minutes !== null && r.minutes !== '') ? r.minutes : mins;
+						toast(en ? ('Curfew active for ' + m + 'm (' + b + ' devices)') : ('已对分组执行 ' + m + ' 分钟宵禁 (' + b + ' 台)'), 'warn');
+					}
 					return self.ov.fetchAllDashboardData(true);
 				}).then(function() {
 					self.ov.updateAllWidgets(true);
+					btn.disabled = false;
 				}).catch(function(err) {
 					btn.disabled = false;
-					toast((en ? 'Curfew failed: ' : '宵禁执行失败: ') + (err.message || ''), 'danger');
+					toast((en ? 'Curfew failed: ' : '宵禁执行失败: ') + ((err && err.message) || ''), 'danger');
 				});
 			});
 		});
@@ -2241,9 +2311,10 @@ return baseclass.extend({
 					return self.ov.fetchAllDashboardData(true);
 				}).then(function() {
 					self.ov.updateAllWidgets(true);
+					btn.disabled = false;
 				}).catch(function(err) {
 					btn.disabled = false;
-					toast((en ? 'Release failed: ' : '解除失败: ') + (err.message || ''), 'danger');
+					toast((en ? 'Release failed: ' : '解除失败: ') + ((err && err.message) || ''), 'danger');
 				});
 			});
 		});

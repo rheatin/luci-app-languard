@@ -4424,6 +4424,168 @@ end)()
 		and acl_has_write_22("./luci-theme-zora/root/usr/share/rpcd/acl.d/luci-theme-zora.json", "sigrestore"))
 end)()
 
+-- ---------- 23. Group curfew: permanent block ("0"), timed ("30"), overnight ("") & batched reload ----------
+;(function()
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	local cf_s = core_src:find("function methods.curfew(", 1, true)
+	local cf_e = core_src:find("\n-- ---- port restrictions", cf_s or 1, true)
+	local ex_s = core_src:find("function methods.expire()", 1, true)
+	local ex_e = core_src:find("\n-- Called once a minute by the watcher:", ex_s or 1, true)
+	check("zora.core curfew & expire blocks located for harness",
+		cf_s ~= nil and cf_e ~= nil and cf_e > cf_s
+		and ex_s ~= nil and ex_e ~= nil and ex_e > ex_s)
+	if not (cf_s and cf_e and ex_s and ex_e) then return end
+
+	local chunk = [[
+		local d = ...
+		local methods = {}
+		local IDX = { audit = d.audit }
+		local devm = { update_state = d.update_state }
+		local fs = { unlink = d.unlink }
+		local RULE_FILE = "/tmp/zora-test-rule.nft"
+		local load_groups = d.load_groups
+		local parse_leases = d.parse_leases
+		local parse_static_hosts = d.parse_static_hosts
+		local collect_devices = d.collect_devices
+		local normalize_mac = d.normalize_mac
+		local wl_has = d.wl_has
+		local is_trusted_proxy = d.is_trusted_proxy
+		local render_rules = d.render_rules
+		local reload_firewall = d.reload_firewall
+		local load_ipstate = d.load_ipstate
+		local notify_event = d.notify_event
+		local ok = d.ok
+		local err = d.err
+	]] .. core_src:sub(cf_s, cf_e) .. "\n" .. core_src:sub(ex_s, ex_e) .. "\nreturn methods\n"
+
+	local loader, lerr = loadstring(chunk, "zora_curfew_harness")
+	check("zora.core curfew & expire harness compiles cleanly under Lua 5.1",
+		loader ~= nil and lerr == nil)
+	if not loader then return end
+
+	local state_map = {}
+	local render_calls, reload_calls = 0, 0
+	local audits = {}
+	local unlinked = {}
+
+	local m = loader({
+		load_groups = function()
+			return {
+				groups = {
+					{
+						id = 1,
+						name = "Monitor",
+						macs = {
+							"AA-BB-CC-DD-EE-01",
+							"aa:bb:cc:dd:ee:02",
+							"aa:bb:cc:dd:ee:03", -- whitelisted
+							"aa:bb:cc:dd:ee:04", -- trusted proxy IP
+							"not-a-mac",
+						},
+					},
+				},
+			}
+		end,
+		parse_leases = function()
+			return {
+				["aa:bb:cc:dd:ee:01"] = { ip = "192.168.1.101", host = "cam-1" },
+				["aa:bb:cc:dd:ee:04"] = { ip = "192.168.1.250", host = "lucky-proxy" },
+			}
+		end,
+		parse_static_hosts = function()
+			return {}
+		end,
+		collect_devices = function()
+			return {
+				{ mac = "aa:bb:cc:dd:ee:02", ip = "192.168.1.102", host = "cam-2" },
+			}
+		end,
+		normalize_mac = netm.normalize_mac,
+		wl_has = function(mac) return mac == "aa:bb:cc:dd:ee:03" end,
+		is_trusted_proxy = function(ip) return ip == "192.168.1.250" end,
+		update_state = function(fn)
+			local r = fn(state_map)
+			if r == false then return false end
+			return true
+		end,
+		audit = function(act, mac, ip, detail)
+			audits[#audits + 1] = { act = act, mac = mac, ip = ip, detail = detail }
+		end,
+		render_rules = function()
+			render_calls = render_calls + 1
+			return true
+		end,
+		reload_firewall = function()
+			reload_calls = reload_calls + 1
+		end,
+		load_ipstate = function() return {} end,
+		unlink = function(p) unlinked[#unlinked + 1] = p end,
+		notify_event = function() end,
+		ok = deps.ok,
+		err = deps.err,
+	})
+
+	-- 23a. Permanent block via explicit "0"
+	local r_perm = m.curfew(1, "0")
+	local st1 = state_map["aa:bb:cc:dd:ee:01"]
+	local st2 = state_map["aa:bb:cc:dd:ee:02"]
+	check("curfew(gid, '0') permanently blocks non-whitelisted/non-proxy MACs in 1 batched reload",
+		r_perm and r_perm.success == true and r_perm.blocked == 2
+		and r_perm.minutes == 0 and r_perm.permanent == true
+		and render_calls == 1 and reload_calls == 1
+		and st1 ~= nil and st1.expires == nil and st1.source == "curfew" and st1.ip == "192.168.1.101" and st1.host == "cam-1"
+		and st2 ~= nil and st2.expires == nil and st2.source == "curfew" and st2.ip == "192.168.1.102" and st2.host == "cam-2"
+		and state_map["aa:bb:cc:dd:ee:03"] == nil
+		and state_map["aa:bb:cc:dd:ee:04"] == nil
+		and #audits == 2 and audits[1].detail == "curfew" and audits[2].detail == "curfew")
+
+	-- Permanent curfew entries survive methods.expire()
+	local r_exp1 = m.expire()
+	check("curfew(gid, '0') permanent blocks survive methods.expire()",
+		r_exp1 and r_exp1.success == true and type(r_exp1.expired) == "table" and #r_exp1.expired == 0
+		and state_map["aa:bb:cc:dd:ee:01"] ~= nil and state_map["aa:bb:cc:dd:ee:02"] ~= nil
+		and reload_calls == 1)
+
+	-- 23b. Timed block via "30"
+	local t_before = os.time()
+	local r_30 = m.curfew(1, "30")
+	local t_after = os.time()
+	local e1 = state_map["aa:bb:cc:dd:ee:01"] and state_map["aa:bb:cc:dd:ee:01"].expires
+	local e2 = state_map["aa:bb:cc:dd:ee:02"] and state_map["aa:bb:cc:dd:ee:02"].expires
+	check("curfew(gid, '30') sets expires > now, permanent == false, and batches reload once",
+		r_30 and r_30.success == true and r_30.blocked == 2
+		and r_30.minutes == 30 and r_30.permanent == false
+		and render_calls == 2 and reload_calls == 2
+		and type(e1) == "number" and e1 >= t_before + 1800 and e1 <= t_after + 1800
+		and type(e2) == "number" and e2 >= t_before + 1800 and e2 <= t_after + 1800
+		and audits[#audits].detail == "curfew (temporary)")
+
+	-- Backdated timed entries expire cleanly
+	state_map["aa:bb:cc:dd:ee:01"].expires = t_before - 10
+	state_map["aa:bb:cc:dd:ee:02"].expires = t_before - 10
+	local r_exp2 = m.expire()
+	check("timed curfew blocks are removed by methods.expire() once expired",
+		r_exp2 and r_exp2.success == true and #r_exp2.expired == 2
+		and state_map["aa:bb:cc:dd:ee:01"] == nil and state_map["aa:bb:cc:dd:ee:02"] == nil)
+
+	-- 23c. Empty string "" preserves backward-compatible overnight 08:00 fallback
+	local t_ov = os.time()
+	local r_empty = m.curfew(1, "")
+	local ov_exp = state_map["aa:bb:cc:dd:ee:01"] and state_map["aa:bb:cc:dd:ee:01"].expires
+	check("curfew(gid, '') preserves backward-compatible overnight 08:00 fallback",
+		r_empty and r_empty.success == true and r_empty.blocked == 2
+		and type(r_empty.minutes) == "number" and r_empty.minutes >= 5
+		and r_empty.permanent == false
+		and type(ov_exp) == "number" and ov_exp > t_ov)
+
+	-- 23d. Unknown group returns error without reloading firewall
+	local reloads_before_err = reload_calls
+	local r_missing = m.curfew(999, "0")
+	check("curfew on unknown group returns error without reloading firewall",
+		r_missing and r_missing.success == false and r_missing.error == "no such group"
+		and reload_calls == reloads_before_err)
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))
