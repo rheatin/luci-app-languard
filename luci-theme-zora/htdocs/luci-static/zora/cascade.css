@@ -3764,6 +3764,16 @@ html[data-darkmode="true"] {
 	@media (max-width: 720px) {
 		.zora-form-grid-wg { grid-template-columns: 1fr; }
 	}
+	.zora-game-dev-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1fr) auto;
+		gap: 8px;
+		align-items: end;
+	}
+	@media (max-width: 900px) {
+		.zora-game-dev-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.zora-game-dev-row > [data-del-game-dev] { grid-column: 1 / -1; justify-self: end; }
+	}
 	@media (max-width: 600px) {
 		.zora-form-grid-2, .zora-form-grid-3, .zora-form-grid-2-1 { grid-template-columns: 1fr; }
 	}
