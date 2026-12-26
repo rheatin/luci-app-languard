@@ -1105,8 +1105,8 @@ html[data-darkmode="true"] {
 		background: var(--rail-fill);
 		backdrop-filter: var(--glass-blur-2);
 		-webkit-backdrop-filter: var(--glass-blur-2);
-		border: 0;
-		box-shadow: var(--dock-shadow);
+		border: 1px solid var(--rail-border);
+		box-shadow: inset 0 1px 0 var(--rim-top), inset 0 -1px 0 var(--rim-bottom), var(--dock-shadow);
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
@@ -1294,14 +1294,11 @@ html[data-darkmode="true"] {
 		box-shadow: var(--card-shadow);
 	}
 	.bento-card::before,
-	.glass-overlay-panel::before,
-	.zora-bottom-dock::before,
 	.zora-topbar::after,
 	.zora-toast::before,
 	.zora-footer::before,
 	.cbi-section:not(:has(.oc)):not(.cbi-section .cbi-section):not(#modal_overlay .cbi-section)::before,
 	.cbi-page-actions::before,
-	#modal_overlay > .modal::before,
 	.alert-message::before,
 	.zora-cselect-menu::before {
 		content: "";
@@ -7357,8 +7354,8 @@ html[data-darkmode="true"] {
 		background: var(--overlay-fill);
 		backdrop-filter: var(--glass-blur-3);
 		-webkit-backdrop-filter: var(--glass-blur-3);
-		border: 0;
-		box-shadow: var(--overlay-shadow);
+		border: 1px solid var(--overlay-border);
+		box-shadow: inset 0 1px 0 var(--rim-top), inset 0 -1px 0 var(--rim-bottom), var(--overlay-shadow);
 		color: var(--ink-primary);
 		animation: zoraModalMaterialize 280ms var(--ease-apple) backwards;
 	}
@@ -8016,8 +8013,8 @@ html[data-darkmode="true"] {
 		background: var(--overlay-fill);
 		backdrop-filter: var(--glass-blur-3);
 		-webkit-backdrop-filter: var(--glass-blur-3);
-		border: 0;
-		box-shadow: var(--overlay-shadow);
+		border: 1px solid var(--overlay-border);
+		box-shadow: inset 0 1px 0 var(--rim-top), inset 0 -1px 0 var(--rim-bottom), var(--overlay-shadow);
 	}
 
 	.glass-popover {
