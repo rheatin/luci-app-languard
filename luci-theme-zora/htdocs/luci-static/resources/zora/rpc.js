@@ -53,7 +53,7 @@ var callQosList = rpc.declare({ object: 'zora.core', method: 'qoslist' });
 var callQosAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'qosadd', params: ['ip', 'app', 'dscp', 'schedule'] }));
 var callQosDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'qosdel', params: ['id'] }));
 var callGameQosGet = rpc.declare({ object: 'zora.core', method: 'gameqosget' });
-var callGameQosSet = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'gameqosset', params: ['enabled', 'devices', 'extra_ports', 'interval'] }));
+var callGameQosSet = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'gameqosset', params: ['enabled', 'devices', 'extra_ports', 'interval', 'dry_run'] }));
 var callTagView = rpc.declare({ object: 'zora.core', method: 'tagview' });
 var callFlows = rpc.declare({ object: 'zora.core', method: 'flows' });
 

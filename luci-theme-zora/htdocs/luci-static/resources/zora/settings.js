@@ -231,6 +231,206 @@ function getDscpOptions() {
 	];
 }
 
+function normGameMode(m) {
+	if (m === 'both' || m === 'or') return 'or';
+	if (m === 'and' || m === 'small' || m === 'ports') return m;
+	return 'or';
+}
+
+function gamePortPlaceholder(mode) {
+	var m = normGameMode(mode);
+	if (m === 'and') return L('!443, !53 或 3074, 27015-27030', '!443, !53 or 3074, 27015-27030');
+	if (m === 'small') return L('仅小包模式无需端口', 'Not used in Small Pkts mode');
+	return '3074, 27015-27030 | !443, !53 | tcp:7000-7100';
+}
+
+function parseGameExprPreview(mode, maxLen, rawExpr) {
+	var m = normGameMode(mode);
+	var mlStr = String(maxLen == null ? '' : maxLen).trim();
+	var ml = 0;
+	if (m !== 'ports') {
+		if (!/^\d+$/.test(mlStr) || Number(mlStr) > 1500) {
+			return { ok: false, error: L('小包阈值需为 0-1500 的整数', 'Threshold must be an integer 0-1500') };
+		}
+		ml = Number(mlStr);
+	}
+
+	var fmtBranch = function(b) {
+		var proto = (b.proto || 'udp').toUpperCase();
+		var parts = [];
+		if (b.lenVal != null) {
+			parts.push(proto + ' ' + (b.lenOp || '<') + ' ' + b.lenVal + 'B');
+		}
+		if (b.posPorts.length) {
+			parts.push((parts.length ? '' : (proto + ' ')) + L('端口 ', 'port ') + b.posPorts.join(', '));
+		}
+		if (b.negPorts.length) {
+			parts.push((parts.length ? '' : (proto + ' ')) + L('端口 ≠ ', 'port ≠ ') + b.negPorts.join(', '));
+		}
+		return parts.length ? parts.join(L(' 且 ', ' AND ')) : proto;
+	};
+
+	if (m === 'small') {
+		if (ml <= 0) {
+			return { ok: true, rules: [], text: L('阈值为 0，不会生成游戏优先规则', 'Threshold is 0; no rules generated') };
+		}
+		var smRule = { proto: 'udp', lenOp: '<', lenVal: ml, posPorts: [], negPorts: [] };
+		return {
+			ok: true,
+			rules: [smRule],
+			text: L('1 条规则：', '1 rule: ') + fmtBranch(smRule)
+		};
+	}
+
+	var expr = String(rawExpr == null ? '' : rawExpr).trim();
+	var parsedBranches = [];
+	if (expr) {
+		var orNorm = expr.replace(/(^|\s)OR(?=\s|$)/gi, '$1|');
+		var rawBranches = orNorm.split('|');
+		for (var bi = 0; bi < rawBranches.length; bi++) {
+			var brStr = rawBranches[bi].trim();
+			if (!brStr) {
+				return { ok: false, error: L('OR / | 两侧不能为空', 'Empty branch around | or OR') };
+			}
+			var andNorm = brStr.replace(/(^|\s)AND(?=\s|$)/gi, '$1&');
+			var clauses = andNorm.split('&');
+			var br = { proto: null, lenOp: null, lenVal: null, posPorts: [], negPorts: [] };
+			for (var ci = 0; ci < clauses.length; ci++) {
+				var clStr = clauses[ci].trim();
+				if (!clStr) {
+					return { ok: false, error: L('AND / & 两侧不能为空', 'Empty predicate around & or AND') };
+				}
+				var clNorm = clStr
+					.replace(/\blen\s*(<=?)\s*(\d+)\b/gi, 'len$1$2')
+					.replace(/\b(tcp|udp):\s+(?=!|\d)/gi, '$1:');
+				var toks = clNorm.split(/[\s,]+/).filter(Boolean);
+				if (!toks.length) {
+					return { ok: false, error: L('AND / & 两侧不能为空', 'Empty predicate around & or AND') };
+				}
+				for (var ti = 0; ti < toks.length; ti++) {
+					var tok = toks[ti];
+					if (/^len/i.test(tok)) {
+						var lm = tok.match(/^len(<=?)(\d+)$/i);
+						if (!lm) {
+							return { ok: false, error: L('包长语法无效，请使用 len<N 或 len<=N (64-1500): ', 'Invalid length predicate, use len<N or len<=N (64-1500): ') + tok };
+						}
+						var lv = Number(lm[2]);
+						if (lv < 64 || lv > 1500) {
+							return { ok: false, error: L('包长上限需在 64-1500 之间: ', 'Length limit must be 64-1500: ') + tok };
+						}
+						br.lenOp = lm[1];
+						br.lenVal = lv;
+						continue;
+					}
+					var neg = false;
+					var body = tok;
+					var tokProto = null;
+					var leadNeg = body.match(/^(!=?)(.+)$/);
+					if (leadNeg && /^(?:tcp|udp):/i.test(leadNeg[2])) {
+						neg = true;
+						body = leadNeg[2];
+					}
+					var colonIdx = body.indexOf(':');
+					if (colonIdx !== -1) {
+						var pfx = body.slice(0, colonIdx).toLowerCase();
+						if (pfx !== 'tcp' && pfx !== 'udp') {
+							return { ok: false, error: L('仅支持 udp: 或 tcp: 协议前缀: ', 'Only udp: or tcp: prefix supported: ') + tok };
+						}
+						tokProto = pfx;
+						body = body.slice(colonIdx + 1);
+					}
+					if (!neg) {
+						if (body.indexOf('!=') === 0) { neg = true; body = body.slice(2); }
+						else if (body.indexOf('!') === 0) { neg = true; body = body.slice(1); }
+					}
+					var pm = body.match(/^(\d{1,5})(?:-(\d{1,5}))?$/);
+					if (!pm) {
+						return { ok: false, error: L('端口或表达式无效 (1-65535): ', 'Invalid port or expression (1-65535): ') + tok };
+					}
+					var lo = Number(pm[1]);
+					var hi = pm[2] ? Number(pm[2]) : lo;
+					if (lo < 1 || hi > 65535 || lo > hi) {
+						return { ok: false, error: L('端口范围无效 (1-65535): ', 'Invalid port range (1-65535): ') + tok };
+					}
+					var effProto = tokProto || br.proto || 'udp';
+					if (br.proto && br.proto !== effProto) {
+						return { ok: false, error: L('同一 AND 分支不能混用 tcp: 和 udp:，请用 | 或 OR 拆开', 'Cannot mix tcp: and udp: in the same AND branch; split with | or OR') };
+					}
+					br.proto = effProto;
+					var pText = pm[2] ? (lo + '-' + hi) : String(lo);
+					if (neg) br.negPorts.push(pText);
+					else br.posPorts.push(pText);
+				}
+			}
+			if (!br.proto) br.proto = 'udp';
+			parsedBranches.push(br);
+		}
+	}
+
+	var rules = [];
+	if (m === 'and') {
+		if (parsedBranches.length) {
+			for (var ai = 0; ai < parsedBranches.length; ai++) {
+				var ab = parsedBranches[ai];
+				if (ab.lenVal == null && ml > 0) {
+					ab.lenOp = '<';
+					ab.lenVal = ml;
+				}
+				rules.push(ab);
+			}
+		} else if (ml > 0) {
+			rules.push({ proto: 'udp', lenOp: '<', lenVal: ml, posPorts: [], negPorts: [] });
+		}
+	} else if (m === 'or') {
+		if (ml > 0) {
+			rules.push({ proto: 'udp', lenOp: '<', lenVal: ml, posPorts: [], negPorts: [] });
+		}
+		for (var oi = 0; oi < parsedBranches.length; oi++) rules.push(parsedBranches[oi]);
+	} else {
+		rules = parsedBranches;
+	}
+
+	if (!rules.length) {
+		return {
+			ok: true,
+			rules: [],
+			text: m === 'ports'
+				? L('尚未填写端口表达式（不会为该设备生成规则）', 'No port expression set (no rules for this device)')
+				: L('当前条件为空，不会生成规则', 'Empty conditions; no rules generated')
+		};
+	}
+
+	var sep = L(' ｜ ', ' | ');
+	var desc = rules.map(fmtBranch).join(sep);
+	var head = rules.length === 1
+		? L('1 条规则：', '1 rule: ')
+		: L(rules.length + ' 条规则 (OR)：', rules.length + ' rules (OR): ');
+	return { ok: true, rules: rules, text: head + desc };
+}
+
+function renderGameGuideHtml() {
+	var examples = [
+		{ expr: '!443, !53', mode: 'and', note: L('排除 QUIC/DNS', 'Exclude QUIC/DNS') },
+		{ expr: 'len<300 & !443, !53 | 3074, 27015-27030', mode: 'ports', note: L('小包排除443 或 指定端口', 'Small !443 OR Ports') },
+		{ expr: '3074, 27015-27030 | tcp:7000-7100', mode: 'ports', note: L('UDP + TCP 混合', 'UDP + TCP Mix') }
+	];
+	return '<div class="zora-game-guide-grid">' +
+			'<div class="zora-game-guide-row"><code>&amp;</code><span>/</span><code>AND</code><span class="zora-game-guide-d">' + esc(L('同条规则「且」同时满足', 'Same-rule AND (all must match)')) + '</span></div>' +
+			'<div class="zora-game-guide-row"><code>|</code><span>/</span><code>OR</code><span class="zora-game-guide-d">' + esc(L('拆成多条规则「或」任一命中', 'Split into separate OR rules')) + '</span></div>' +
+			'<div class="zora-game-guide-row"><code>!</code><span>/</span><code>!=</code><span class="zora-game-guide-d">' + esc(L('排除端口或端口段（如 !443, !53）', 'Exclude port/range (e.g. !443, !53)')) + '</span></div>' +
+			'<div class="zora-game-guide-row"><code>tcp:</code><code>udp:</code><code>len&lt;300</code><span class="zora-game-guide-d">' + esc(L('指定协议或包长上限（默认 udp:）', 'Protocol or length cap (default udp:)')) + '</span></div>' +
+		'</div>' +
+		'<div class="zora-game-ex-row">' +
+			'<span class="zora-game-ex-lbl">' + esc(L('示例（点击填入）', 'Examples (click to fill)')) + '</span>' +
+			examples.map(function(ex) {
+				return '<button type="button" class="zora-game-ex-chip" data-game-ex="' + esc(ex.expr) + '" data-game-ex-mode="' + esc(ex.mode) + '">' +
+					'<code class="mono">' + esc(ex.expr) + '</code>' +
+					'<span class="zora-game-ex-chip-note">' + esc(ex.note) + '</span>' +
+				'</button>';
+			}).join('') +
+		'</div>';
+}
+
 function normalizeSection(raw) {
 	var s = String(raw || '').toLowerCase();
 	for (var i = 0; i < SECTION_IDS.length; i++) {
@@ -2059,22 +2259,39 @@ return baseclass.extend({
 		this.qosApps = apps;
 		var devs = q.devices || [];
 
+		var renderGamePreviewInner = function(pv) {
+			if (!pv.ok) {
+				return '<span class="zora-game-pv-mark">✗</span> ' + esc(pv.error);
+			}
+			if (!pv.rules || !pv.rules.length) {
+				return esc(pv.text);
+			}
+			return '<span class="zora-game-pv-mark">✓</span> ' + esc(pv.text);
+		};
 		var gameDevRow = function(d) {
 			d = d || {};
-			var mode = d.mode || 'both';
+			var mode = normGameMode(d.mode || 'or');
 			var sel = function(v) { return mode === v ? ' selected' : ''; };
+			var mlVal = d.max_len == null ? 512 : d.max_len;
+			var ptVal = Array.isArray(d.extra_ports) ? d.extra_ports.join(', ') : String(d.extra_ports || '');
 			var mlDis = (mode === 'ports') ? ' disabled' : '';
 			var ptDis = (mode === 'small') ? ' disabled' : '';
-			return '<div class="zora-game-dev-row">' +
-				'<label class="zora-field"><span>' + esc(L('设备 IP', 'Device IP')) + '</span><input type="text" class="zora-input mono" data-f="ip" value="' + esc(d.ip || '') + '" placeholder="192.168.1.20"></label>' +
-				'<label class="zora-field"><span>' + esc(L('识别方式', 'Matching Mode')) + '</span><select class="zora-select" data-f="mode">' +
-					'<option value="both"' + sel('both') + '>' + esc(L('包长 + 端口', 'Length + Ports')) + '</option>' +
-					'<option value="small"' + sel('small') + '>' + esc(L('仅包长', 'Length only')) + '</option>' +
-					'<option value="ports"' + sel('ports') + '>' + esc(L('仅端口', 'Ports only')) + '</option>' +
-				'</select></label>' +
-				'<label class="zora-field"><span>' + esc(L('小包阈值 (字节)', 'Threshold (bytes)')) + '</span><input type="number" class="zora-input" data-f="maxlen" min="0" max="1500" value="' + esc(d.max_len == null ? 512 : d.max_len) + '"' + mlDis + '></label>' +
-				'<label class="zora-field"><span>' + esc(L('额外 UDP 端口', 'Extra UDP Ports')) + '</span><input type="text" class="zora-input mono" data-f="ports" value="' + esc((d.extra_ports || []).join(', ')) + '" placeholder="3074, 27015-27030"' + ptDis + '></label>' +
-				'<button type="button" class="btn-ghost is-danger-txt" data-del-game-dev>' + esc(L('删除', 'Delete')) + '</button>' +
+			var pv = parseGameExprPreview(mode, mlVal, ptVal);
+			var pvCls = 'zora-game-dev-preview' + (!pv.ok ? ' is-err' : (pv.rules && pv.rules.length ? ' is-ok' : ''));
+			return '<div class="zora-game-dev-item">' +
+				'<div class="zora-game-dev-row">' +
+					'<label class="zora-field"><span>' + esc(L('设备 IP', 'Device IP')) + '</span><input type="text" class="zora-input mono" data-f="ip" value="' + esc(d.ip || '') + '" placeholder="192.168.1.20"></label>' +
+					'<label class="zora-field"><span>' + esc(L('识别方式', 'Matching Mode')) + '</span><select class="zora-select" data-f="mode">' +
+						'<option value="and"' + sel('and') + '>' + esc(L('小包 AND 端口', 'Small AND Ports')) + '</option>' +
+						'<option value="or"' + sel('or') + '>' + esc(L('小包 OR 端口', 'Small OR Ports')) + '</option>' +
+						'<option value="small"' + sel('small') + '>' + esc(L('仅小包', 'Small Pkts')) + '</option>' +
+						'<option value="ports"' + sel('ports') + '>' + esc(L('仅端口', 'Ports Only')) + '</option>' +
+					'</select></label>' +
+					'<label class="zora-field"><span>' + esc(L('小包阈值 (字节)', 'Threshold (bytes)')) + '</span><input type="number" class="zora-input" data-f="maxlen" min="0" max="1500" value="' + esc(mlVal) + '"' + mlDis + '></label>' +
+					'<label class="zora-field"><span>' + esc(L('端口表达式', 'Port Expression')) + '</span><input type="text" class="zora-input mono" data-f="ports" value="' + esc(ptVal) + '" placeholder="' + esc(gamePortPlaceholder(mode)) + '"' + ptDis + '></label>' +
+					'<button type="button" class="btn-ghost is-danger-txt" data-del-game-dev>' + esc(L('删除', 'Delete')) + '</button>' +
+				'</div>' +
+				'<div class="' + pvCls + '" data-game-preview>' + renderGamePreviewInner(pv) + '</div>' +
 			'</div>';
 		};
 		self.gameDevRow = gameDevRow;
@@ -2145,12 +2362,14 @@ return baseclass.extend({
 							'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
 								'<h2 class="card-title">' + esc(L('游戏优先', 'Game UDP')) + '</h2>' +
 								'<span class="badge-pill tabular' + (hitTotal > 0 ? ' is-ok' : '') + '" title="nft chain inet zora_tag post">' + hitTotal + ' packets</span>' +
+								'<button type="button" class="btn-ghost is-xs" id="zora-q-game-help-btn" aria-expanded="false" aria-controls="zora-q-game-guide">' + esc(L('? 语法', '? Syntax')) + '</button>' +
 							'</div>' +
-							'<p class="zora-card-desc">' + esc(L('每台设备独立设置：包长覆盖端口每局变的加密游戏，端口覆盖大包游戏；写 !80 !443 表示排除这些端口后其余 UDP 全部优先。命中后标记 EF 进入 QoSmate 1:11', 'Per-device settings: length covers rotating-port games, ports cover large-packet games; using !80 !443 prioritizes all other UDP except those ports. Hits are tagged EF for QoSmate 1:11')) + '</p>' +
+							'<p class="zora-card-desc">' + esc(L('每台设备可独立选择 AND/OR 匹配与端口表达式（支持 | / & / !443 / tcp: / len<N）；命中后标记 EF 进入 QoSmate 1:11', 'Per-device AND/OR matching and port expressions (supports | / & / !443 / tcp: / len<N); hits are tagged EF for QoSmate 1:11')) + '</p>' +
 						'</div>' +
 						'<button type="button" class="zora-switch" id="zora-q-game-sw" role="switch" aria-checked="' + String(!!g.enabled) + '"></button>' +
 					'</div>' +
 					'<div class="zora-set-stack">' +
+						'<div class="zora-game-guide" id="zora-q-game-guide" hidden>' + renderGameGuideHtml() + '</div>' +
 						'<div class="zora-list-stack" id="zora-q-game-devs">' + gDevRows + '</div>' +
 						'<div class="zora-inline-form">' +
 							'<select class="zora-select" id="zora-q-game-pick"><option value="">' + esc(L('快速追加局域网设备…', 'Quick-add LAN device...')) + '</option>' + devOpts + '</select>' +
@@ -2159,7 +2378,9 @@ return baseclass.extend({
 						'<label class="zora-field"><span>' + esc(L('刷新周期 (3-300 秒)', 'Refresh Interval (3-300s)')) + '</span><input type="number" class="zora-input" id="zora-q-game-iv" min="3" max="300" value="' + esc(g.interval || 10) + '"></label>' +
 						'<div class="zora-btn-row">' +
 							'<button type="button" class="btn-tactile is-primary" id="zora-q-game-save">' + esc(L('保存游戏优先', 'Save Game QoS')) + '</button>' +
+							'<button type="button" class="btn-ghost is-sm" id="zora-q-game-dry">' + esc(L('试运行', 'Dry Run')) + '</button>' +
 						'</div>' +
+						'<div class="zora-game-dry-box" id="zora-q-game-dry-box" hidden></div>' +
 					'</div>' +
 				'</article>' +
 
@@ -2533,46 +2754,137 @@ return baseclass.extend({
 		}
 
 		var gDevList = document.getElementById('zora-q-game-devs');
-		var syncGameDevMode = function(row) {
-			if (!row) return;
-			var mEl = row.querySelector('[data-f="mode"]');
-			var mlEl = row.querySelector('[data-f="maxlen"]');
-			var ptEl = row.querySelector('[data-f="ports"]');
-			var mode = mEl ? mEl.value : 'both';
+		var gHelpBtn = document.getElementById('zora-q-game-help-btn');
+		var gGuideEl = document.getElementById('zora-q-game-guide');
+		var gDryBox = document.getElementById('zora-q-game-dry-box');
+		var lastFocusedGameItem = null;
+
+		var updateGameDevPreview = function(item) {
+			if (!item) return null;
+			var mEl = item.querySelector('[data-f="mode"]');
+			var mlEl = item.querySelector('[data-f="maxlen"]');
+			var ptEl = item.querySelector('[data-f="ports"]');
+			var pvEl = item.querySelector('[data-game-preview]');
+			var mode = normGameMode(mEl ? mEl.value : 'or');
+			var pv = parseGameExprPreview(mode, mlEl ? mlEl.value : '512', ptEl ? ptEl.value : '');
+			if (pvEl) {
+				pvEl.classList.toggle('is-err', !pv.ok);
+				pvEl.classList.toggle('is-ok', !!(pv.ok && pv.rules && pv.rules.length));
+				pvEl.innerHTML = renderGamePreviewInner(pv);
+			}
+			return pv;
+		};
+		var syncGameDevMode = function(item) {
+			if (!item) return;
+			var mEl = item.querySelector('[data-f="mode"]');
+			var mlEl = item.querySelector('[data-f="maxlen"]');
+			var ptEl = item.querySelector('[data-f="ports"]');
+			var mode = normGameMode(mEl ? mEl.value : 'or');
 			if (mlEl) mlEl.disabled = (mode === 'ports');
-			if (ptEl) ptEl.disabled = (mode === 'small');
+			if (ptEl) {
+				ptEl.disabled = (mode === 'small');
+				ptEl.placeholder = gamePortPlaceholder(mode);
+			}
+			updateGameDevPreview(item);
 		};
 		var bindGameDevRow = function(scope) {
-			(scope || document).querySelectorAll('[data-del-game-dev]').forEach(function(btn) {
-				btn.addEventListener('click', function() {
-					var row = btn.closest('.zora-game-dev-row');
-					if (row) row.remove();
+			var root = scope || document;
+			var items = root.classList && root.classList.contains('zora-game-dev-item')
+				? [root]
+				: root.querySelectorAll('.zora-game-dev-item');
+			items.forEach(function(item) {
+				item.addEventListener('focusin', function() {
+					lastFocusedGameItem = item;
 				});
-			});
-			(scope || document).querySelectorAll('[data-f="mode"]').forEach(function(sel) {
-				sel.addEventListener('change', function() {
-					syncGameDevMode(sel.closest('.zora-game-dev-row'));
-				});
+				var delBtn = item.querySelector('[data-del-game-dev]');
+				if (delBtn) {
+					delBtn.addEventListener('click', function() {
+						if (lastFocusedGameItem === item) lastFocusedGameItem = null;
+						item.remove();
+					});
+				}
+				var mEl = item.querySelector('[data-f="mode"]');
+				if (mEl) {
+					mEl.addEventListener('change', function() { syncGameDevMode(item); });
+				}
+				var mlEl = item.querySelector('[data-f="maxlen"]');
+				if (mlEl) {
+					mlEl.addEventListener('input', function() { updateGameDevPreview(item); });
+					mlEl.addEventListener('change', function() { updateGameDevPreview(item); });
+				}
+				var ptEl = item.querySelector('[data-f="ports"]');
+				if (ptEl) {
+					ptEl.addEventListener('input', function() { updateGameDevPreview(item); });
+					ptEl.addEventListener('change', function() { updateGameDevPreview(item); });
+				}
 			});
 		};
 		bindGameDevRow(gDevList);
+
 		var addGameDev = function(ip) {
-			if (!gDevList || !self.gameDevRow) return;
+			if (!gDevList || !self.gameDevRow) return null;
 			if (ip) {
 				var exists = Array.prototype.some.call(gDevList.querySelectorAll('[data-f="ip"]'), function(inp) {
 					return inp.value.trim() === ip;
 				});
 				if (exists) {
 					toast(L('该设备已在列表中: ', 'Device already listed: ') + ip, 'info');
-					return;
+					return null;
 				}
 			}
 			var tmp = document.createElement('div');
 			tmp.innerHTML = self.gameDevRow({ ip: ip || '' });
-			var row = tmp.firstChild;
-			gDevList.appendChild(row);
-			bindGameDevRow(row);
+			var item = tmp.firstChild;
+			gDevList.appendChild(item);
+			bindGameDevRow(item);
+			return item;
 		};
+
+		if (gHelpBtn && gGuideEl) {
+			gHelpBtn.addEventListener('click', function() {
+				var nextOpen = gGuideEl.hidden;
+				gGuideEl.hidden = !nextOpen;
+				gHelpBtn.setAttribute('aria-expanded', String(nextOpen));
+				gHelpBtn.classList.toggle('is-active', nextOpen);
+			});
+			gGuideEl.querySelectorAll('.zora-game-ex-chip').forEach(function(chip) {
+				chip.addEventListener('click', function() {
+					var expr = chip.getAttribute('data-game-ex') || '';
+					var sugMode = chip.getAttribute('data-game-ex-mode') || 'and';
+					var target = (lastFocusedGameItem && gDevList && gDevList.contains(lastFocusedGameItem))
+						? lastFocusedGameItem
+						: null;
+					if (!target && gDevList) {
+						var allItems = gDevList.querySelectorAll('.zora-game-dev-item');
+						for (var i = 0; i < allItems.length; i++) {
+							var ms = allItems[i].querySelector('[data-f="mode"]');
+							if (ms && normGameMode(ms.value) !== 'small') {
+								target = allItems[i];
+								break;
+							}
+						}
+						if (!target && allItems.length) target = allItems[0];
+					}
+					if (!target) target = addGameDev('');
+					if (!target) return;
+					var mSel = target.querySelector('[data-f="mode"]');
+					if (mSel && normGameMode(mSel.value) === 'small') {
+						mSel.value = sugMode;
+						mSel.dispatchEvent(new Event('change', { bubbles: true }));
+					} else {
+						syncGameDevMode(target);
+					}
+					var ptInp = target.querySelector('[data-f="ports"]');
+					if (ptInp) {
+						ptInp.value = expr;
+						ptInp.focus();
+					}
+					lastFocusedGameItem = target;
+					updateGameDevPreview(target);
+				});
+			});
+		}
+
 		var gPick = document.getElementById('zora-q-game-pick');
 		if (gPick) {
 			gPick.addEventListener('change', function() {
@@ -2584,43 +2896,127 @@ return baseclass.extend({
 		var gAdd = document.getElementById('zora-q-game-add');
 		if (gAdd) gAdd.addEventListener('click', function() { addGameDev(''); });
 
+		var collectGameQosPayload = function() {
+			var en = gSw && gSw.getAttribute('aria-checked') === 'true' ? '1' : '0';
+			var iv = (document.getElementById('zora-q-game-iv') || {}).value;
+			iv = iv != null ? String(iv).trim() : '';
+			if (iv && (!/^\d+$/.test(iv) || Number(iv) < 3 || Number(iv) > 300)) {
+				toast(L('刷新周期需为 3-300 秒的整数', 'Refresh interval must be an integer between 3 and 300'), 'danger');
+				return null;
+			}
+			var devsArr = [];
+			var seenIp = Object.create(null);
+			var items = gDevList ? gDevList.querySelectorAll('.zora-game-dev-item') : [];
+			for (var i = 0; i < items.length; i++) {
+				var item = items[i];
+				var get = function(f) { var el = item.querySelector('[data-f="' + f + '"]'); return el ? el.value.trim() : ''; };
+				var ip = get('ip');
+				if (!ip) continue;
+				if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || ip.split('.').some(function(o) { return Number(o) > 255; })) {
+					toast(L('无效的 IPv4 地址: ', 'Invalid IPv4 address: ') + ip, 'danger');
+					var ipEl = item.querySelector('[data-f="ip"]');
+					if (ipEl) ipEl.focus();
+					return null;
+				}
+				if (seenIp[ip]) {
+					toast(L('重复的设备 IP: ', 'Duplicate device IP: ') + ip, 'danger');
+					return null;
+				}
+				seenIp[ip] = true;
+				var mode = normGameMode(get('mode'));
+				var maxLenStr = get('maxlen');
+				var maxLenNum = 512;
+				if (mode !== 'ports') {
+					if (!/^\d+$/.test(maxLenStr) || Number(maxLenStr) > 1500) {
+						toast(L('小包阈值需为 0-1500 的整数: ', 'Threshold must be an integer 0-1500: ') + ip, 'danger');
+						var mlEl = item.querySelector('[data-f="maxlen"]');
+						if (mlEl) mlEl.focus();
+						return null;
+					}
+					maxLenNum = Number(maxLenStr);
+				} else if (/^\d+$/.test(maxLenStr) && Number(maxLenStr) <= 1500) {
+					maxLenNum = Number(maxLenStr);
+				}
+				var rawPorts = mode === 'small' ? '' : get('ports');
+				if (mode !== 'small') {
+					var pv = updateGameDevPreview(item);
+					if (pv && !pv.ok) {
+						toast(ip + ': ' + pv.error, 'danger');
+						var ptEl = item.querySelector('[data-f="ports"]');
+						if (ptEl) ptEl.focus();
+						return null;
+					}
+				}
+				devsArr.push({ ip: ip, mode: mode, max_len: maxLenNum, extra_ports: rawPorts });
+			}
+			return { enabled: en, devices: devsArr, interval: iv };
+		};
+
+		var renderGameDryBox = function(valid, badgeText, preText) {
+			if (!gDryBox) return;
+			gDryBox.innerHTML =
+				'<div class="zora-game-dry-head">' +
+					'<span class="badge-pill tabular ' + (valid ? 'is-ok' : 'is-danger') + '">' + esc(badgeText) + '</span>' +
+					'<button type="button" class="btn-ghost is-xs" data-game-dry-hide="1">' + esc(L('收起', 'Hide')) + '</button>' +
+				'</div>' +
+				'<pre class="zora-ad-dry-pre mono">' + esc(preText) + '</pre>';
+			gDryBox.hidden = false;
+			var hideBtn = gDryBox.querySelector('[data-game-dry-hide]');
+			if (hideBtn) {
+				hideBtn.addEventListener('click', function() { gDryBox.hidden = true; });
+			}
+		};
+
 		var gSave = document.getElementById('zora-q-game-save');
 		if (gSave) {
 			gSave.addEventListener('click', function() {
-				var en = gSw.getAttribute('aria-checked') === 'true' ? '1' : '0';
-				var iv = document.getElementById('zora-q-game-iv').value.trim();
-				var devsArr = [];
-				var rows = gDevList ? gDevList.querySelectorAll('.zora-game-dev-row') : [];
-				for (var i = 0; i < rows.length; i++) {
-					var get = function(f) { var el = rows[i].querySelector('[data-f="' + f + '"]'); return el ? el.value.trim() : ''; };
-					var ip = get('ip');
-					if (!ip) continue;
-					if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || ip.split('.').some(function(o) { return Number(o) > 255; })) {
-						toast(L('无效的 IPv4 地址: ', 'Invalid IPv4 address: ') + ip, 'danger');
-						return;
-					}
-					var maxLen = get('maxlen');
-					if (!/^\d+$/.test(maxLen) || Number(maxLen) > 1500) {
-						toast(L('小包阈值需为 0-1500 的整数: ', 'Threshold must be an integer 0-1500: ') + ip, 'danger');
-						return;
-					}
-					var rawPorts = get('ports') ? get('ports').split(/[\s,]+/).filter(Boolean) : [];
-					for (var k = 0; k < rawPorts.length; k++) {
-						var pm = rawPorts[k].match(/^!?(?:=)?(\d{1,5})(?:-(\d{1,5}))?$/);
-						if (!pm || Number(pm[1]) < 1 || Number(pm[2] || pm[1]) > 65535 || Number(pm[1]) > Number(pm[2] || pm[1])) {
-							toast(L('UDP 端口范围无效 (1-65535): ', 'Invalid UDP port range (1-65535): ') + rawPorts[k], 'danger');
-							return;
-						}
-					}
-					devsArr.push({ ip: ip, mode: get('mode'), max_len: Number(maxLen), extra_ports: rawPorts });
-				}
+				var p = collectGameQosPayload();
+				if (!p) return;
 				gSave.disabled = true;
-				zrpc.callGameQosSet(en, devsArr, '', iv).then(function() {
+				zrpc.callGameQosSet(p.enabled, p.devices, '', p.interval, '').then(function() {
 					toast(L('已保存并更新 QoS 标签链', 'Game QoS saved and nft chain updated'), 'ok');
 					self.renderQos();
 				}).catch(function(e) {
 					gSave.disabled = false;
 					toast(e.message || L('保存失败', 'Save failed'), 'danger');
+				});
+			});
+		}
+
+		var gDry = document.getElementById('zora-q-game-dry');
+		if (gDry) {
+			gDry.addEventListener('click', function() {
+				var p = collectGameQosPayload();
+				if (!p) return;
+				var origTxt = gDry.textContent;
+				gDry.disabled = true;
+				gDry.textContent = L('校验中…', 'Checking...');
+				zrpc.callGameQosSet(p.enabled, p.devices, '', p.interval, '1').then(function(res) {
+					res = res || {};
+					var gRules = Array.isArray(res.game_rules) ? res.game_rules : [];
+					var valid = res.nft_valid !== false;
+					var errMsg = res.nft_error ? String(res.nft_error).trim() : '';
+					var badgeText = valid
+						? L('✓ nft -c 校验通过 (' + gRules.length + ' 条规则)', '✓ nft -c valid (' + gRules.length + ' rules)')
+						: L('✗ nft -c 失败: ' + (errMsg.split('\n')[0] || 'syntax error'), '✗ nft -c failed: ' + (errMsg.split('\n')[0] || 'syntax error'));
+					var preLines = [];
+					if (!valid && errMsg) preLines.push(errMsg);
+					if (gRules.length) {
+						if (preLines.length) preLines.push('');
+						preLines.push(gRules.join('\n'));
+					} else if (valid) {
+						preLines.push(p.enabled === '0'
+							? L('（游戏优先开关未开启，不会生成 nft 规则）', '(Game QoS switch is off; 0 nft rules generated)')
+							: L('（当前配置不会生成游戏优先 nft 规则）', '(No game QoS nft rules generated for current config)'));
+					}
+					renderGameDryBox(valid, badgeText, preLines.join('\n'));
+				}).catch(function(e) {
+					var msg = (e && e.message) ? String(e.message) : L('试运行失败', 'Dry run failed');
+					renderGameDryBox(false, L('✗ nft -c 失败: ' + msg.split('\n')[0], '✗ nft -c failed: ' + msg.split('\n')[0]), msg);
+					toast(msg, 'danger');
+				}).finally(function() {
+					gDry.disabled = false;
+					gDry.textContent = origTxt;
 				});
 			});
 		}

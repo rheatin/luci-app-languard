@@ -3764,15 +3764,156 @@ html[data-darkmode="true"] {
 	@media (max-width: 720px) {
 		.zora-form-grid-wg { grid-template-columns: 1fr; }
 	}
+	.zora-game-dev-item {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	/* 2-row 4-track layout so all fields breathe inside the half-width QoS settings card */
 	.zora-game-dev-row {
 		display: grid;
-		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 0.8fr) minmax(0, 1fr) auto;
+		grid-template-columns: minmax(136px, 1.15fr) minmax(144px, 1.2fr) minmax(56px, 0.55fr) auto;
 		gap: 8px;
 		align-items: end;
 	}
-	@media (max-width: 900px) {
+	.zora-game-dev-row .zora-field > span,
+	.zora-game-dev-row .zora-field > label {
+		white-space: nowrap;
+	}
+	.zora-game-dev-row > .zora-field:nth-child(3) {
+		grid-column: 3 / 5;
+	}
+	.zora-game-dev-row > .zora-field:nth-child(4) {
+		grid-column: 1 / 4;
+	}
+	.zora-game-dev-row > [data-del-game-dev] {
+		grid-column: 4;
+		justify-self: end;
+	}
+	.zora-game-dev-preview {
+		font-size: var(--fs-xs);
+		color: var(--ink-muted);
+		padding: 2px 4px 0;
+		line-height: 1.4;
+		word-break: break-word;
+	}
+	.zora-game-dev-preview.is-ok .zora-game-pv-mark {
+		color: var(--ok);
+		font-weight: 600;
+	}
+	.zora-game-dev-preview.is-err {
+		color: var(--danger);
+	}
+	.zora-game-guide {
+		padding: 10px 12px;
+		border-radius: 12px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		font-size: var(--fs-xs);
+		line-height: 1.5;
+		color: var(--ink-secondary);
+	}
+	.zora-game-guide[hidden] { display: none !important; }
+	.zora-game-guide-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 6px 12px;
+	}
+	.zora-game-guide-row {
+		display: flex;
+		align-items: baseline;
+		gap: 5px;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+	.zora-game-guide-d {
+		color: var(--ink-secondary);
+		min-width: 0;
+	}
+	.zora-game-guide code {
+		font-family: var(--font-mono);
+		font-size: var(--fs-micro);
+		padding: 1px 5px;
+		border-radius: 5px;
+		background: var(--surface-pure);
+		border: 1px solid var(--hairline);
+		color: var(--ink-primary);
+		white-space: nowrap;
+	}
+	.zora-game-ex-row {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+		padding-top: 6px;
+		border-top: 1px solid var(--hairline);
+	}
+	.zora-game-ex-lbl {
+		font-size: var(--fs-xs);
+		font-weight: 600;
+		color: var(--ink-muted);
+		white-space: nowrap;
+	}
+	.zora-game-ex-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 8px;
+		border-radius: 999px;
+		background: var(--surface-pure);
+		border: 1px solid var(--hairline);
+		color: var(--ink-primary);
+		font-size: var(--fs-xs);
+		line-height: 1.35;
+		cursor: pointer;
+		transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+	}
+	.zora-game-ex-chip:hover {
+		border-color: var(--accent);
+	}
+	.zora-game-ex-chip code {
+		border: none;
+		background: transparent;
+		padding: 0;
+		font-size: var(--fs-micro);
+	}
+	.zora-game-ex-chip-note {
+		color: var(--ink-muted);
+	}
+	.zora-game-dry-box {
+		padding: 9px 11px;
+		border-radius: 12px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.zora-game-dry-box .zora-ad-dry-pre {
+		white-space: pre;
+		word-break: normal;
+		overflow-wrap: normal;
+		overflow-x: auto;
+	}
+	.zora-game-dry-box[hidden] { display: none !important; }
+	.zora-game-dry-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	@media (max-width: 600px) {
 		.zora-game-dev-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.zora-game-dev-row > .zora-field:nth-child(3),
+		.zora-game-dev-row > .zora-field:nth-child(4) { grid-column: auto; }
 		.zora-game-dev-row > [data-del-game-dev] { grid-column: 1 / -1; justify-self: end; }
+	}
+	@media (max-width: 720px) {
+		.zora-game-guide-grid { grid-template-columns: 1fr; }
 	}
 	@media (max-width: 600px) {
 		.zora-form-grid-2, .zora-form-grid-3, .zora-form-grid-2-1 { grid-template-columns: 1fr; }
