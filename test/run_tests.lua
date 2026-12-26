@@ -3894,11 +3894,15 @@ end)()
 	local f_fresh = tmpdir .. "/feat_fresh"
 	local f_exist = tmpdir .. "/feat_exist"
 	os.execute("mkdir -p " .. f_fresh .. " " .. f_exist)
+	-- Simulate fresh-install default empty files created by install.sh/postinst
+	jsonm.save(f_fresh .. "/blocked.json", {})
+	jsonm.save(f_fresh .. "/blocked_ips.json", {})
+	jsonm.save(f_fresh .. "/names.json", {})
 	jsonm.save(f_exist .. "/apps.json", { seq = 0, apps = {} })
 
 	local lf_fresh = jsonm.load_features(f_fresh)
 	local lf_exist = jsonm.load_features(f_exist)
-	check("features defaults to light mode on fresh install and full mode on existing upgrade",
+	check("features defaults to light mode on fresh install (even with postinst empty files) and full mode on existing upgrade",
 		lf_fresh.profile == "light" and lf_fresh.adblock == false and lf_fresh.dns_learn == false
 		and lf_fresh.implicit == true and lf_fresh.recommended_full == true
 		and lf_exist.profile == "full" and lf_exist.adblock == true and lf_exist.dns_learn == true)
@@ -4053,16 +4057,19 @@ end)()
 		and topo_nu.serversfile_conflict == "/etc/other/custom.servers"
 		and conflict_e == "/etc/other/custom.servers")
 
-	-- hits() gates on adblock feature and apply() invalidates hits cache
+	-- hits() gates on BOTH adblock and dns_radar features, and allow_del invalidates hits cache
 	jsonm.save(hcache_nu, { ts = fake_t, count = 2, hits = { { domain = "ads.example.com", ip = "192.168.1.9" } } })
-	jsonm.save_features(ddir_nu, { adblock = false })
+	jsonm.save_features(ddir_nu, { adblock = false, dns_radar = true })
 	local h_off = dm_nu.hits(10)
 	local ag_off = dm_nu.adguard_status()
-	jsonm.save_features(ddir_nu, { adblock = true })
+	jsonm.save_features(ddir_nu, { adblock = true, dns_radar = false })
+	local h_radar_off = dm_nu.hits(10)
+	jsonm.save_features(ddir_nu, { adblock = true, dns_radar = true })
 	dm_nu.allow_del("good.ads.example.com")
 	local c_after_inv = nfs.stat(hcache_nu)
-	check("domains.hits gates on adblock feature and allow_del invalidates hits cache",
-		h_off.feature_enabled == false and h_off.count == 0 and #h_off.hits == 0
+	check("domains.hits gates on adblock/dns_radar features and allow_del invalidates hits cache",
+		h_off.feature_enabled == false and h_off.enabled == false and h_off.count == 0 and #h_off.hits == 0
+		and h_radar_off.feature_enabled == false and h_radar_off.enabled == false and h_radar_off.count == 0
 		and ag_off.feature_enabled == false and ag_off.active == false
 		and c_after_inv == nil)
 
@@ -4138,7 +4145,60 @@ end)()
 		lock_release = function(lk) return jsonm.unlock(lk) end,
 	})
 	local fl = fm.feedlist()
-	-- Remove only feed name first to verify feeddel triggers apply_domains even when ONLY allow is removed
+	-- feeddel must propagate lock-busy error instead of silently returning success
+	fm.setup({
+		FEEDS_FILE = f_feeds,
+		IPSTATE_FILE = fdir .. "/ipstate.json",
+		DOMAIN_FILE = f_doms,
+		MAX_DOMAINS = 2,
+		is_domain_token = dm.is_token,
+		with_domain_lock = function() return nil, "busy, retry" end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		load_ipstate = function() return {} end,
+		save_ipstate = function() end,
+		load_domains = function() return jsonm.load(f_doms, function() return { names = {}, allow = {} } end) end,
+		save_domains = function(v) return jsonm.save(f_doms, v) end,
+		apply_domains = function() applied_after_del = applied_after_del + 1 end,
+		load_apps = function() return { seq = 0, apps = {} } end,
+		save_apps = function() end,
+		load_state = function() return {} end,
+		render_rules = function() end,
+		reload_firewall = function() end,
+		lock_acquire = function(p, t) return jsonm.lock(p, t) end,
+		lock_release = function(lk) return jsonm.unlock(lk) end,
+	})
+	local del_busy = fm.feeddel(7)
+	check("feeds.feeddel returns error instead of ok when domain lock is busy",
+		del_busy and del_busy.success == false and del_busy.error == "busy, retry")
+	-- Restore feed entry and test real feeddel removing ONLY allow entry still triggers apply_domains
+	jsonm.save(f_feeds, {
+		seq = 7,
+		feeds = {
+			{ id = 7, name = "AG Test", url = "https://example.com/list.txt", kind = "domain", enabled = true, interval = 86400, last_count = 1, last_skipped = 4, last_allow = 1 },
+		},
+	})
+	fm.setup({
+		FEEDS_FILE = f_feeds,
+		IPSTATE_FILE = fdir .. "/ipstate.json",
+		DOMAIN_FILE = f_doms,
+		MAX_DOMAINS = 2,
+		is_domain_token = dm.is_token,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		load_ipstate = function() return {} end,
+		save_ipstate = function() end,
+		load_domains = function() return jsonm.load(f_doms, function() return { names = {}, allow = {} } end) end,
+		save_domains = function(v) return jsonm.save(f_doms, v) end,
+		apply_domains = function() applied_after_del = applied_after_del + 1 end,
+		load_apps = function() return { seq = 0, apps = {} } end,
+		save_apps = function() end,
+		load_state = function() return {} end,
+		render_rules = function() end,
+		reload_firewall = function() end,
+		lock_acquire = function(p, t) return jsonm.lock(p, t) end,
+		lock_release = function(lk) return jsonm.unlock(lk) end,
+	})
 	local fd_only_allow = jsonm.load(f_doms, function() return { names = {}, allow = {} } end)
 	fd_only_allow.names["feedad.example.com"] = nil
 	jsonm.save(f_doms, fd_only_allow)

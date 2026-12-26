@@ -445,8 +445,8 @@ end
 function M.hits(limit)
 	limit = tonumber(limit) or 50
 	local feat = jsonm.load_features and jsonm.load_features(sdir()) or nil
-	if feat and feat.adblock == false then
-		return { success = true, running = true, enabled = dns_logging(), feature_enabled = false, hits = {}, count = 0 }
+	if feat and (feat.adblock == false or feat.dns_radar == false) then
+		return { success = true, running = true, enabled = false, feature_enabled = false, hits = {}, count = 0 }
 	end
 	local d = M.load()
 	local now = now_ts()

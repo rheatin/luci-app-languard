@@ -680,7 +680,13 @@ local function refresh_due_feeds(now)
 		return { id = due.id, name = due.name, error = why }
 	end
 
-	local dch = merge_feed_domains(due, delta.domains, now, delta.domain_allow)
+	local dch, derr = merge_feed_domains(due, delta.domains, now, delta.domain_allow)
+	if derr then
+		due.last_error = derr
+		save_jmap(D.FEEDS_FILE, f)
+		D.lock_release(lk)
+		return { id = due.id, name = due.name, error = derr }
+	end
 	save_jmap(D.FEEDS_FILE, f)
 	D.save_ipstate(ips)
 	D.lock_release(lk)
@@ -761,23 +767,9 @@ function M.feeddel(id)
 	local lk = D.lock_acquire(D.IPSTATE_FILE, 10)
 	if not lk then return err("busy, retry") end
 
-	f.feeds = keep
-	if gone and gone.url then
-		local path = gone.url:match("^file://(/etc/zora/uploads/[A-Za-z0-9][A-Za-z0-9._-]*)$")
-		if path and not path:find("..", 1, true) then
-			fs.unlink(path)
-		end
-	end
-	save_jmap(D.FEEDS_FILE, f)
-
-	local ips = D.load_ipstate()
-	for ip, meta in pairs(ips) do
-		if tostring(meta.feed or "") == tostring(id) then ips[ip] = nil end
-	end
-	D.save_ipstate(ips)
-	D.lock_release(lk)
-
-	local dchanged = with_dom_lock(function()
+	-- Acquire domain lock and prune domains BEFORE removing the feed record so a busy
+	-- domain lock never leaves orphaned feed rules behind after returning busy.
+	local dchanged, derr = with_dom_lock(function()
 		local doms = D.load_domains()
 		local ch = 0
 		for name, meta in pairs(doms.names or {}) do
@@ -795,6 +787,27 @@ function M.feeddel(id)
 		if ch > 0 then D.save_domains(doms) end
 		return ch
 	end)
+	if dchanged == nil then
+		D.lock_release(lk)
+		return err(derr or "busy, retry")
+	end
+
+	f.feeds = keep
+	if gone and gone.url then
+		local path = gone.url:match("^file://(/etc/zora/uploads/[A-Za-z0-9][A-Za-z0-9._-]*)$")
+		if path and not path:find("..", 1, true) then
+			fs.unlink(path)
+		end
+	end
+	save_jmap(D.FEEDS_FILE, f)
+
+	local ips = D.load_ipstate()
+	for ip, meta in pairs(ips) do
+		if tostring(meta.feed or "") == tostring(id) then ips[ip] = nil end
+	end
+	D.save_ipstate(ips)
+	D.lock_release(lk)
+
 	if (tonumber(dchanged) or 0) > 0 then
 		D.apply_domains()
 	end
@@ -862,7 +875,13 @@ function M.feedrefresh(id)
 		return err(why)
 	end
 
-	local dch = merge_feed_domains(fd, delta.domains, os.time(), delta.domain_allow)
+	local dch, derr = merge_feed_domains(fd, delta.domains, os.time(), delta.domain_allow)
+	if derr then
+		fd.last_error = derr
+		save_jmap(D.FEEDS_FILE, f)
+		D.lock_release(lk)
+		return err(derr)
+	end
 	save_jmap(D.FEEDS_FILE, f)
 	D.save_ipstate(ips)
 	D.lock_release(lk)

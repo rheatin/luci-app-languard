@@ -5057,7 +5057,8 @@ function methods.sync()
 	if next(state) == nil and next(ips) == nil and not has_ports then
 		fs.unlink(RULE_FILE)
 		unload_rules()
-		apply_qos()
+		local feat_s = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+		if not feat_s or feat_s.game_qos ~= false then apply_qos() end
 		return ok({ blocked_count = 0 })
 	end
 	render_rules(state)
@@ -5073,7 +5074,8 @@ function methods.sync()
 	end
 
 	-- the QoS table lives outside fw4 and is not restored by a reload
-	apply_qos()
+	local feat_s = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if not feat_s or feat_s.game_qos ~= false then apply_qos() end
 
 	local n = 0
 	for _ in pairs(state) do n = n + 1 end
@@ -5705,7 +5707,9 @@ function methods.tick(now)
 	if IDX.presence and (not feat_t or feat_t.presence ~= false) then pcall(IDX.presence.sample, now) end
 	-- keep the redirect chain in step with the rules: add the bypass return
 	-- when something needs it, remove it when nothing does
-	apply_bypass(now)
+	if not feat_t or feat_t.game_qos ~= false or feat_t.appid ~= false then
+		apply_bypass(now)
+	end
 	return { success = true, running = true,
 	         expired = e.expired, schedule_changed = sc.changed,
 	         active = sc.active, new_devices = nd, oui_lookups = oui,
@@ -6117,40 +6121,51 @@ function methods.status(_)
 	return { success = true, running = true, blocked_count = n, version = sysm.current_version() }
 end
 
-function methods.wgget()
+IDX.wg_disabled = function()
 	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
-	if feat_t and feat_t.wg == false then
+	return (feat_t and feat_t.wg == false) and true or false
+end
+
+function methods.wgget()
+	if IDX.wg_disabled() then
 		return ok({ disabled = true, feature_enabled = false, peers = {}, addresses = {} })
 	end
 	return wgm.get()
 end
 
 function methods.wgadd(name)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.add(name)
 end
 
 function methods.wgdel(pubkey)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.del(pubkey)
 end
 
 function methods.wgservice(action)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.service(action)
 end
 
 function methods.wgset(listen_port, address, mtu)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.set({ listen_port = listen_port, address = address, mtu = mtu })
 end
 
 -- allowed_ips 以逗号分隔字符串进出(界面 prompt 的天然形态),wg.lua 里校验
 function methods.wgpeerips(pubkey, allowed_ips)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.peerips(pubkey, allowed_ips)
 end
 
 function methods.wgrename(pubkey, name)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.rename(pubkey, name)
 end
 
 function methods.wgkeygen()
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.keygen()
 end
 
@@ -6300,7 +6315,10 @@ do
 end
 
 function methods.wanpulsesample()
-	if IDX.presence and IDX.presence.sample then pcall(IDX.presence.sample, os.time()) end
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if IDX.presence and IDX.presence.sample and (not feat_t or feat_t.presence ~= false) then
+		pcall(IDX.presence.sample, os.time())
+	end
 	return IDX.modules.wanpulse_sample()
 end
 

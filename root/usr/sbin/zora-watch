@@ -108,8 +108,7 @@ dns_learn_enabled() {
 		return 0
 	fi
 	for _m in /etc/zora/domains.json /etc/zora/apps.json /etc/zora/feeds.json \
-		/etc/zora/gameqos.json /etc/zora/blocked.json /etc/zora/blocked_ips.json \
-		/etc/zora/names.json /etc/zora/domainblock.json; do
+		/etc/zora/gameqos.json /etc/zora/domainblock.json; do
 		[ -e "$_m" ] && return 0
 	done
 	return 1

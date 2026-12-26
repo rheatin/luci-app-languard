@@ -1189,7 +1189,7 @@ return baseclass.extend({
 									'</div>' +
 									'<p class="zora-card-desc" id="zora-g-dom-desc">' + esc(pauseDesc) + '</p>' +
 								'</div>' +
-								'<button type="button" class="zora-switch" id="zora-g-dom-sw" role="switch" aria-checked="' + String(domRes.enabled !== false) + '"></button>' +
+								'<button type="button" class="zora-switch" id="zora-g-dom-sw" role="switch" aria-checked="' + String(domRes.enabled !== false && !featOff) + '"' + (featOff ? ' disabled title="' + esc(L('请先在「系统 → 功能模块」中启用 DNS 广告防护', 'Enable DNS AdBlock in System → Modules first')) + '"' : '') + '></button>' +
 							'</div>' +
 							'<div class="zora-set-stack">' +
 								warnNotes +

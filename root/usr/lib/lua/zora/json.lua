@@ -220,10 +220,9 @@ M.FEATURE_KEYS = { "adblock", "feeds", "dns_learn", "dns_radar", "appid", "game_
 local _features_cache = {}
 
 local function is_existing_install(dir)
-	local markers = {
-		"/domains.json", "/apps.json", "/feeds.json", "/gameqos.json",
-		"/blocked.json", "/blocked_ips.json", "/names.json", "/domainblock.json",
-	}
+	-- Do NOT check blocked.json / blocked_ips.json / names.json: install.sh and postinst
+	-- create those three as {} on every fresh install.
+	local markers = { "/domains.json", "/apps.json", "/feeds.json", "/gameqos.json", "/domainblock.json" }
 	for _, m in ipairs(markers) do
 		if fs.stat(dir .. m) then return true end
 	end
@@ -261,7 +260,7 @@ function M.load_features(state_dir)
 	local mtime = st and (tonumber(st.mtime) or 0) or 0
 	local size = st and (tonumber(st.size) or 0) or -1
 	local c = _features_cache[path]
-	if c and c.mtime == mtime and c.size == size then
+	if st and c and c.mtime == mtime and c.size == size then
 		return c.val
 	end
 	local val
@@ -269,12 +268,13 @@ function M.load_features(state_dir)
 	if st then
 		local raw = M.load(path, function() return {} end)
 		val = M.normalize_features(raw, default_base)
+		_features_cache[path] = { mtime = mtime, size = size, val = val }
 	else
 		val = M.normalize_features(default_base, default_base)
 		val.implicit = true
 		val.recommended_full = (default_base == M.FEATURES_LIGHT)
+		_features_cache[path] = nil
 	end
-	_features_cache[path] = { mtime = mtime, size = size, val = val }
 	return val
 end
 
