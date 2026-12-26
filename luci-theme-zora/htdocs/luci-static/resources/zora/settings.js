@@ -1381,7 +1381,7 @@ return baseclass.extend({
 				fetch(uploadUrl, { method: 'POST', body: f, headers: sid ? { 'X-Zora-Token': sid } : {}, credentials: 'same-origin' })
 					.then(function(r) { if (!r.ok) throw new Error(L('文件上传失败 (HTTP ' + r.status + ')', 'Upload failed (HTTP ' + r.status + ')')); return r.json(); })
 					.then(function(res) { if (!res || !res.path) throw new Error((res && res.error) || L('文件上传失败', 'Upload failed')); return zrpc.callFeedAdd(name, 'file://' + res.path, '', kind, ''); })
-					.then(function(res) { uploadBtn.textContent = L('导入中…', 'Importing...'); return zrpc.callFeedRefresh(res.id); })
+					.then(function(res) { uploadBtn.textContent = L('导入中…', 'Importing...'); return zrpc.callFeedRefresh(String(res.id)); })
 					.then(function(refRes) { fileInp.value = ''; toast(L('本地文件已导入 ' + (refRes.added || 0) + ' 条规则', 'Imported ' + (refRes.added || 0) + ' entries from file'), 'ok'); self.renderFeeds(); })
 					.catch(function(e) { resetUpload(); toast(e.message || L('上传失败', 'Upload failed'), 'danger'); });
 			});
@@ -1394,7 +1394,7 @@ return baseclass.extend({
 				zrpc.callFeedAdd(p.name, p.url, '', p.kind || 'domain', '').then(function(res) {
 					if (res && res.success === false) throw new Error(res.error || L('添加失败', 'Add failed'));
 					toast(L('已添加「' + p.name + '」，正在后台拉取…', 'Added "' + p.name + '", refreshing...'), 'ok');
-					return zrpc.callFeedRefresh(res.id).catch(function() {});
+					return zrpc.callFeedRefresh(String(res.id)).catch(function() {});
 				}).then(function() { self.renderFeeds(); }).catch(function(e) { btn.disabled = false; toast((e && e.message) || L('添加失败', 'Add failed'), 'danger'); });
 			});
 		});
@@ -1811,12 +1811,12 @@ return baseclass.extend({
 		};
 		onClick('zora-q-game-save', function(btn) {
 			var p = collectGameQosPayload(); if (!p) return;
-			runBtn(btn, function() { return zrpc.callGameQosSet(p.enabled, p.devices, '', p.interval, ''); }, function() { toast(L('已保存并更新 QoS 标签链', 'Game QoS saved and nft chain updated'), 'ok'); self.renderQos(); }, L('保存失败', 'Save failed'), true);
+			runBtn(btn, function() { return zrpc.callGameQosSet(p.enabled, JSON.stringify(p.devices), '', p.interval, ''); }, function() { toast(L('已保存并更新 QoS 标签链', 'Game QoS saved and nft chain updated'), 'ok'); self.renderQos(); }, L('保存失败', 'Save failed'), true);
 		});
 		onClick('zora-q-game-dry', function(btn) {
 			var p = collectGameQosPayload(); if (!p) return;
 			var origTxt = btn.textContent; btn.disabled = true; btn.textContent = L('校验中…', 'Checking...');
-			zrpc.callGameQosSet(p.enabled, p.devices, '', p.interval, '1').then(function(res) {
+			zrpc.callGameQosSet(p.enabled, JSON.stringify(p.devices), '', p.interval, '1').then(function(res) {
 				res = res || {};
 				var gRules = asArr(res.game_rules), valid = res.nft_valid !== false, errMsg = res.nft_error ? String(res.nft_error).trim() : '';
 				var badgeText = valid ? L('✓ nft -c 校验通过 (' + gRules.length + ' 条规则)', '✓ nft -c valid (' + gRules.length + ' rules)') : L('✗ nft -c 失败: ' + (errMsg.split('\n')[0] || 'syntax error'), '✗ nft -c failed: ' + (errMsg.split('\n')[0] || 'syntax error'));
@@ -2028,9 +2028,9 @@ return baseclass.extend({
 				var pVal = document.getElementById('zora-wg-port').value.trim();
 				var aVal = document.getElementById('zora-wg-addr').value.trim();
 				var mVal = document.getElementById('zora-wg-mtu').value.trim();
-				var argP = (pVal !== '' && Number(pVal) !== d.listen_port) ? Number(pVal) : undefined;
+				var argP = (pVal !== '' && Number(pVal) !== d.listen_port) ? String(Number(pVal)) : undefined;
 				var argA = (aVal !== '' && aVal !== addr0) ? aVal : undefined;
-				var argM = (mVal === '' && d.mtu != null) ? '' : ((mVal !== '' && Number(mVal) !== d.mtu) ? Number(mVal) : undefined);
+				var argM = (mVal === '' && d.mtu != null) ? '' : ((mVal !== '' && Number(mVal) !== d.mtu) ? String(Number(mVal)) : undefined);
 				if (argP === undefined && argA === undefined && argM === undefined) {
 					toast(L('配置未发生变化', 'No changes to save'));
 					return;

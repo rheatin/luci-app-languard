@@ -1815,6 +1815,10 @@ function methods.gameqosset(enabled, devices, extra_ports, interval, dry_run)
 	local cfg = load_json_map(STATE_DIR .. "/gameqos.json", function() return { enabled = false, devices = {}, extra_ports = {} } end)
 	local is_dry = (dry_run == true or dry_run == "1" or dry_run == 1 or dry_run == "true")
 	if enabled ~= nil and enabled ~= "" then cfg.enabled = (enabled == true or enabled == "1" or enabled == 1 or enabled == "true") end
+	if type(devices) == "string" and devices:match("^%s*%[") then
+		local parsed_devs = jsonc.parse(devices)
+		if type(parsed_devs) == "table" then devices = parsed_devs end
+	end
 	if type(devices) == "table" then
 		local clean_devs, seen_ip = {}, {}
 		for _, d in ipairs(devices) do

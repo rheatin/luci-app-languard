@@ -50,8 +50,13 @@ if (type(schema) != 'object') {
 function make_handler(method_name) {
 	return function(req) {
 		let raw = null;
+		let src_args = (req && type(req.args) == 'object') ? req.args : {};
+		let clean_args = {};
+		for (let k in src_args)
+			clean_args[k] = src_args[k];
+		delete clean_args.ubus_rpc_session;
 		try {
-			raw = L.invoke('zora_daemon_call', method_name, sprintf('%J', (req && req.args) || {}));
+			raw = L.invoke('zora_daemon_call', method_name, sprintf('%J', clean_args));
 		} catch (e) {
 			return { success: false, error: 'invoke failed: ' + e };
 		}
@@ -76,8 +81,14 @@ if (!conn) {
 
 let methods = {};
 for (let name in schema) {
+	let args = {};
+	if (type(schema[name]) == 'object') {
+		for (let k in schema[name])
+			args[k] = schema[name][k];
+	}
+	args.ubus_rpc_session = '';
 	methods[name] = {
-		args: (type(schema[name]) == 'object') ? schema[name] : {},
+		args: args,
 		call: make_handler(name),
 	};
 }
