@@ -140,11 +140,11 @@ var callAutoDirectView = rpc.declare({ object: 'zora.core', method: 'autodirectv
 var callLiveFlows = rpc.declare({ object: 'zora.core', method: 'liveflows', params: ['limit', 'mode', 'ip'] });
 var callWanPulse = rpc.declare({ object: 'zora.core', method: 'wanpulse' });
 var callIngressRadar = rpc.declare({ object: 'zora.core', method: 'ingressradar' });
-var callDnsRadar = rpc.declare({ object: 'zora.core', method: 'dnsradar' });
+var callDnsRadar = rpc.declare({ object: 'zora.core', method: 'dnsradar', params: ['range'] });
 var callGroupList = rpc.declare({ object: 'zora.core', method: 'grouplist' });
 var callPortList = rpc.declare({ object: 'zora.core', method: 'portlist' });
 var callPortPresets = rpc.declare({ object: 'zora.core', method: 'portpresets' });
-var callDomainHits = rpc.declare({ object: 'zora.core', method: 'domainhits', params: ['limit'] });
+var callDomainHits = rpc.declare({ object: 'zora.core', method: 'domainhits', params: ['limit', 'range'] });
 var callSigList = rpc.declare({ object: 'zora.core', method: 'siglist', params: ['name'] });
 
 var callProxyBudgetSet = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'proxybudgetset', params: ['payload'] }));

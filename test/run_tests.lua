@@ -4239,6 +4239,101 @@ end)()
 		and dr_g.feature_enabled == false and dr_g.hit_count == 0
 		and stopped_dl == 1)
 
+	-- Persistent DNS hit history: rule attribution, cursor dedup, time granularity, storage policy & cleanup
+	local pdir = tmpdir .. "/dnshits_persist"
+	os.execute("mkdir -p " .. pdir)
+	jsonm.save_features(pdir, "full")
+	jsonm.save_storage_policy(pdir, { dnshits_days = 7 })
+	local p_dom = pdir .. "/domains.json"
+	local p_feeds = pdir .. "/feeds.json"
+	local p_hits = pdir .. "/dnshits.json"
+	local p_cur = pdir .. "/cursor.json"
+	local p_cache = pdir .. "/cache.json"
+	local p_now = 1798258800 -- 2026-12-26 04:20:00 UTC (exact hour boundary math)
+	jsonm.save(p_feeds, { seq = 3, feeds = { { id = 3, name = "Anti-AD (CN)", kind = "domain" } } })
+	jsonm.save(p_dom, {
+		enabled = true, paused_until = 0,
+		names = {
+			["ads.example.com"] = { since = 1, source = "feed", feed = "3", note = "feed: Anti-AD (CN)" },
+			["bad.manual.org"] = { since = 1, source = "manual", note = "telemetry" },
+		},
+		allow = { ["ok.ads.example.com"] = { since = 1 } },
+	})
+	-- Pre-seed an expired 10-day-old bucket and a 2-day-old bucket
+	jsonm.save(p_hits, {
+		updated_at = p_now,
+		hours = {
+			[tostring(math.floor((p_now - 10 * 86400) / 3600))] = { total = 5, d = { ["old.example.com"] = 5 }, c = { ["192.168.1.2"] = 5 } },
+			[tostring(math.floor((p_now - 2 * 86400) / 3600))] = { total = 9, d = { ["ads.example.com"] = 9 }, c = { ["192.168.1.5"] = 9 } },
+		},
+		recent = {},
+	})
+	local log_lines = {
+		os.date("%a %b %d %H:%M:%S %Y", p_now - 120) .. " daemon.info dnsmasq[1]: 100 192.168.1.10/1111 query[A] sub.ads.example.com from 192.168.1.10",
+		os.date("%a %b %d %H:%M:%S %Y", p_now - 115) .. " daemon.info dnsmasq[1]: 101 192.168.1.10/1112 query[A] ok.ads.example.com from 192.168.1.10",
+		os.date("%a %b %d %H:%M:%S %Y", p_now - 60)  .. " daemon.info dnsmasq[1]: 102 192.168.1.11/2222 query[A] bad.manual.org from 192.168.1.11",
+	}
+	local orig_exec_h = require("luci.sys").exec
+	require("luci.sys").exec = function(cmd)
+		if type(cmd) == "string" and cmd:find("logqueries", 1, true) then return "1\n" end
+		return orig_exec_h(cmd)
+	end
+	local dm_p = require "zora.domains"
+	dm_p.setup({
+		STATE_DIR = pdir,
+		domain_file = p_dom,
+		feeds_file = p_feeds,
+		dnshits_file = p_hits,
+		dnshits_cursor = p_cur,
+		hits_cache = p_cache,
+		hosts = pdir .. "/domainblock.hosts",
+		servers_file = pdir .. "/domainblock.servers",
+		live_hosts_dir = "",
+		serversfile_ok = true,
+		now_fn = function() return p_now end,
+		fetch_dns_log_lines = function() return log_lines end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local added1 = dm_p.collect_hits(p_now)
+	local added2 = dm_p.collect_hits(p_now) -- cursor dedup must skip duplicates
+	local h_24 = dm_p.hits(20, "24h")
+	local h_7d = dm_p.hits(20, "7d")
+	local h_1h = dm_p.hits(20, "1h")
+	local st_p = jsonm.load(p_hits, function() return {} end)
+	local old_hr_key = tostring(math.floor((p_now - 10 * 86400) / 3600))
+	local feed_hit, man_hit = nil, nil
+	for _, it in ipairs(h_24.hits or {}) do
+		if it.domain == "sub.ads.example.com" then feed_hit = it end
+		if it.domain == "bad.manual.org" then man_hit = it end
+	end
+	local mod_p = require "zora.modules"
+	mod_p.setup({
+		STATE_DIR = pdir,
+		DNSHITS_FILE = p_hits,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		dnshits_clear = function() return dm_p.clear_hits() end,
+		dnshits_apply_policy = function() return dm_p.apply_storage_policy() end,
+		ok = function(t) t = t or {}; t.success = true; return t end,
+		err = function(m) return { success = false, error = m } end,
+	})
+	local ss_p = mod_p.storagestatus()
+	local has_dnshits_row = false
+	for _, row in ipairs(ss_p.items or {}) do
+		if row.id == "dnshits" and row.bytes > 0 then has_dnshits_row = true end
+	end
+	local sc_p = mod_p.storageclean("dnshits", "yes")
+	require("luci.sys").exec = orig_exec_h
+	check("domains persistent dnshits attributes feed/manual/suffix, dedups cursor, aggregates ranges & prunes by storage_policy",
+		added1 == 2 and added2 == 0
+		and st_p.hours[old_hr_key] == nil
+		and feed_hit ~= nil and feed_hit.source == "feed" and feed_hit.blocked_by == "Anti-AD (CN)" and feed_hit.rule == "ads.example.com" and feed_hit.mode == "suffix"
+		and man_hit ~= nil and man_hit.source == "manual" and man_hit.blocked_by == "manual: telemetry"
+		and h_24.count == 2 and h_7d.count == 11 and #h_1h.series == 12 and #h_24.series == 24 and #h_7d.series == 14
+		and h_24.retention_days == 7
+		and has_dnshits_row == true and sc_p.success == true and nfs.stat(p_hits) == nil)
+
 	-- Verify new RPCs in zora.core list
 	local p_l4 = io.popen("lua ./root/usr/libexec/rpcd/zora.core list </dev/null 2>/dev/null", "r")
 	local l4 = p_l4 and p_l4:read("*a") or ""; if p_l4 then p_l4:close() end

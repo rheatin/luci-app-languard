@@ -854,6 +854,7 @@ return view.extend({
 		modIds.forEach(function(mid) {
 			if (self.isWidgetVisible(mid)) {
 				if (mid === 'live_flows' && self.zwidgets && self.zwidgets.flowsFrozen) return;
+				if (mid === 'dns_radar' && self.zwidgets && self.zwidgets.dnsRange && self.zwidgets.dnsRange !== '24h') return;
 				snapWants.push(mid);
 			}
 		});

@@ -15,7 +15,16 @@ local M = {}
 local D = {}
 M.MAX_DOMAINS = 20000
 local HITS_CACHE_FILE = "/tmp/zora-dnshits-cache.json"
+local HITS_CURSOR_FILE = "/tmp/zora-dnshits-cursor.json"
 local HITS_CACHE_TTL = 12
+local MAX_RECENT_HITS = 300
+local MAX_HOUR_DOMAINS = 80
+local MAX_HOUR_CLIENTS = 30
+
+local MONTHS = {
+	Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6,
+	Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12,
+}
 
 local function shq(v)
 	return "'" .. tostring(v or ""):gsub("'", "'\\''") .. "'"
@@ -59,6 +68,118 @@ end
 
 local function hits_cache_path()
 	return D.hits_cache or HITS_CACHE_FILE
+end
+
+local function dnshits_path()
+	return D.dnshits_file or (sdir() .. "/dnshits.json")
+end
+
+local function dnshits_cursor_path()
+	return D.dnshits_cursor or HITS_CURSOR_FILE
+end
+
+local function feeds_path()
+	return D.feeds_file or (sdir() .. "/feeds.json")
+end
+
+local function load_feed_names()
+	local map = {}
+	local f = jsonm.load(feeds_path(), function() return nil end)
+	if type(f) == "table" and type(f.feeds) == "table" then
+		for _, fd in ipairs(f.feeds) do
+			if type(fd) == "table" and fd.id ~= nil then
+				map[tostring(fd.id)] = tostring(fd.name or "")
+			end
+		end
+	end
+	return map
+end
+
+local function parse_logread_ts(line, fallback_ts)
+	local mon, day, hh, mm, ss, yr = line:match("^%a+%s+(%a+)%s+(%d+)%s+(%d+):(%d+):(%d+)%s+(%d+)")
+	local m = MONTHS[mon]
+	if m and day and yr then
+		local ok_t, t = pcall(os.time, {
+			year = tonumber(yr), month = m, day = tonumber(day),
+			hour = tonumber(hh), min = tonumber(mm), sec = tonumber(ss),
+		})
+		if ok_t and t then return t end
+	end
+	return fallback_ts
+end
+
+local function resolve_block_attr(d, feed_names, ldom, sf_ok)
+	local rule = M.match_suffix(d.names, ldom)
+	if not rule then return nil end
+	local meta = d.names[rule]
+	local source = (type(meta) == "table" and meta.source) or "manual"
+	local feed_id = (type(meta) == "table" and meta.feed ~= nil) and tostring(meta.feed) or ""
+	local feed_name = (feed_id ~= "" and feed_names and feed_names[feed_id]) or ""
+	local note = (type(meta) == "table" and type(meta.note) == "string") and meta.note or ""
+	local blocked_by
+	if source == "feed" then
+		if feed_name ~= "" then
+			blocked_by = feed_name
+		elseif note ~= "" then
+			blocked_by = (note:gsub("^feed:%s*", ""))
+		else
+			blocked_by = feed_id ~= "" and ("Feed #" .. feed_id) or "feed"
+		end
+	else
+		blocked_by = note ~= "" and ("manual: " .. note) or "manual"
+	end
+	local mode = (rule ~= ldom or sf_ok) and "suffix" or "hosts"
+	return {
+		rule = rule,
+		source = source,
+		feed = feed_id,
+		feed_name = feed_name,
+		blocked_by = blocked_by,
+		mode = mode,
+	}
+end
+
+local function trim_count_map(tbl, cap)
+	local n = 0
+	for _ in pairs(tbl) do n = n + 1 end
+	if n <= cap then return end
+	local arr = {}
+	for k, v in pairs(tbl) do arr[#arr + 1] = { k = k, v = tonumber(v) or 0 } end
+	table.sort(arr, function(a, b) return a.v > b.v end)
+	for i = cap + 1, #arr do tbl[arr[i].k] = nil end
+end
+
+local function prune_dnshits_store(st, now, days)
+	if type(st) ~= "table" then return false end
+	st.hours = type(st.hours) == "table" and st.hours or {}
+	st.recent = type(st.recent) == "table" and st.recent or {}
+	local keep_days = tonumber(days) or 30
+	if keep_days < 1 then keep_days = 1 end
+	local min_hr = math.floor((now - keep_days * 86400) / 3600)
+	local changed = false
+	for hk in pairs(st.hours) do
+		local hn = tonumber(hk)
+		if not hn or hn < min_hr then
+			st.hours[hk] = nil
+			changed = true
+		end
+	end
+	if #st.recent > MAX_RECENT_HITS then
+		local keep = {}
+		for i = 1, MAX_RECENT_HITS do keep[i] = st.recent[i] end
+		st.recent = keep
+		changed = true
+	end
+	return changed
+end
+
+local function load_dnshits_store()
+	local st = jsonm.load(dnshits_path(), function()
+		return { updated_at = 0, hours = {}, recent = {} }
+	end)
+	st.hours = type(st.hours) == "table" and st.hours or {}
+	st.recent = type(st.recent) == "table" and st.recent or {}
+	return st
 end
 
 local function with_lock(fn)
@@ -441,59 +562,367 @@ function M.adguard_status()
 	})
 end
 
--- ---------- 对外方法 ----------
-function M.hits(limit)
-	limit = tonumber(limit) or 50
+-- ---------- Persistent Hit History & Rule Attribution ----------
+function M.collect_hits(now)
+	now = tonumber(now) or now_ts()
 	local feat = jsonm.load_features and jsonm.load_features(sdir()) or nil
-	if feat and (feat.adblock == false or feat.dns_radar == false) then
-		return { success = true, running = true, enabled = false, feature_enabled = false, hits = {}, count = 0 }
-	end
+	if feat and (feat.adblock == false or feat.dns_radar == false) then return 0 end
 	local d = M.load()
-	local now = now_ts()
-	if not is_active(d, now) then
-		return { success = true, running = true, enabled = dns_logging(), feature_enabled = true, paused = (d.paused_until > now), hits = {}, count = 0 }
-	end
-	if not dns_logging() then
-		return { success = true, running = true, enabled = false, feature_enabled = true, hits = {}, count = 0 }
-	end
-	-- 12s tmpfs cache prevents hammering logread on every dashboard/tab poll
-	local cfile = hits_cache_path()
-	local c = jsonm.load(cfile, function() return nil end)
-	if type(c) == "table" and c.ts and (now - (tonumber(c.ts) or 0)) < HITS_CACHE_TTL and type(c.hits) == "table" then
-		local out = {}
-		local lim = math.min(#c.hits, limit)
-		for i = 1, lim do out[i] = c.hits[i] end
-		return { success = true, running = true, enabled = true, feature_enabled = true, hits = out, count = tonumber(c.count) or #c.hits, cached = true }
-	end
+	if not is_active(d, now) or not dns_logging() then return 0 end
 
-	local blocked = d.names
-	local allow = d.allow
-	local hits = {}
-	-- rpcd worker 的 io.popen 读大量 logread 会挂;走 PID 临时文件
-	local tmp = "/tmp/zora-dnshits." .. tostring(nixio.getpid()) .. ".log"
-	sys.call("logread 2>/dev/null | grep -F 'query[' | tail -n 4000 > " .. shq(tmp) .. " 2>/dev/null")
-	local fh = io.open(tmp, "r")
-	if fh then
-		for line in fh:lines() do
-			local dom, ip = line:match("query%[%w+%]%s+(%S+)%s+from%s+([%x:%.]+)")
-			if dom and ip then
-				local ldom = dom:lower():gsub("%.$", "")
-				if M.match_suffix(blocked, ldom) and not M.match_suffix(allow, ldom) then
-					hits[#hits + 1] = { domain = ldom, ip = ip }
+	local p_dnshits = dnshits_path()
+	local lk = jsonm.lock(p_dnshits, 2)
+	if not lk then return 0 end
+	local ok_c, added = pcall(function()
+		local cur = jsonm.load(dnshits_cursor_path(), function() return {} end)
+		local last_line = type(cur.last_line) == "string" and cur.last_line or ""
+
+		local lines = {}
+		if type(D.fetch_dns_log_lines) == "function" then
+			lines = D.fetch_dns_log_lines() or {}
+		else
+			-- rpcd worker io.popen on large logread can hang; use PID tmpfile
+			local tmp = "/tmp/zora-dnshits." .. tostring(nixio.getpid()) .. ".log"
+			sys.call("logread 2>/dev/null | grep -F 'query[' | tail -n 4000 > " .. shq(tmp) .. " 2>/dev/null")
+			local fh = io.open(tmp, "r")
+			if fh then
+				for line in fh:lines() do lines[#lines + 1] = line end
+				fh:close()
+			end
+			os.remove(tmp)
+		end
+
+		local start_idx = 1
+		if last_line ~= "" then
+			for i = #lines, 1, -1 do
+				if lines[i]:sub(1, 160) == last_line then
+					start_idx = i + 1
+					break
 				end
 			end
 		end
-		fh:close()
+
+		local feed_names = load_feed_names()
+		local sf_ok = false
+		if D.serversfile_ok ~= nil then
+			sf_ok = D.serversfile_ok == true
+		else
+			sf_ok = serversfile_state()
+		end
+		local st = load_dnshits_store()
+		local n_added = 0
+		local newest_recent = {}
+		local newest_line = #lines > 0 and lines[#lines]:sub(1, 160) or last_line
+
+		for i = start_idx, #lines do
+			local line = lines[i]
+			local dom, ip = line:match("query%[%w+%]%s+(%S+)%s+from%s+([%x:%.]+)")
+			if dom and ip then
+				local ldom = dom:lower():gsub("%.$", "")
+				if not M.match_suffix(d.allow, ldom) then
+					local attr = resolve_block_attr(d, feed_names, ldom, sf_ok)
+					if attr then
+						local ts = parse_logread_ts(line, now)
+						local hk = tostring(math.floor(ts / 3600))
+						local hb = st.hours[hk]
+						if type(hb) ~= "table" then
+							hb = { total = 0, d = {}, c = {} }
+							st.hours[hk] = hb
+						end
+						hb.total = (tonumber(hb.total) or 0) + 1
+						hb.d = type(hb.d) == "table" and hb.d or {}
+						hb.c = type(hb.c) == "table" and hb.c or {}
+						hb.d[ldom] = (tonumber(hb.d[ldom]) or 0) + 1
+						hb.c[ip] = (tonumber(hb.c[ip]) or 0) + 1
+						newest_recent[#newest_recent + 1] = {
+							ts = ts,
+							domain = ldom,
+							ip = ip,
+							rule = attr.rule,
+							source = attr.source,
+							feed = attr.feed,
+							feed_name = attr.feed_name,
+							blocked_by = attr.blocked_by,
+							mode = attr.mode,
+						}
+						n_added = n_added + 1
+					end
+				end
+			end
+		end
+
+		local pol = jsonm.load_storage_policy and jsonm.load_storage_policy(sdir()) or { dnshits_days = 30 }
+		local pruned = prune_dnshits_store(st, now, pol.dnshits_days)
+
+		if n_added > 0 then
+			-- Merge newest_recent in reverse (newest first) ahead of previous recent entries
+			local merged = {}
+			for i = #newest_recent, 1, -1 do
+				merged[#merged + 1] = newest_recent[i]
+				if #merged >= MAX_RECENT_HITS then break end
+			end
+			if #merged < MAX_RECENT_HITS then
+				for i = 1, #st.recent do
+					merged[#merged + 1] = st.recent[i]
+					if #merged >= MAX_RECENT_HITS then break end
+				end
+			end
+			st.recent = merged
+			-- Bound per-hour map growth so long retention stays compact on flash
+			for _, hb in pairs(st.hours) do
+				if type(hb.d) == "table" then trim_count_map(hb.d, MAX_HOUR_DOMAINS) end
+				if type(hb.c) == "table" then trim_count_map(hb.c, MAX_HOUR_CLIENTS) end
+			end
+			st.updated_at = now
+			jsonm.save(p_dnshits, st)
+		elseif pruned then
+			st.updated_at = now
+			jsonm.save(p_dnshits, st)
+		end
+
+		if newest_line ~= last_line then
+			jsonm.save(dnshits_cursor_path(), { last_line = newest_line, ts = now })
+		end
+		return n_added
+	end)
+	jsonm.unlock(lk)
+	return ok_c and added or 0
+end
+
+function M.apply_storage_policy()
+	local now = now_ts()
+	local p_dnshits = dnshits_path()
+	local lk = jsonm.lock(p_dnshits, 3)
+	if not lk then return false end
+	local ok_p, res = pcall(function()
+		local st = load_dnshits_store()
+		local pol = jsonm.load_storage_policy and jsonm.load_storage_policy(sdir()) or { dnshits_days = 30 }
+		if prune_dnshits_store(st, now, pol.dnshits_days) then
+			st.updated_at = now
+			return jsonm.save(p_dnshits, st)
+		end
+		return true
+	end)
+	jsonm.unlock(lk)
+	os.remove(hits_cache_path())
+	return ok_p and res ~= false
+end
+
+function M.clear_hits()
+	local p_dnshits = dnshits_path()
+	local lk = jsonm.lock(p_dnshits, 3)
+	os.remove(p_dnshits)
+	os.remove(dnshits_cursor_path())
+	os.remove(hits_cache_path())
+	if lk then jsonm.unlock(lk) end
+	return true
+end
+
+local function normalize_hits_range(rng)
+	local r = tostring(rng or "24h"):lower()
+	if r == "1h" or r == "24h" or r == "7d" or r == "30d" or r == "all" then
+		return r
 	end
-	os.remove(tmp)
-	local out_all = {}
-	for i = #hits, math.max(1, #hits - 200 + 1), -1 do
-		out_all[#out_all + 1] = hits[i]
+	return "24h"
+end
+
+function M.hits(limit, range)
+	limit = tonumber(limit) or 50
+	range = normalize_hits_range(range)
+	local feat = jsonm.load_features and jsonm.load_features(sdir()) or nil
+	if feat and (feat.adblock == false or feat.dns_radar == false) then
+		return { success = true, running = true, enabled = false, feature_enabled = false, range = range, hits = {}, top_domains = {}, top_clients = {}, series = {}, count = 0 }
 	end
-	jsonm.save(cfile, { ts = now, count = #hits, hits = out_all })
-	local out = {}
-	for i = 1, math.min(#out_all, limit) do out[i] = out_all[i] end
-	return { success = true, running = true, enabled = true, feature_enabled = true, hits = out, count = #hits }
+	local d = M.load()
+	local now = now_ts()
+	local log_on = dns_logging()
+	local pol = jsonm.load_storage_policy and jsonm.load_storage_policy(sdir()) or { dnshits_days = 30 }
+	if not is_active(d, now) then
+		return { success = true, running = true, enabled = log_on, feature_enabled = true, paused = (d.paused_until > now), range = range, hits = {}, top_domains = {}, top_clients = {}, series = {}, count = 0, retention_days = pol.dnshits_days }
+	end
+	if not log_on then
+		return { success = true, running = true, enabled = false, feature_enabled = true, range = range, hits = {}, top_domains = {}, top_clients = {}, series = {}, count = 0, retention_days = pol.dnshits_days }
+	end
+
+	-- Refresh persistent store at most once per HITS_CACHE_TTL seconds
+	local cfile = hits_cache_path()
+	local c = jsonm.load(cfile, function() return nil end)
+	local fresh_cache = (type(c) == "table" and c.ts and (now - (tonumber(c.ts) or 0)) < HITS_CACHE_TTL)
+	if not fresh_cache then
+		M.collect_hits(now)
+		jsonm.save(cfile, { ts = now })
+	end
+
+	local st = load_dnshits_store()
+	local feed_names = load_feed_names()
+	local sf_ok = (D.serversfile_ok ~= nil) and (D.serversfile_ok == true) or serversfile_state()
+
+	local range_secs = nil
+	if range == "1h" then range_secs = 3600
+	elseif range == "24h" then range_secs = 86400
+	elseif range == "7d" then range_secs = 7 * 86400
+	elseif range == "30d" then range_secs = 30 * 86400
+	end
+	local cutoff = range_secs and (now - range_secs) or 0
+	local cur_hr = math.floor(now / 3600)
+	local min_hr = range_secs and math.floor(cutoff / 3600) or 0
+
+	local persisted_hours = 0
+	local hr_min_seen = nil
+	for hk in pairs(st.hours) do
+		persisted_hours = persisted_hours + 1
+		local hn = tonumber(hk)
+		if hn and (not hr_min_seen or hn < hr_min_seen) then hr_min_seen = hn end
+	end
+
+	local total_cnt = 0
+	local dom_counts, cli_counts = {}, {}
+	local filtered_recent = {}
+	local last_ts_by_dom = {}
+
+	for _, rec in ipairs(st.recent) do
+		local rts = tonumber(rec.ts) or 0
+		if rts >= cutoff then
+			if #filtered_recent < limit then
+				-- Backfill feed name dynamically if feed was renamed
+				local item = {
+					ts = rts,
+					domain = rec.domain,
+					ip = rec.ip,
+					rule = rec.rule or rec.domain,
+					source = rec.source or "manual",
+					feed = rec.feed or "",
+					feed_name = rec.feed_name or "",
+					blocked_by = rec.blocked_by or "manual",
+					mode = rec.mode or "suffix",
+				}
+				if item.source == "feed" and item.feed ~= "" and feed_names[item.feed] and feed_names[item.feed] ~= "" then
+					item.feed_name = feed_names[item.feed]
+					item.blocked_by = feed_names[item.feed]
+				end
+				filtered_recent[#filtered_recent + 1] = item
+			end
+			if rec.domain and (not last_ts_by_dom[rec.domain] or rts > last_ts_by_dom[rec.domain]) then
+				last_ts_by_dom[rec.domain] = rts
+			end
+		end
+	end
+
+	local series = {}
+	if range == "1h" then
+		-- Fine 5-minute buckets over the last hour from recent entries
+		local bsz = 300
+		local b0 = math.floor((now - 3600 + bsz) / bsz) * bsz
+		local bmap = {}
+		for _, rec in ipairs(st.recent) do
+			local rts = tonumber(rec.ts) or 0
+			if rts >= cutoff then
+				local bk = math.floor(rts / bsz) * bsz
+				bmap[bk] = (bmap[bk] or 0) + 1
+				total_cnt = total_cnt + 1
+				if rec.domain then dom_counts[rec.domain] = (dom_counts[rec.domain] or 0) + 1 end
+				if rec.ip then cli_counts[rec.ip] = (cli_counts[rec.ip] or 0) + 1 end
+			end
+		end
+		-- If recent ring overflowed (>300 hits/hr), trust current hour bucket totals
+		local cur_hb = st.hours[tostring(cur_hr)]
+		if #st.recent >= MAX_RECENT_HITS and type(cur_hb) == "table" and (tonumber(cur_hb.total) or 0) > total_cnt then
+			total_cnt = tonumber(cur_hb.total) or total_cnt
+		end
+		for i = 0, 11 do
+			local bt = b0 + i * bsz
+			series[#series + 1] = { ts = bt, count = bmap[bt] or 0 }
+		end
+	else
+		local bucket_hours = 1
+		local num_buckets = 24
+		local start_hr = cur_hr - 23
+		if range == "7d" then
+			bucket_hours = 12
+			num_buckets = 14
+			start_hr = cur_hr - (num_buckets * bucket_hours) + 1
+		elseif range == "30d" then
+			bucket_hours = 24
+			num_buckets = 30
+			start_hr = cur_hr - (num_buckets * bucket_hours) + 1
+		elseif range == "all" then
+			bucket_hours = 24
+			local span_h = hr_min_seen and math.max(24, cur_hr - hr_min_seen + 1) or 24
+			num_buckets = math.min(60, math.max(1, math.ceil(span_h / 24)))
+			start_hr = cur_hr - (num_buckets * bucket_hours) + 1
+		end
+		local bmap = {}
+		for hk, hb in pairs(st.hours) do
+			local hn = tonumber(hk)
+			if hn and hn >= min_hr and hn <= cur_hr and type(hb) == "table" then
+				local ht = tonumber(hb.total) or 0
+				total_cnt = total_cnt + ht
+				local bi = math.floor((hn - start_hr) / bucket_hours)
+				if bi >= 0 and bi < num_buckets then
+					bmap[bi] = (bmap[bi] or 0) + ht
+				end
+				if type(hb.d) == "table" then
+					for dm, cnt in pairs(hb.d) do
+						dom_counts[dm] = (dom_counts[dm] or 0) + (tonumber(cnt) or 0)
+					end
+				end
+				if type(hb.c) == "table" then
+					for ip, cnt in pairs(hb.c) do
+						cli_counts[ip] = (cli_counts[ip] or 0) + (tonumber(cnt) or 0)
+					end
+				end
+			end
+		end
+		for bi = 0, num_buckets - 1 do
+			series[#series + 1] = { ts = (start_hr + bi * bucket_hours) * 3600, count = bmap[bi] or 0 }
+		end
+	end
+
+	local top_domains = {}
+	for dm, cnt in pairs(dom_counts) do
+		local attr = resolve_block_attr(d, feed_names, dm, sf_ok)
+		top_domains[#top_domains + 1] = {
+			domain = dm,
+			count = cnt,
+			rule = attr and attr.rule or dm,
+			source = attr and attr.source or "removed",
+			feed = attr and attr.feed or "",
+			feed_name = attr and attr.feed_name or "",
+			blocked_by = attr and attr.blocked_by or "removed",
+			mode = attr and attr.mode or "suffix",
+			last_ts = last_ts_by_dom[dm] or 0,
+		}
+	end
+	table.sort(top_domains, function(a, b)
+		if a.count ~= b.count then return a.count > b.count end
+		return (a.last_ts or 0) > (b.last_ts or 0)
+	end)
+	local out_doms = {}
+	for i = 1, math.min(20, #top_domains) do out_doms[i] = top_domains[i] end
+
+	local top_clients = {}
+	for ip, cnt in pairs(cli_counts) do
+		top_clients[#top_clients + 1] = { ip = ip, count = cnt }
+	end
+	table.sort(top_clients, function(a, b) return a.count > b.count end)
+	local out_cli = {}
+	for i = 1, math.min(10, #top_clients) do out_cli[i] = top_clients[i] end
+
+	return {
+		success = true,
+		running = true,
+		enabled = true,
+		feature_enabled = true,
+		range = range,
+		hits = filtered_recent,
+		top_domains = out_doms,
+		top_clients = out_cli,
+		series = series,
+		count = total_cnt,
+		persisted_hours = persisted_hours,
+		retention_days = pol.dnshits_days,
+		cached = fresh_cache,
+	}
 end
 
 function M.togglelog(on_)

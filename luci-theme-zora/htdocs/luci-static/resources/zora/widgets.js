@@ -99,6 +99,8 @@ return baseclass.extend({
 		inst.flowsMode = 'all';
 		inst.flowsFrozen = false;
 		inst.dnsTab = 'samples';
+		inst.dnsRange = '24h';
+		inst.dnsHitsView = 'top';
 		inst.editingGroupId = null;
 		inst._flowsSeq = 0;
 		inst._classifyTarget = null;
@@ -1843,7 +1845,11 @@ return baseclass.extend({
 
 		var samples = Array.isArray(d.samples) ? d.samples : [];
 		var hits = Array.isArray(d.hits) ? d.hits : [];
+		var topDomains = Array.isArray(d.top_domains) ? d.top_domains : [];
 		var topClients = Array.isArray(d.top_clients) ? d.top_clients : [];
+		var series = Array.isArray(d.series) ? d.series : [];
+		var curRange = d.range || this.dnsRange || '24h';
+		var retDays = Number(d.retention_days || 30);
 		var domRank = [];
 		var tabDataSig = '';
 		if (this.dnsTab === 'samples') {
@@ -1851,34 +1857,82 @@ return baseclass.extend({
 				return (s.host || '') + '~' + (s.ip || '') + '~' + (s.app || '') + '~' + fmtClockShort(s.ts);
 			}).join(',');
 		} else if (d.domain_log) {
-			var domCounts = {};
-			hits.forEach(function(h) {
-				if (!h || !h.domain) return;
-				domCounts[h.domain] = (domCounts[h.domain] || 0) + 1;
-			});
-			domRank = Object.keys(domCounts).map(function(k) {
-				return { domain: k, count: domCounts[k] };
-			}).sort(function(a, b) { return b.count - a.count; }).slice(0, 15);
-			tabDataSig = domRank.map(function(item) {
-				return item.domain + '~' + item.count;
-			}).join(',') + '##' + topClients.slice(0, 6).map(function(c) {
-				return (c.name || c.ip || '') + '~' + Number(c.count || 0);
-			}).join(',');
+			if (topDomains.length) {
+				domRank = topDomains.slice(0, 15);
+			} else {
+				var domCounts = {};
+				hits.forEach(function(h) {
+					if (!h || !h.domain) return;
+					if (!domCounts[h.domain]) {
+						domCounts[h.domain] = {
+							domain: h.domain,
+							count: 0,
+							rule: h.rule || h.domain,
+							source: h.source || 'manual',
+							blocked_by: h.blocked_by || '',
+							mode: h.mode || ''
+						};
+					}
+					domCounts[h.domain].count += 1;
+				});
+				domRank = Object.keys(domCounts).map(function(k) { return domCounts[k]; })
+					.sort(function(a, b) { return b.count - a.count; }).slice(0, 15);
+			}
+			tabDataSig = curRange + '|' + (this.dnsHitsView || 'top') + '|' +
+				series.map(function(b) { return Number(b.count || 0); }).join('.') + '|' +
+				domRank.map(function(item) {
+					return item.domain + '~' + item.count + '~' + (item.blocked_by || '') + '~' + (item.rule || '');
+				}).join(',') + '##' +
+				hits.slice(0, 25).map(function(h) {
+					return (h.ts || 0) + '~' + (h.domain || '') + '~' + (h.ip || '') + '~' + (h.blocked_by || '');
+				}).join(',') + '##' +
+				topClients.slice(0, 6).map(function(c) {
+					return (c.name || c.ip || '') + '~' + Number(c.count || 0);
+				}).join(',');
 		}
 
 		var drSig = [
 			lang,
 			this.dnsTab,
+			curRange,
+			this.dnsHitsView || 'top',
 			d.dnssec_proxy ? 1 : 0,
 			d.dns_learn_active ? 1 : 0,
 			d.dns_learn_reason || '',
 			Number(d.learned_count || 0),
 			d.domain_log ? 1 : 0,
 			Number(d.hit_count || hits.length),
+			retDays,
 			tabDataSig
 		].join('|');
 
 		var selfTab = this.dnsTab;
+		var selfHitsView = this.dnsHitsView || 'top';
+		var fmtRuleBadge = function(item) {
+			var src = item.source || 'manual';
+			var by = String(item.blocked_by || '').trim();
+			var rule = String(item.rule || item.domain || '').trim();
+			var isSuffix = (rule && item.domain && rule !== item.domain);
+			var label = '';
+			var cls = 'badge-pill';
+			if (src === 'feed') {
+				label = (en ? 'Feed: ' : '订阅: ') + (by || (item.feed ? ('#' + item.feed) : 'List'));
+				cls = 'badge-pill is-accent';
+			} else if (src === 'removed') {
+				label = en ? 'Removed rule' : '规则已移除';
+			} else {
+				label = by && by !== 'manual' ? ((en ? 'Manual: ' : '手动: ') + by.replace(/^manual:\s*/, '')) : (en ? 'Manual' : '手动规则');
+			}
+			var tip = label + (isSuffix ? (en ? (' (suffix match: ' + rule + ')') : ('（泛子域命中: ' + rule + '）')) : (item.mode === 'hosts' ? (en ? ' (exact hosts)' : '（精确 hosts）') : ''));
+			return '<span class="' + cls + '" style="max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;padding:1px 6px;" title="' + esc(tip) + '">' +
+				esc(label) + (isSuffix ? ' *' : '') + '</span>';
+		};
+		var fmtBucketTime = function(ts) {
+			var dt = new Date((Number(ts) || 0) * 1000);
+			var p = function(x) { return (x < 10 ? '0' : '') + x; };
+			if (curRange === '1h' || curRange === '24h') return p(dt.getHours()) + ':' + p(dt.getMinutes());
+			return p(dt.getMonth() + 1) + '-' + p(dt.getDate()) + (curRange === '7d' ? (' ' + p(dt.getHours()) + ':00') : '');
+		};
 		var patched = safeHtmlPatch(box, '_drSig', drSig, function() {
 			var dnssecOk = !!d.dnssec_proxy;
 			var learnOk = !!d.dns_learn_active;
@@ -1921,27 +1975,88 @@ return baseclass.extend({
 					}).join('') + '</div>';
 				}
 			} else {
-				if (!d.domain_log) {
+				if (d.feature_enabled === false) {
+					bodyHtml = '<div class="clients-empty">' + esc(en ? 'DNS Radar module is disabled in System → Modules.' : 'DNS 命中雷达已在「系统 → 功能模块」中停用') + '</div>';
+				} else if (!d.domain_log) {
 					bodyHtml = '<div class="zora-dr-off-box">' +
 						'<div class="zora-muted-note">' + (en ? 'Dnsmasq query log disabled (zero extra I/O)' : '未开启 Dnsmasq 查询日志（零额外 I/O 模式）') + '</div>' +
 						'<button type="button" class="btn-tactile" id="zora-dr-log-on">' + (en ? 'Enable Hit Stats' : '开启拦截统计') + '</button>' +
 					'</div>';
 				} else {
-					bodyHtml =
-						'<div class="zora-dr-hits-bar">' +
-							'<span class="zora-muted-note tabular">' + (en ? (Number(d.hit_count || hits.length) + ' hits') : ('近期命中 ' + Number(d.hit_count || hits.length) + ' 次')) + '</span>' +
-							'<button type="button" class="btn-ghost" id="zora-dr-log-off">' + (en ? 'Disable Stats' : '关闭统计') + '</button>' +
-						'</div>' +
-						(domRank.length ? '<div class="zora-dr-list">' + domRank.map(function(item) {
-							return '<div class="zora-audit-row">' +
-								'<span class="mono zora-audit-ip" title="' + esc(item.domain) + '">' + esc(item.domain) + '</span>' +
-								'<span class="badge-pill is-danger tabular">' + item.count + (en ? ' hits' : ' 次') + '</span>' +
+					var rangeBtns = [
+						{ k: '1h',  l: en ? '1h' : '1小时' },
+						{ k: '24h', l: en ? '24h' : '24小时' },
+						{ k: '7d',  l: en ? '7d' : '7天' },
+						{ k: '30d', l: en ? '30d' : '30天' },
+						{ k: 'all', l: en ? 'All' : '全部' }
+					].map(function(r) {
+						return '<button type="button" class="micro-pill is-xs' + (curRange === r.k ? ' is-active' : '') + '" data-dr-range="' + r.k + '">' + esc(r.l) + '</button>';
+					}).join('');
+					var viewBtns = [
+						{ k: 'top', l: en ? 'Top' : '排行' },
+						{ k: 'log', l: en ? 'Log' : '明细' }
+					].map(function(v) {
+						return '<button type="button" class="micro-pill is-xs' + (selfHitsView === v.k ? ' is-active' : '') + '" data-dr-view="' + v.k + '">' + esc(v.l) + '</button>';
+					}).join('');
+					var maxBar = 1;
+					for (var bi = 0; bi < series.length; bi++) {
+						var bc = Number(series[bi].count || 0);
+						if (bc > maxBar) maxBar = bc;
+					}
+					var trendHtml = series.length ? (
+						'<div class="zora-dr-trend" style="display:flex;align-items:flex-end;gap:2px;height:28px;margin:4px 0 8px;padding:3px 4px;border-radius:8px;background:var(--surface-sunk,rgba(128,128,128,0.08));">' +
+						series.map(function(b) {
+							var c = Number(b.count || 0);
+							var hPct = c > 0 ? Math.max(12, Math.round((c / maxBar) * 100)) : 4;
+							var barCol = c > 0 ? 'var(--danger, #e5484d)' : 'var(--border-subtle, rgba(128,128,128,0.22))';
+							var tip = fmtBucketTime(b.ts) + ' · ' + c + (en ? ' hits' : ' 次拦截');
+							return '<span title="' + esc(tip) + '" style="flex:1;min-width:2px;height:' + hPct + '%;background:' + barCol + ';border-radius:2px;opacity:' + (c > 0 ? '0.88' : '0.45') + ';transition:height 0.18s ease;"></span>';
+						}).join('') +
+						'</div>'
+					) : '';
+					var listHtml = '';
+					if (selfHitsView === 'log') {
+						listHtml = hits.length ? '<div class="zora-dr-list">' + hits.slice(0, 25).map(function(h) {
+							var dt = new Date((Number(h.ts) || 0) * 1000);
+							var p = function(x) { return (x < 10 ? '0' : '') + x; };
+							var tsTxt = (curRange === '1h' || curRange === '24h')
+								? (p(dt.getHours()) + ':' + p(dt.getMinutes()) + ':' + p(dt.getSeconds()))
+								: (p(dt.getMonth() + 1) + '-' + p(dt.getDate()) + ' ' + p(dt.getHours()) + ':' + p(dt.getMinutes()));
+							var cliLbl = stripEmoji(h.name) || h.ip || '-';
+							return '<div class="zora-audit-row" style="gap:6px;">' +
+								'<span class="zora-audit-time mono tabular" style="flex-shrink:0;">' + esc(tsTxt) + '</span>' +
+								'<span class="mono zora-audit-ip" style="min-width:0;flex:1;" title="' + esc((h.domain || '') + ' ← ' + (h.ip || '')) + '">' + esc(h.domain || '-') + '</span>' +
+								fmtRuleBadge(h) +
+								'<span class="zora-muted-note mono" style="max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;flex-shrink:0;" title="' + esc(cliLbl + ' (' + (h.ip || '') + ')') + '">' + esc(cliLbl) + '</span>' +
+								'<button type="button" class="btn-ghost is-xs is-bare is-ok-txt" data-dr-allow="' + esc(h.domain || '') + '" style="flex-shrink:0;" title="' + esc(zi18n.t('dom.allow_title', { domain: h.domain || '' })) + '">' + esc(zi18n.t('dom.allow')) + '</button>' +
+							'</div>';
+						}).join('') + '</div>' : '<div class="clients-empty">' + (en ? 'No blocked hits in this window' : '当前时间窗口内暂无拦截明细') + '</div>';
+					} else {
+						listHtml = domRank.length ? '<div class="zora-dr-list">' + domRank.map(function(item) {
+							return '<div class="zora-audit-row" style="gap:6px;">' +
+								'<span class="mono zora-audit-ip" style="min-width:0;flex:1;" title="' + esc(item.domain + (item.rule && item.rule !== item.domain ? ('\nrule: ' + item.rule) : '')) + '">' + esc(item.domain) + '</span>' +
+								fmtRuleBadge(item) +
+								'<span class="badge-pill is-danger tabular" style="flex-shrink:0;">' + item.count + (en ? ' hits' : ' 次') + '</span>' +
 								'<button type="button" class="btn-ghost is-xs is-bare is-ok-txt" data-dr-allow="' + esc(item.domain) + '" style="flex-shrink:0;" title="' + esc(zi18n.t('dom.allow_title', { domain: item.domain })) + '">' + esc(zi18n.t('dom.allow')) + '</button>' +
 							'</div>';
-						}).join('') + '</div>' : '<div class="clients-empty">' + (en ? 'Query log enabled; no blocklist hits yet' : '已开启日志，近期暂无黑名单域名命中') + '</div>') +
+						}).join('') + '</div>' : '<div class="clients-empty">' + (en ? 'Query log enabled; no blocklist hits in this window' : '已开启日志，当前窗口暂无黑名单域名命中') + '</div>';
+					}
+					bodyHtml =
+						'<div class="zora-dr-hits-bar" style="flex-wrap:wrap;gap:6px;">' +
+							'<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">' + rangeBtns + '</div>' +
+							'<div style="display:flex;align-items:center;gap:4px;">' + viewBtns +
+								'<button type="button" class="btn-ghost is-xs" id="zora-dr-log-off">' + (en ? 'Disable' : '关闭统计') + '</button>' +
+							'</div>' +
+						'</div>' +
+						'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;">' +
+							'<span class="zora-muted-note tabular">' + esc(en ? (Number(d.hit_count || hits.length) + ' hits · persisted ' + retDays + 'd') : ('命中 ' + Number(d.hit_count || hits.length) + ' 次 · 持久化 ' + retDays + ' 天')) + '</span>' +
+							'<span class="zora-muted-note" style="font-size:10.5px;">' + esc(en ? '* = subdomain suffix rule' : '* 表示泛子域规则命中') + '</span>' +
+						'</div>' +
+						trendHtml +
+						listHtml +
 						(topClients.length ? (
 							'<div style="margin-top:8px;">' +
-								'<div class="zora-field-label">' + (en ? 'Top Querying Clients' : '高频查询终端') + '</div>' +
+								'<div class="zora-field-label">' + (en ? 'Top Blocked Clients' : '高频拦截终端') + '</div>' +
 								'<div class="zora-chip-list">' + topClients.slice(0, 6).map(function(c) {
 									var lbl = stripEmoji(c.name) || c.ip || '-';
 									return '<span class="zora-chip mono">' + esc(lbl) + ' · ' + Number(c.count || 0) + '</span>';
@@ -1957,6 +2072,25 @@ return baseclass.extend({
 		if (!patched) return;
 
 		var self2 = this;
+		box.querySelectorAll('[data-dr-range]').forEach(function(btn) {
+			btn.addEventListener('click', function() {
+				var rng = btn.getAttribute('data-dr-range') || '24h';
+				self2.dnsRange = rng;
+				btn.disabled = true;
+				safeCall(zrpc.callDnsRadar(rng)).then(function(res) {
+					if (res && res.success !== false) {
+						self2.data.dns_radar = res;
+						self2.updateDnsRadar();
+					}
+				}).finally(function() { btn.disabled = false; });
+			});
+		});
+		box.querySelectorAll('[data-dr-view]').forEach(function(btn) {
+			btn.addEventListener('click', function() {
+				self2.dnsHitsView = btn.getAttribute('data-dr-view') || 'top';
+				self2.updateDnsRadar();
+			});
+		});
 		box.querySelectorAll('[data-dr-block]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
 				var dom = btn.getAttribute('data-dr-block');
@@ -1964,7 +2098,7 @@ return baseclass.extend({
 				btn.disabled = true;
 				zrpc.callDomainAdd(dom).then(function() {
 					toast((en ? 'Blocked domain ' : '已拦截域名 ') + dom, 'ok');
-					return safeCall(zrpc.callDnsRadar());
+					return safeCall(zrpc.callDnsRadar(self2.dnsRange || '24h'));
 				}).then(function(res) {
 					if (res && res.success !== false) {
 						self2.data.dns_radar = res;
@@ -1984,7 +2118,7 @@ return baseclass.extend({
 				btn.disabled = true;
 				zrpc.callDomainAllow(dom, 'unblocked from hits').then(function() {
 					toast(zi18n.t('dom.toast_allowed', { domain: dom }), 'ok');
-					return safeCall(zrpc.callDnsRadar());
+					return safeCall(zrpc.callDnsRadar(self2.dnsRange || '24h'));
 				}).then(function(res) {
 					if (res && res.success !== false) {
 						self2.data.dns_radar = res;
@@ -2003,7 +2137,7 @@ return baseclass.extend({
 				onBtn.disabled = true;
 				zrpc.callDomainToggleLog('1').then(function() {
 					toast(en ? 'Enabled Dnsmasq block hit stats' : '已开启 Dnsmasq 拦截命中统计', 'ok');
-					return safeCall(zrpc.callDnsRadar());
+					return safeCall(zrpc.callDnsRadar(self2.dnsRange || '24h'));
 				}).then(function(res) {
 					if (res && res.success !== false) {
 						self2.data.dns_radar = res;
@@ -2022,7 +2156,7 @@ return baseclass.extend({
 				offBtn.disabled = true;
 				zrpc.callDomainToggleLog('0').then(function() {
 					toast(en ? 'Disabled Dnsmasq query log (zero I/O)' : '已关闭 Dnsmasq 查询日志（零 I/O 模式）', 'ok');
-					return safeCall(zrpc.callDnsRadar());
+					return safeCall(zrpc.callDnsRadar(self2.dnsRange || '24h'));
 				}).then(function(res) {
 					if (res && res.success !== false) {
 						self2.data.dns_radar = res;

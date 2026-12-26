@@ -2148,15 +2148,18 @@ end
 
 -- ---------- 7. Module #6: DNS Radar & Passive Learning ----------
 
-local function build_dnsradar(caps)
+local function build_dnsradar(caps, range)
 	local feat = (caps and caps.features) or (jsonm.load_features and jsonm.load_features(sdir())) or nil
 	if feat and feat.dns_radar == false then
 		return ok({
 			feature_enabled = false,
 			domain_log = false,
+			range = tostring(range or "24h"),
 			hits = {},
+			top_domains = {},
 			hit_count = 0,
 			top_clients = {},
+			series = {},
 			dns_learn_active = false,
 			dns_learn_reason = "DNS 命中雷达已在功能模块中关闭",
 			learned_count = 0,
@@ -2164,8 +2167,10 @@ local function build_dnsradar(caps)
 			dnssec_proxy = false,
 		})
 	end
-	local dh = (D.domain_hits and D.domain_hits(30)) or { enabled = false, count = 0, hits = {} }
+	local dh = (D.domain_hits and D.domain_hits(40, range or "24h")) or { enabled = false, count = 0, hits = {}, top_domains = {}, top_clients = {}, series = {} }
 	local hits = type(dh.hits) == "table" and dh.hits or {}
+	local top_domains = type(dh.top_domains) == "table" and dh.top_domains or {}
+	local series = type(dh.series) == "table" and dh.series or {}
 
 	local devs = D.collect_devices_lite and D.collect_devices_lite() or {}
 	local dev_by_ip = {}
@@ -2173,24 +2178,41 @@ local function build_dnsradar(caps)
 		if dv.ip then dev_by_ip[dv.ip] = dv end
 	end
 
-	local cli_map = {}
-	for _, h in ipairs(hits) do
-		if h.ip and h.ip ~= "" then
-			cli_map[h.ip] = (cli_map[h.ip] or 0) + 1
-		end
-	end
 	local cli_arr = {}
-	for ip, cnt in pairs(cli_map) do
-		local dv = dev_by_ip[ip]
-		cli_arr[#cli_arr + 1] = {
-			ip = ip,
-			count = cnt,
-			name = (dv and (dv.host or dv.vendor)) or "",
-		}
+	if type(dh.top_clients) == "table" and #dh.top_clients > 0 then
+		for _, c in ipairs(dh.top_clients) do
+			local dv = c.ip and dev_by_ip[c.ip] or nil
+			cli_arr[#cli_arr + 1] = {
+				ip = c.ip,
+				count = tonumber(c.count) or 0,
+				name = (dv and (dv.host or dv.vendor)) or "",
+			}
+		end
+	else
+		local cli_map = {}
+		for _, h in ipairs(hits) do
+			if h.ip and h.ip ~= "" then
+				cli_map[h.ip] = (cli_map[h.ip] or 0) + 1
+			end
+		end
+		for ip, cnt in pairs(cli_map) do
+			local dv = dev_by_ip[ip]
+			cli_arr[#cli_arr + 1] = {
+				ip = ip,
+				count = cnt,
+				name = (dv and (dv.host or dv.vendor)) or "",
+			}
+		end
+		table.sort(cli_arr, function(a, b) return a.count > b.count end)
 	end
-	table.sort(cli_arr, function(a, b) return a.count > b.count end)
 	local top_clients = {}
 	for i = 1, math.min(10, #cli_arr) do top_clients[i] = cli_arr[i] end
+
+	-- Enrich recent hit entries with device display name
+	for _, h in ipairs(hits) do
+		local dv = h.ip and dev_by_ip[h.ip] or nil
+		if dv then h.name = dv.host or dv.vendor or "" end
+	end
 
 	local dns_ips = load_json_map(PATHS.DNS_IPS, function() return {} end)
 	local learned_count = 0
@@ -2229,10 +2251,16 @@ local function build_dnsradar(caps)
 	end
 
 	return ok({
+		feature_enabled = true,
 		domain_log = dh.enabled and true or false,
+		range = dh.range or tostring(range or "24h"),
 		hits = hits,
+		top_domains = top_domains,
 		hit_count = tonumber(dh.count) or #hits,
 		top_clients = top_clients,
+		series = series,
+		persisted_hours = tonumber(dh.persisted_hours) or 0,
+		retention_days = tonumber(dh.retention_days) or 30,
 		dns_learn_active = caps.dns_learn and true or false,
 		dns_learn_reason = caps.dns_learn_reason or "",
 		learned_count = learned_count,
@@ -2241,8 +2269,8 @@ local function build_dnsradar(caps)
 	})
 end
 
-function M.dnsradar()
-	return build_dnsradar(M.capabilities(false))
+function M.dnsradar(range)
+	return build_dnsradar(M.capabilities(false), range)
 end
 
 function M.devicetimeline()
@@ -2396,6 +2424,11 @@ local function storage_paths()
 			sd .. "/block-audit.log",
 		},
 		evlog_tmpfs = { D.EVLOG_FILE or (td .. "/zora-events.log") },
+		dnshits_flash = { D.DNSHITS_FILE or (sd .. "/dnshits.json") },
+		dnshits_tmpfs = {
+			td .. "/zora-dnshits-cursor.json",
+			td .. "/zora-dnshits-cache.json",
+		},
 		legacy_flash = {
 			sd .. "/fakeip.json",
 			sd .. "/ct_seen.json",
@@ -2562,6 +2595,20 @@ function M.storagestatus()
 		files = ev_tf,
 	}
 
+	-- 7.5. dnshits
+	local dh_f, dh_ff = sum_path_list(sp.dnshits_flash, seen_flash)
+	local dh_t, dh_tf = sum_path_list(sp.dnshits_tmpfs, seen_tmpfs)
+	items[#items + 1] = {
+		id = "dnshits",
+		location = "flash+tmpfs",
+		flash_bytes = dh_f,
+		tmpfs_bytes = dh_t,
+		bytes = dh_f + dh_t,
+		retention = string.format("%dd hourly + 300 recent", pol.dnshits_days or 30),
+		cleanable = true,
+		files = merge_file_lists(dh_ff, dh_tf),
+	}
+
 	-- 8. legacy (only included when obsolete remnants exist with > 0 bytes)
 	local lg_f, lg_ff = sum_path_list(sp.legacy_flash, seen_flash)
 	if lg_f > 0 then
@@ -2696,6 +2743,10 @@ function M.storagepolicyset(payload)
 		local ok_ev, res_ev = pcall(D.evlog_apply_policy)
 		if not ok_ev or res_ev == false then warnings[#warnings + 1] = "evlog" end
 	end
+	if D.dnshits_apply_policy then
+		local ok_dh, res_dh = pcall(D.dnshits_apply_policy)
+		if not ok_dh or res_dh == false then warnings[#warnings + 1] = "dnshits" end
+	end
 	local cap_b = pol.log_max_kb * 1024
 	if not trim_text_log_cap(sp.loginlog_flash and sp.loginlog_flash[1], 5000, cap_b) then warnings[#warnings + 1] = "login_log" end
 	if not trim_text_log_cap(sp.loginlog_flash and sp.loginlog_flash[2], 1000, cap_b) then warnings[#warnings + 1] = "audit_log" end
@@ -2801,6 +2852,17 @@ function M.storageclean(target, confirm)
 			end
 		end
 		local b2 = sum_path_list(sp.evlog_tmpfs) or 0
+		return ok({ ok = true, target = target, cleaned = true, freed_bytes = math.max(0, b1 - b2) })
+
+	elseif target == "dnshits" then
+		local b1 = (sum_path_list(sp.dnshits_flash) or 0) + (sum_path_list(sp.dnshits_tmpfs) or 0)
+		if D.dnshits_clear then
+			pcall(D.dnshits_clear)
+		else
+			remove_list(sp.dnshits_flash)
+			remove_list(sp.dnshits_tmpfs)
+		end
+		local b2 = (sum_path_list(sp.dnshits_flash) or 0) + (sum_path_list(sp.dnshits_tmpfs) or 0)
 		return ok({ ok = true, target = target, cleaned = true, freed_bytes = math.max(0, b1 - b2) })
 
 	elseif target == "legacy" then

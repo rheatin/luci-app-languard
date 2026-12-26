@@ -67,7 +67,7 @@ if arg[1] == "list" then
 		devmerge    = { mac = "", into = "" },
 		devunmerge  = { mac = "" },
 		domainlist  = { q = "" },
-		domainhits  = { limit = "" },
+		domainhits  = { limit = "", range = "" },
 		domaintogglelog = { on_ = "" },
 		domainadd   = { name = "", note = "" },
 		domaindel   = { name = "" },
@@ -159,7 +159,7 @@ if arg[1] == "list" then
 		wanpulse         = {},
 		wanpulsesample   = {},
 		ingressradar     = {},
-		dnsradar         = {},
+		dnsradar         = { range = "" },
 		proxymap         = {},
 		proxyselect      = { group = "", node = "" },
 		devicetimeline   = {},
@@ -3906,6 +3906,8 @@ domm = require "zora.domains"
 domm.setup({
 	STATE_DIR = STATE_DIR,
 	domain_file = DOMAIN_FILE, hosts = DOMAIN_HOSTS,
+	dnshits_file = STATE_DIR .. "/dnshits.json",
+	feeds_file = FEEDS_FILE,
 	load_json_map = function(a, b) return load_json_map(a, b) end,
 	save_json_map = function(a, b) return save_json_map(a, b) end,
 })
@@ -5972,6 +5974,9 @@ function methods.tick(now)
 	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
 	if not feat_t or feat_t.adblock ~= false then
 		pcall(domm.check_resume, now)
+		if not feat_t or feat_t.dns_radar ~= false then
+			pcall(domm.collect_hits, now)
+		end
 	end
 	local ff = (not feat_t or feat_t.feeds ~= false) and refresh_due_feeds(now) or nil
 	local arp = check_arp_changes(now)
@@ -6555,6 +6560,7 @@ do
 		LOGIN_LOG = LOG_FILE,
 		PENDING_FILE = PENDING_FILE,
 		DOMAIN_FILE = DOMAIN_FILE,
+		DNSHITS_FILE = STATE_DIR .. "/dnshits.json",
 		GROUPS_FILE = GROUPS_FILE,
 		load_json_map = load_json_map,
 		save_json_map = save_json_map,
@@ -6563,7 +6569,9 @@ do
 		ip_alias = function(apps, ip) return IDX.ip_alias(apps, ip) end,
 		collect_devices_lite = function() return IDX.collect_devices_lite() end,
 		geo_lookup = function(ip) return geo_lookup(ip) end,
-		domain_hits = function(lim) return domm.hits(lim) end,
+		domain_hits = function(lim, rng) return domm.hits(lim, rng) end,
+		dnshits_apply_policy = function() return domm.apply_storage_policy and domm.apply_storage_policy() end,
+		dnshits_clear = function() return domm.clear_hits and domm.clear_hits() end,
 		group_list = function() return methods.grouplist() end,
 		port_list = function() return methods.portlist() end,
 		port_presets = function() return methods.portpresets() end,
@@ -6867,7 +6875,7 @@ local HANDLERS = {
 	devmerge           = { f = function() return methods.devmerge(req.mac, req.into) end, audit = "action" },
 	devunmerge         = { f = function() return methods.devunmerge(req.mac) end, audit = "action" },
 	domainlist         = { f = function() return methods.domainlist(req.q) end, arrays = { "domains", "items", "allow" } },
-	domainhits         = { f = function() return methods.domainhits(req.limit) end, arrays = { "hits" } },
+	domainhits         = { f = function() return methods.domainhits(req.limit, req.range) end, arrays = { "hits", "top_domains", "top_clients", "series" } },
 	domaintogglelog    = { f = function() return methods.domaintogglelog(req.on_) end, audit = "action" },
 	domainadd          = { f = function() return methods.domainadd(req.name, req.note) end, audit = "action" },
 	domaindel          = { f = function() return methods.domaindel(req.name) end, audit = "action" },
@@ -6912,7 +6920,7 @@ local HANDLERS = {
 	wanpulse           = { f = function() return IDX.modules.wanpulse() end, arrays = { "samples", "ip_changes" } },
 	wanpulsesample     = { f = function() return methods.wanpulsesample() end, audit = "daemon" },
 	ingressradar       = { f = function() return IDX.modules.ingressradar() end, arrays = { "countries", "recent_blocks", "pending" } },
-	dnsradar           = { f = function() return IDX.modules.dnsradar() end, arrays = { "hits", "top_clients", "samples" } },
+	dnsradar           = { f = function() return IDX.modules.dnsradar(req.range) end, arrays = { "hits", "top_clients", "top_domains", "series", "samples" } },
 	proxymap           = { f = function() return IDX.modules.proxymap() end, arrays = { "egress_nodes", "egress_regions", "trusted_proxies", "attack_countries", "peers", "allowed_ips", "addresses", "regions", "groups", "top_hosts", "nodes", "sample_hosts" } },
 	proxyselect        = { f = function() return IDX.modules.proxyselect(req.group, req.node) end, audit = "action" },
 	devicetimeline     = { f = function() return IDX.presence and IDX.presence.view() or err("presence module missing") end, arrays = { "devices", "slots", "events" } },

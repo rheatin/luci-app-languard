@@ -97,6 +97,7 @@ M.STORAGE_POLICY_DEFAULTS = {
 	ledger_days     = 35,
 	app_days        = 7,
 	presence_days   = 7,
+	dnshits_days    = 30,
 	log_max_kb      = 256,
 	evlog_max_lines = 800,
 }
@@ -108,6 +109,7 @@ local POLICY_BOUNDS = {
 	ledger_days     = { 7, 365 },
 	app_days        = { 3, 365 },
 	presence_days   = { 1, 365 },
+	dnshits_days    = { 1, 365 },
 	log_max_kb      = { 64, 16384 },
 	evlog_max_lines = { 200, 20000 },
 }

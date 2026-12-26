@@ -133,6 +133,7 @@ function getStorageItemMeta(id) {
 		audit:            { name: L('安全与登录日志', 'Security & Login Logs'), desc: L('登录审计、封禁记录与攻击来源统计', 'Login audit, ban history, and attack sources') },
 		block_audit:      { name: L('安全与登录日志', 'Security & Login Logs'), desc: L('登录审计、封禁记录与攻击来源统计', 'Login audit, ban history, and attack sources') },
 		evlog:            { name: L('运行事件日志', 'Runtime Event Log'),   desc: L('守护进程调度与系统运行事件记录', 'Daemon scheduling and runtime event log') },
+		dnshits:          { name: L('DNS 拦截历史', 'DNS Block History'),   desc: L('按小时聚合的持久化 DNS 拦截趋势与明细', 'Persistent hourly DNS block history and recent hits') },
 		event_log:        { name: L('运行事件日志', 'Runtime Event Log'),   desc: L('守护进程调度与系统运行事件记录', 'Daemon scheduling and runtime event log') },
 		events:           { name: L('运行事件日志', 'Runtime Event Log'),   desc: L('守护进程调度与系统运行事件记录', 'Daemon scheduling and runtime event log') },
 		runtime_log:      { name: L('运行事件日志', 'Runtime Event Log'),   desc: L('守护进程调度与系统运行事件记录', 'Daemon scheduling and runtime event log') },
@@ -3990,22 +3991,6 @@ return baseclass.extend({
 							'</div>' +
 						'</div>' +
 					'</article>' +
-				'</div>' +
-
-				/* Right Column Stack: Diagnostics + Storage & Data + Backup & Restore */
-				'<div class="zora-settings-stack">' +
-					'<article class="bento-card zora-set-card">' +
-						'<div class="card-head">' +
-							'<div><h2 class="card-title">' + esc(L('网络诊断', 'Diagnostics')) + '</h2><p class="zora-card-desc">' + esc(L('Fullcone STUN NAT 探测与流量统计计数器重置', 'Fullcone STUN NAT probe and traffic counter reset')) + '</p></div>' +
-						'</div>' +
-						'<div class="zora-set-stack">' +
-							'<div class="zora-btn-row">' +
-								'<button type="button" class="btn-tactile" id="zora-sys-stun">' + esc(L('STUN 探测', 'Run STUN Check')) + '</button>' +
-								'<button type="button" class="btn-ghost is-danger-txt" id="zora-sys-tr-reset">' + esc(L('重置流量统计', 'Reset Traffic Stats')) + '</button>' +
-							'</div>' +
-							'<div id="zora-sys-stun-out" class="zora-muted-note mono"></div>' +
-						'</div>' +
-					'</article>' +
 
 					'<article class="bento-card zora-set-card" id="zora-sys-features-card">' +
 						(function() {
@@ -4053,6 +4038,22 @@ return baseclass.extend({
 						})() +
 					'</article>' +
 
+					'<article class="bento-card zora-set-card">' +
+						'<div class="card-head">' +
+							'<div><h2 class="card-title">' + esc(L('网络诊断', 'Diagnostics')) + '</h2><p class="zora-card-desc">' + esc(L('Fullcone STUN NAT 探测与流量统计计数器重置', 'Fullcone STUN NAT probe and traffic counter reset')) + '</p></div>' +
+						'</div>' +
+						'<div class="zora-set-stack">' +
+							'<div class="zora-btn-row">' +
+								'<button type="button" class="btn-tactile" id="zora-sys-stun">' + esc(L('STUN 探测', 'Run STUN Check')) + '</button>' +
+								'<button type="button" class="btn-ghost is-danger-txt" id="zora-sys-tr-reset">' + esc(L('重置流量统计', 'Reset Traffic Stats')) + '</button>' +
+							'</div>' +
+							'<div id="zora-sys-stun-out" class="zora-muted-note mono"></div>' +
+						'</div>' +
+					'</article>' +
+				'</div>' +
+
+				/* Right Column Stack: Storage & Data + Backup & Restore (balanced with left column) */
+				'<div class="zora-settings-stack">' +
 					'<article class="bento-card zora-set-card" id="zora-sys-storage-card">' +
 						'<div class="card-head">' +
 							'<div style="min-width:0;flex:1;">' +
@@ -4072,6 +4073,7 @@ return baseclass.extend({
 							var pld = pol.ledger_days || 35;
 							var pap = pol.app_days || 7;
 							var ppr = pol.presence_days || 7;
+							var pdh = pol.dnshits_days || 30;
 							var pkb = pol.log_max_kb || 256;
 							var pev = pol.evlog_max_lines || 800;
 							return '<div class="zora-st-policy-box" id="zora-st-policy-box">' +
@@ -4091,6 +4093,7 @@ return baseclass.extend({
 									'<label class="zora-field"><span>' + esc(L('代理账本日明细 (7–365 天)', 'Proxy Ledger Daily (7–365d)')) + '</span><input type="number" class="zora-input tabular" id="zora-sp-ld" min="7" max="365" value="' + esc(pld) + '"></label>' +
 									'<label class="zora-field"><span>' + esc(L('应用/设备统计 (3–365 天)', 'App & Device Stats (3–365d)')) + '</span><input type="number" class="zora-input tabular" id="zora-sp-app" min="3" max="365" value="' + esc(pap) + '"></label>' +
 									'<label class="zora-field"><span>' + esc(L('离线终端记录 (1–365 天)', 'Offline Presence (1–365d)')) + '</span><input type="number" class="zora-input tabular" id="zora-sp-pr" min="1" max="365" value="' + esc(ppr) + '"></label>' +
+									'<label class="zora-field"><span>' + esc(L('DNS 拦截历史 (1–365 天)', 'DNS Block History (1–365d)')) + '</span><input type="number" class="zora-input tabular" id="zora-sp-dh" min="1" max="365" value="' + esc(pdh) + '"></label>' +
 									'<label class="zora-field"><span>' + esc(L('日志回滚上限 (64–16384 KB)', 'Log Rollover Cap (64–16384 KB)')) + '</span><input type="number" class="zora-input tabular" id="zora-sp-kb" min="64" max="16384" step="64" value="' + esc(pkb) + '"></label>' +
 									'<label class="zora-field"><span>' + esc(L('事件日志条数上限 (200–20000)', 'Event Log Max Lines (200–20000)')) + '</span><input type="number" class="zora-input tabular" id="zora-sp-ev" min="200" max="20000" step="100" value="' + esc(pev) + '"></label>' +
 								'</div>' +
@@ -4410,10 +4413,10 @@ return baseclass.extend({
 		var stPolicyBox = document.getElementById('zora-st-policy-box');
 		if (stPolicyBox) {
 			var ST_PRESETS = {
-				lite:     { label: L('省空间', 'Compact'),    '1m': 2,  '1h': 14,  '1d': 30,  ld: 14,  app: 3,   pr: 3,   kb: 128,  ev: 400 },
-				balanced: { label: L('均衡 (默认)', 'Balanced'), '1m': 7,  '1h': 30,  '1d': 90,  ld: 35,  app: 7,   pr: 7,   kb: 256,  ev: 800 },
-				halfyear: { label: L('半年归档', '6 Months'),   '1m': 30, '1h': 180, '1d': 365, ld: 180, app: 180, pr: 180, kb: 2048, ev: 3000 },
-				year:     { label: L('年度满配', '1 Year+'),    '1m': 60, '1h': 365, '1d': 730, ld: 365, app: 365, pr: 365, kb: 8192, ev: 10000 }
+				lite:     { label: L('省空间', 'Compact'),    '1m': 2,  '1h': 14,  '1d': 30,  ld: 14,  app: 3,   pr: 3,   dh: 7,   kb: 128,  ev: 400 },
+				balanced: { label: L('均衡 (默认)', 'Balanced'), '1m': 7,  '1h': 30,  '1d': 90,  ld: 35,  app: 7,   pr: 7,   dh: 30,  kb: 256,  ev: 800 },
+				halfyear: { label: L('半年归档', '6 Months'),   '1m': 30, '1h': 180, '1d': 365, ld: 180, app: 180, pr: 180, dh: 180, kb: 2048, ev: 3000 },
+				year:     { label: L('年度满配', '1 Year+'),    '1m': 60, '1h': 365, '1d': 730, ld: 365, app: 365, pr: 365, dh: 365, kb: 8192, ev: 10000 }
 			};
 			var setSpVal = function(id, v) {
 				var el = document.getElementById(id);
@@ -4427,12 +4430,13 @@ return baseclass.extend({
 					ld:   Number((document.getElementById('zora-sp-ld') || {}).value),
 					app:  Number((document.getElementById('zora-sp-app') || {}).value),
 					pr:   Number((document.getElementById('zora-sp-pr') || {}).value),
+					dh:   Number((document.getElementById('zora-sp-dh') || {}).value),
 					kb:   Number((document.getElementById('zora-sp-kb') || {}).value),
 					ev:   Number((document.getElementById('zora-sp-ev') || {}).value)
 				};
 				stPolicyBox.querySelectorAll('[data-st-preset]').forEach(function(b) {
 					var p = ST_PRESETS[b.getAttribute('data-st-preset')];
-					var match = !!(p && cur['1m'] === p['1m'] && cur['1h'] === p['1h'] && cur['1d'] === p['1d'] && cur.ld === p.ld && cur.app === p.app && cur.pr === p.pr && cur.kb === p.kb && cur.ev === p.ev);
+					var match = !!(p && cur['1m'] === p['1m'] && cur['1h'] === p['1h'] && cur['1d'] === p['1d'] && cur.ld === p.ld && cur.app === p.app && cur.pr === p.pr && cur.dh === p.dh && cur.kb === p.kb && cur.ev === p.ev);
 					b.classList.toggle('is-active', match);
 					b.setAttribute('aria-pressed', match ? 'true' : 'false');
 				});
@@ -4448,6 +4452,7 @@ return baseclass.extend({
 					setSpVal('zora-sp-ld', p.ld);
 					setSpVal('zora-sp-app', p.app);
 					setSpVal('zora-sp-pr', p.pr);
+					setSpVal('zora-sp-dh', p.dh);
 					setSpVal('zora-sp-kb', p.kb);
 					setSpVal('zora-sp-ev', p.ev);
 					syncPresetHighlight();
@@ -4467,6 +4472,7 @@ return baseclass.extend({
 						{ id: 'zora-sp-ld',  key: 'ledger_days',     min: 7,   max: 365,   label: L('代理节点账本', 'Proxy Ledger') },
 						{ id: 'zora-sp-app', key: 'app_days',        min: 3,   max: 365,   label: L('应用识别历史', 'App History') },
 						{ id: 'zora-sp-pr',  key: 'presence_days',   min: 1,   max: 365,   label: L('在线状态记录', 'Presence History') },
+						{ id: 'zora-sp-dh',  key: 'dnshits_days',    min: 1,   max: 365,   label: L('DNS 拦截历史', 'DNS Block History') },
 						{ id: 'zora-sp-kb',  key: 'log_max_kb',      min: 64,  max: 16384, label: L('单日志上限 (KB)', 'Log Cap (KB)') },
 						{ id: 'zora-sp-ev',  key: 'evlog_max_lines', min: 200, max: 20000, label: L('运行日志条数', 'Event Log Lines') }
 					];
@@ -4492,6 +4498,7 @@ return baseclass.extend({
 						setSpVal('zora-sp-ld', pol.ledger_days);
 						setSpVal('zora-sp-app', pol.app_days);
 						setSpVal('zora-sp-pr', pol.presence_days);
+						setSpVal('zora-sp-dh', pol.dnshits_days);
 						setSpVal('zora-sp-kb', pol.log_max_kb);
 						setSpVal('zora-sp-ev', pol.evlog_max_lines);
 						syncPresetHighlight();
