@@ -548,6 +548,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
@@ -559,29 +564,104 @@ jobs:
           find artifacts -type f -exec cp {} dist/ \;
           ls -lh dist/
 
+      - name: Generate release changelog
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          out = pathlib.Path("release_notes.md")
+
+          def extract_changelog(path, ref):
+              if not path.is_file():
+                  return None
+              bare = ref[1:] if ref.startswith(("v", "V")) else ref
+              pat = re.compile(rf"^##\s+\[?[vV]?{re.escape(bare)}\]?(?:\s|$|[-–—(])")
+              lines = path.read_text(encoding="utf-8").splitlines()
+              for i, line in enumerate(lines):
+                  if pat.match(line):
+                      end = len(lines)
+                      for j in range(i + 1, len(lines)):
+                          if lines[j].startswith("## "):
+                              end = j
+                              break
+                      return "\n".join(lines[i:end]).strip() + "\n"
+              return None
+
+          def run_git(*args):
+              r = subprocess.run(["git", *args], capture_output=True, text=True)
+              return r.stdout.strip() if r.returncode == 0 else ""
+
+          verbatim = extract_changelog(pathlib.Path("CHANGELOG.md"), tag)
+          if verbatim:
+              out.write_text(verbatim, encoding="utf-8")
+              raise SystemExit(0)
+
+          tags = [t for t in run_git("tag", "--sort=-v:refname", "--merged", tag).splitlines() if t.startswith("v")]
+          prev = ""
+          if tag in tags:
+              idx = tags.index(tag)
+              if idx + 1 < len(tags):
+                  prev = tags[idx + 1]
+          elif tags:
+              prev = tags[0]
+          if not prev:
+              prev = run_git("describe", "--tags", "--abbrev=0", f"{tag}^")
+
+          rev_range = f"{prev}..{tag}" if prev else tag
+          log_lines = run_git("log", rev_range, "--no-merges", "--pretty=format:%h\t%s").splitlines()
+
+          sections = [
+              ("### ⚡️ Performance", {"perf"}),
+              ("### ✨ Features", {"feat", "feature", "update"}),
+              ("### 🛡️ Fixes & Security", {"hotfix", "fix", "bug", "guard", "sec", "security"}),
+              ("### 💄 UI & Polish", {"ui", "polish", "style"}),
+              ("### ♻️ Refactor & Cleanup", {"refactor", "clean", "format"}),
+              ("### 🧪 Tests & CI", {"test", "ci", "build", "chore", "docs"}),
+              ("### 📦 Other Changes", set()),
+          ]
+          buckets = {title: [] for title, _ in sections}
+          type_map = {k: title for title, keys in sections for k in keys}
+
+          re_bracket = re.compile(r"^[^A-Za-z]*([A-Za-z]+)\s*:\s*\[([^\]]+)\]\s*(.+)$")
+          re_conv = re.compile(r"^[^A-Za-z]*([A-Za-z]+)(?:\(([^)]+)\))?!?:\s*(.+)$")
+
+          for row in log_lines:
+              if "\t" not in row:
+                  continue
+              sha, subj = row.split("\t", 1)
+              subj = subj.strip()
+              if not subj or "Bump version to" in subj or "🔖Release:" in subj or re.match(r"^[^A-Za-z]*Release\s*:", subj, re.I):
+                  continue
+              m = re_bracket.match(subj)
+              if m:
+                  ctype, mod, desc = m.group(1).lower(), m.group(2).strip(), m.group(3).strip()
+              else:
+                  m = re_conv.match(subj)
+                  if m:
+                      ctype, mod, desc = m.group(1).lower(), (m.group(2) or "zora").strip(), m.group(3).strip()
+                  else:
+                      ctype, mod, desc = "", "zora", subj
+              title = type_map.get(ctype, "### 📦 Other Changes")
+              buckets[title].append(f"- **[{mod}]** {desc} (`{sha}`)")
+
+          parts = []
+          for title, _ in sections:
+              if buckets[title]:
+                  parts.append(title + "\n\n" + "\n".join(buckets[title]))
+          if not parts:
+              parts.append(f"- Maintenance release for `{tag}`.")
+          if prev and repo:
+              parts.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev}...{tag}")
+
+          out.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+          print(out.read_text(encoding="utf-8"))
+          PY
+
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*
-          generate_release_notes: true
-          body: |
-            ## Zora ${{ github.ref_name }}
-
-            Router access control, 4-way traffic accounting, AppID/QoSmate DSCP tagging,
-            and WireGuard management for OpenWrt (`zora-core` + `luci-theme-zora`).
-
-            ### Install (OpenWrt 25.12+ `.apk`)
-
-            Download the `.apk` files matching your architecture and run:
-
-            ```sh
-            apk add --allow-untrusted zora-core-*.apk luci-theme-zora-*.apk
-            ```
-
-            ### Install (Shell installer — any OpenWrt)
-
-            ```sh
-            sha256sum -c zora-*.tar.gz.sha256
-            tar -xzf zora-*.tar.gz
-            cd zora-* && sh install.sh
-            ```
+          generate_release_notes: false
+          body_path: release_notes.md
