@@ -2272,10 +2272,20 @@ return view.extend({
 		}
 
 		if (id === 'qos') {
+			var qosSettingsLabel = Ltxt('QoS 设置', 'QoS Settings');
+			var qosSettingsBtn = E('button', {
+				'type': 'button',
+				'class': 'micro-pill zora-icon-pill',
+				'title': qosSettingsLabel,
+				'aria-label': qosSettingsLabel,
+				'click': function() { self.switchSurface('settings', false, 'qos'); }
+			});
+			qosSettingsBtn.innerHTML = SVG_SETTINGS_SM;
+
 			return E('div', { 'class': 'bento-inner' }, [
 				E('div', { 'class': 'card-head' }, [
 					E('h2', { 'class': 'card-title' }, meta.title),
-					makeRoutePill(Ltxt('QoS 设置', 'QoS'), function() { self.switchSurface('settings', false, 'qos'); })
+					qosSettingsBtn
 				]),
 				E('div', { 'class': 'bento-body', 'id': 'zora-qos-widget-body' })
 			]);
@@ -6294,8 +6304,16 @@ return view.extend({
 				var epHost = canDomAct ? host : '';
 				var epIp = rawIps[0] || (!canDomAct ? primaryVal : '');
 				var canClassify = !!(canDomAct || rawIps.length > 0 || primaryVal);
-				var clsTip = Ltxt('手动标记所属应用（最高优先级）', 'Classify domain/IP to an app (highest priority)');
-				var clsLbl = Ltxt('归类', 'Classify');
+				var isUnclassified = (!curApp || curApp === '未识别' || curApp === 'Unclassified');
+				var clsLbl = isUnclassified
+					? Ltxt('归类', 'Classify')
+					: Ltxt('改归类', 'Reassign');
+				var clsTip = isUnclassified
+					? Ltxt('手动标记所属应用（最高优先级）', 'Classify domain/IP to an app (highest priority)')
+					: Ltxt('重新指定所属应用（最高优先级覆盖）', 'Reassign to another app (highest-priority override)');
+				var clsClass = isUnclassified
+					? 'zora-ep-act-btn zora-ep-cls-btn'
+					: 'zora-ep-act-btn zora-ep-cls-btn is-reassign';
 				var actsHtml =
 					'<div class="zora-ep-acts">' +
 						(canDomAct ? (
@@ -6303,7 +6321,7 @@ return view.extend({
 							'<button type="button" class="zora-ep-act-btn is-ok" data-ep-allow="' + esc(host) + '" title="' + esc(T('dom.allow_title', { domain: host })) + '">' + esc(T('ep.allow')) + '</button>'
 						) : '') +
 						(canClassify ? (
-							'<button type="button" class="micro-pill is-xs zora-ep-act-btn zora-ep-cls-btn" data-ep-classify="1" data-ep-host="' + esc(epHost) + '" data-ep-ip="' + esc(epIp) + '" title="' + esc(clsTip) + '">' + esc(clsLbl) + '</button>'
+							'<button type="button" class="' + clsClass + '" data-ep-classify="1" data-ep-host="' + esc(epHost) + '" data-ep-ip="' + esc(epIp) + '" title="' + esc(clsTip) + '">' + esc(clsLbl) + '</button>'
 						) : '') +
 					'</div>';
 

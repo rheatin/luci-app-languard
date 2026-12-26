@@ -16,10 +16,19 @@ var SERIES_CACHE_TTL_ZOOM = 30000;
 var SPAN_SECONDS = {
 	'3m': 180,
 	'1h': 3600,
-	'24h': 86400,
-	'7d': 7 * 86400,
-	'30d': 30 * 86400
+	'24h': 86400
 };
+
+function normalizeSpan(span) {
+	if (span === '3m' || span === '1h' || span === '24h') return span;
+	if (span === '7d' || span === '30d') return '24h';
+	return '3m';
+}
+
+function normalizeMode(mode) {
+	if (mode === '4way' || mode === 'proxy' || mode === 'direct') return mode;
+	return '4way';
+}
 var SVG_W = 540;
 var SVG_PAD_R = 12;
 var SVG_PLOT_W = SVG_W - SVG_PAD_R;
@@ -157,12 +166,11 @@ function fallbackStepForRes(res) {
 }
 
 function spanDisplayLabel(span, en) {
-	if (span === '3m') return en ? 'Live' : '实时';
-	if (span === '1h') return '1h';
-	if (span === '24h') return '24h';
-	if (span === '7d') return en ? '7d' : '7天';
-	if (span === '30d') return en ? '30d' : '30天';
-	return String(span || '');
+	var sp = normalizeSpan(span);
+	if (sp === '3m') return en ? 'Live' : '实时';
+	if (sp === '1h') return '1h';
+	if (sp === '24h') return '24h';
+	return String(sp || '');
 }
 
 function nonNeg(v) {
@@ -614,7 +622,7 @@ return baseclass.extend({
 	},
 
 	_isLiveMode: function() {
-		return this.span === '3m' && !this.zoomWindow;
+		return normalizeSpan(this.span) === '3m' && !this.zoomWindow;
 	},
 
 	_bindViewportListener: function(box) {
@@ -683,7 +691,7 @@ return baseclass.extend({
 			if (end - start < MIN_ZOOM_SEC) start = end - MIN_ZOOM_SEC;
 		} else {
 			end = now;
-			start = now - (SPAN_SECONDS[this.span] || MIN_ZOOM_SEC);
+			start = now - (SPAN_SECONDS[normalizeSpan(this.span)] || MIN_ZOOM_SEC);
 		}
 		var minAllowed = (sd && sd.minTs > 0) ? Math.min(sd.minTs, now - MAX_ZOOM_SEC) : (now - MAX_ZOOM_SEC);
 		var maxAllowed = (sd && sd.maxTs > 0) ? Math.max(now, sd.maxTs) : now;
@@ -691,7 +699,7 @@ return baseclass.extend({
 	},
 
 	_setSpan: function(nextSpan) {
-		if (!SPAN_SECONDS[nextSpan]) nextSpan = '3m';
+		nextSpan = normalizeSpan(nextSpan);
 		this.span = nextSpan;
 		this.zoomWindow = null;
 		this._hoverIdx = null;
@@ -894,13 +902,13 @@ return baseclass.extend({
 		if (cfg) this._cfg = cfg;
 		meta = meta || {};
 		var en = zi18n.isEn();
+		this.span = normalizeSpan(this.span);
+		this.mode = normalizeMode(this.mode);
 
 		var spanSeg = E('div', { 'class': 'seg-control zora-mini-seg', 'id': 'zora-lc-span' }, [
 			{ k: '3m',  l: en ? 'Live' : '实时' },
 			{ k: '1h',  l: '1h' },
-			{ k: '24h', l: '24h' },
-			{ k: '7d',  l: en ? '7d' : '7天' },
-			{ k: '30d', l: en ? '30d' : '30天' }
+			{ k: '24h', l: '24h' }
 		].map(function(o) {
 			return E('button', {
 				'type': 'button',
@@ -943,7 +951,6 @@ return baseclass.extend({
 
 		var modeSeg = E('div', { 'class': 'seg-control zora-mini-seg', 'id': 'zora-lc-modes' }, [
 			{ k: '4way',   l: en ? '4-Way' : '四路' },
-			{ k: 'total',  l: en ? 'Total' : '总计' },
 			{ k: 'proxy',  l: en ? 'Proxy' : '代理' },
 			{ k: 'direct', l: en ? 'Direct' : '直连' }
 		].map(function(o) {
@@ -952,7 +959,7 @@ return baseclass.extend({
 				'class': 'seg-btn' + (self.mode === o.k ? ' is-active' : ''),
 				'data-lc-mode': o.k,
 				'click': function() {
-					self.mode = o.k;
+					self.mode = normalizeMode(o.k);
 					self._lastSeriesRenderSig = '';
 					self._syncHeader();
 					self.render(false);
@@ -979,6 +986,8 @@ return baseclass.extend({
 	_syncHeader: function() {
 		var ov = this.ov;
 		var en = zi18n.isEn();
+		this.span = normalizeSpan(this.span);
+		this.mode = normalizeMode(this.mode);
 		var isLive = this._isLiveMode();
 		var self = this;
 
@@ -987,9 +996,7 @@ return baseclass.extend({
 			var spanLabels = {
 				'3m':  en ? 'Live' : '实时',
 				'1h':  '1h',
-				'24h': '24h',
-				'7d':  en ? '7d' : '7天',
-				'30d': en ? '30d' : '30天'
+				'24h': '24h'
 			};
 			spanEl.querySelectorAll('[data-lc-span]').forEach(function(btn) {
 				var k = btn.getAttribute('data-lc-span');
@@ -1024,7 +1031,6 @@ return baseclass.extend({
 		if (modeEl) {
 			var modeLabels = {
 				'4way': en ? '4-Way' : '四路',
-				'total': en ? 'Total' : '总计',
 				'proxy': en ? 'Proxy' : '代理',
 				'direct': en ? 'Direct' : '直连'
 			};
@@ -1103,7 +1109,7 @@ return baseclass.extend({
 	},
 
 	_buildPoints: function() {
-		var mode = this.mode;
+		var mode = normalizeMode(this.mode);
 		var isLive = this._isLiveMode();
 		var sd = isLive ? null : this.seriesData;
 		var src = isLive ? this.ring : ((sd && Array.isArray(sd.points)) ? sd.points : []);
@@ -1142,9 +1148,6 @@ return baseclass.extend({
 				dnInner = s.dd;
 				upOuter = s.up;
 				upInner = s.du;
-			} else if (mode === 'total') {
-				dnOuter = s.dn;
-				upOuter = s.up;
 			} else if (mode === 'proxy') {
 				dnOuter = s.pd;
 				upOuter = s.pu;
@@ -1823,8 +1826,8 @@ return baseclass.extend({
 
 			if (dnEl) tweenNum(this._tweens, 'kpi-dn', dnEl, curDn, fmtRate, 240);
 			if (dnSubEl) {
-				var dnSubSig = 'live:' + (mode === '4way' || mode === 'total' ? '4way' : 'single') + ':' + (en ? 'en' : 'zh');
-				if (mode === '4way' || mode === 'total') {
+				var dnSubSig = 'live:' + (mode === '4way' ? '4way' : 'single') + ':' + (en ? 'en' : 'zh');
+				if (mode === '4way') {
 					if (dnSubEl.getAttribute('data-sub-sig') !== dnSubSig) {
 						dnSubEl.innerHTML = (en ? 'Dir ' : '直连 ') + '<span class="tabular" data-k="dd"></span> · ' + (en ? 'Prx ' : '代理 ') + '<span class="tabular" data-k="pd"></span>';
 						dnSubEl.setAttribute('data-sub-sig', dnSubSig);
@@ -1847,8 +1850,8 @@ return baseclass.extend({
 
 			if (upEl) tweenNum(this._tweens, 'kpi-up', upEl, curUp, fmtRate, 240);
 			if (upSubEl) {
-				var upSubSig = 'live:' + (mode === '4way' || mode === 'total' ? '4way' : 'single') + ':' + (en ? 'en' : 'zh');
-				if (mode === '4way' || mode === 'total') {
+				var upSubSig = 'live:' + (mode === '4way' ? '4way' : 'single') + ':' + (en ? 'en' : 'zh');
+				if (mode === '4way') {
 					if (upSubEl.getAttribute('data-sub-sig') !== upSubSig) {
 						upSubEl.innerHTML = (en ? 'Dir ' : '直连 ') + '<span class="tabular" data-k="du"></span> · ' + (en ? 'Prx ' : '代理 ') + '<span class="tabular" data-k="pu"></span>';
 						upSubEl.setAttribute('data-sub-sig', upSubSig);
@@ -1889,7 +1892,7 @@ return baseclass.extend({
 			if (dnEl) setTextIf(dnEl, fmtBytes(shownDnB));
 			if (dnSubEl) {
 				dnSubEl.removeAttribute('data-sub-sig');
-				var dnHistSub = (mode === '4way' || mode === 'total')
+				var dnHistSub = (mode === '4way')
 					? ((en ? 'Dir ' : '直连 ') + fmtBytes(tot.dd) + ' · ' + (en ? 'Prx ' : '代理 ') + fmtBytes(tot.pd))
 					: ((totDnAll > 0 ? Math.round((shownDnB / totDnAll) * 100) : 0) + '% · ' + (en ? 'Avg ' : '均 ') + fmtRateCompact(shownDnB / Math.max(1, ps.windowSec)));
 				setTextIf(dnSubEl, dnHistSub);
@@ -1899,7 +1902,7 @@ return baseclass.extend({
 			if (upEl) setTextIf(upEl, fmtBytes(shownUpB));
 			if (upSubEl) {
 				upSubEl.removeAttribute('data-sub-sig');
-				var upHistSub = (mode === '4way' || mode === 'total')
+				var upHistSub = (mode === '4way')
 					? ((en ? 'Dir ' : '直连 ') + fmtBytes(tot.du) + ' · ' + (en ? 'Prx ' : '代理 ') + fmtBytes(tot.pu))
 					: ((totUpAll > 0 ? Math.round((shownUpB / totUpAll) * 100) : 0) + '% · ' + (en ? 'Avg ' : '均 ') + fmtRateCompact(shownUpB / Math.max(1, ps.windowSec)));
 				setTextIf(upSubEl, upHistSub);
@@ -2052,11 +2055,11 @@ return baseclass.extend({
 		var upOuterStroke = 'var(--proxy-up)';
 		var upOuterFill = 'url(#zora-lc-grad-up-outer)';
 
-		if (ps.mode === 'total' || ps.mode === 'direct') {
+		if (ps.mode === 'direct') {
 			dnOuterStroke = 'var(--direct-down)';
 			dnOuterFill = 'url(#zora-lc-grad-dn-direct)';
-			upOuterStroke = (ps.mode === 'direct') ? 'var(--direct-up)' : 'var(--proxy-up)';
-			upOuterFill = (ps.mode === 'direct') ? 'url(#zora-lc-grad-up-direct)' : 'url(#zora-lc-grad-up-outer)';
+			upOuterStroke = 'var(--direct-up)';
+			upOuterFill = 'url(#zora-lc-grad-up-direct)';
 		}
 
 		var elDnOuterArea = byId(ov, 'zora-lc-dn-outer-area');
