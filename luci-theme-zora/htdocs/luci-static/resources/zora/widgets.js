@@ -12,8 +12,36 @@ var fmtTime = zrpc.fmtTime;
 var stripEmoji = zrpc.stripEmoji;
 var toast = zrpc.toast;
 
+function L(zh, en) {
+	return zi18n.isEn() ? en : zh;
+}
+
+function filterSchedTemplates(rules) {
+	if (!Array.isArray(rules)) return [];
+	return rules.filter(function(r) {
+		return r && (r.is_template || !r.mac);
+	});
+}
+
+function formatSchedDays(days, en) {
+	var list = Array.isArray(days) ? days.map(Number).filter(function(n) { return isFinite(n) && n >= 0 && n <= 6; }) : [];
+	if (!list.length) return '';
+	var uniq = {};
+	list.forEach(function(d) { uniq[d] = true; });
+	var keys = Object.keys(uniq).map(Number);
+	if (keys.length === 7) return en ? 'Daily' : '每天';
+	if (keys.length === 5 && uniq[1] && uniq[2] && uniq[3] && uniq[4] && uniq[5]) return en ? 'Weekdays' : '工作日';
+	if (keys.length === 2 && uniq[0] && uniq[6]) return en ? 'Weekends' : '周末';
+	var dayZh = ['日', '一', '二', '三', '四', '五', '六'];
+	var dayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+	var order = [1, 2, 3, 4, 5, 6, 0];
+	return order.filter(function(d) { return !!uniq[d]; }).map(function(d) {
+		return en ? dayEn[d] : ('周' + dayZh[d]);
+	}).join(' ');
+}
+
 var SVG_ARROW_RIGHT = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
-var SVG_REFRESH = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
+var SVG_GEAR = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 var SVG_PAUSE = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
 var SVG_PLAY = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
 var SVG_INACTIVE = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/></svg>';
@@ -109,6 +137,11 @@ return baseclass.extend({
 		inst.groupDrawerEl = null;
 		inst.classifyModalEl = null;
 		inst._classifyKeepInspector = false;
+		inst._schedProfiles = null;
+		inst._schedFetching = false;
+		inst._schedMenuEl = null;
+		inst._schedMenuGid = null;
+		inst._schedMenuCleanup = null;
 		return inst;
 	},
 
@@ -129,6 +162,7 @@ return baseclass.extend({
 
 	closeAllOverlays: function(alsoScrim) {
 		this._classifyKeepInspector = false;
+		this.closeGroupSchedMenu();
 		if (this.groupDrawerEl) this.groupDrawerEl.classList.remove('is-open');
 		if (this.classifyModalEl) this.classifyModalEl.classList.remove('is-open');
 		if (alsoScrim) {
@@ -159,24 +193,13 @@ return baseclass.extend({
 		meta = meta || {};
 
 		if (id === 'wan_pulse') {
-			var refBtn = E('button', {
-				'type': 'button',
-				'class': 'micro-pill zora-icon-pill',
-				'id': 'zora-wp-refresh',
-				'title': en ? 'Probe WAN latency' : '探测 WAN 延迟',
-				'aria-label': en ? 'Refresh latency' : '刷新延迟',
-				'click': function() { self.refreshWanPulse(refBtn); }
-			});
-			refBtn.innerHTML = SVG_REFRESH;
-
 			return E('div', { 'class': 'bento-inner' }, [
 				E('div', { 'class': 'card-head' }, [
 					E('div', { 'class': 'card-head-left' }, [
 						E('h2', { 'class': 'card-title' }, meta.title || zi18n.t('card.wan_pulse.title'))
 					]),
 					E('div', { 'class': 'card-head-right' }, [
-						E('span', { 'class': 'zora-card-status tabular', 'id': 'zora-wp-status' }, zi18n.t('common.probing')),
-						refBtn
+						E('span', { 'class': 'zora-card-status tabular', 'id': 'zora-wp-status' }, zi18n.t('common.probing'))
 					])
 				]),
 				E('div', { 'class': 'bento-body', 'id': 'zora-wp-body' })
@@ -184,6 +207,18 @@ return baseclass.extend({
 		}
 
 		if (id === 'autodirect') {
+			var adSetLbl = en ? 'Auto-Direct Settings' : '自动巡检设置';
+			var adSetBtn = E('button', {
+				'type': 'button',
+				'class': 'micro-pill zora-icon-pill',
+				'id': 'zora-ad-settings',
+				'title': adSetLbl,
+				'aria-label': adSetLbl,
+				'click': function() { self.ov.switchSurface('settings', false, 'system'); }
+			});
+			adSetBtn.innerHTML = SVG_GEAR;
+			adSetBtn._adLang = zi18n.getLang();
+
 			return E('div', { 'class': 'bento-inner' }, [
 				E('div', { 'class': 'card-head' }, [
 					E('div', { 'class': 'card-head-left' }, [
@@ -205,7 +240,8 @@ return baseclass.extend({
 							'id': 'zora-ad-dryrun',
 							'data-ad-dry': '1',
 							'click': function(ev) { self.handleAutoDirectDryRun(ev.currentTarget); }
-						}, en ? 'Dry Run' : '试运行')
+						}, en ? 'Dry Run' : '试运行'),
+						adSetBtn
 					])
 				]),
 				E('div', { 'class': 'bento-body', 'id': 'zora-ad-body' })
@@ -229,16 +265,6 @@ return baseclass.extend({
 			});
 			freezeBtn.innerHTML = SVG_PAUSE + '<span>' + (en ? 'Freeze' : '冻结') + '</span>';
 			freezeBtn._lfFreezeSig = '0|' + zi18n.getLang();
-
-			var lfRefBtn = E('button', {
-				'type': 'button',
-				'class': 'micro-pill zora-icon-pill',
-				'id': 'zora-lf-refresh',
-				'title': en ? 'Refresh flows' : '刷新连接',
-				'aria-label': en ? 'Refresh flows' : '刷新连接',
-				'click': function() { self.refreshLiveFlows(false, true, lfRefBtn); }
-			});
-			lfRefBtn.innerHTML = SVG_REFRESH;
 
 			return E('div', { 'class': 'bento-inner' }, [
 				E('div', { 'class': 'card-head' }, [
@@ -264,8 +290,7 @@ return baseclass.extend({
 								}
 							}, o.l);
 						})),
-						freezeBtn,
-						lfRefBtn
+						freezeBtn
 					])
 				]),
 				E('div', { 'class': 'bento-body', 'id': 'zora-lf-body' })
@@ -300,13 +325,16 @@ return baseclass.extend({
 		}
 
 		if (id === 'groups_curfew') {
+			var addLbl = en ? 'New Group' : '新建分组';
 			var addBtn = E('button', {
 				'type': 'button',
-				'class': 'micro-pill is-live',
+				'class': 'micro-pill zora-icon-pill',
 				'id': 'zora-gc-add-btn',
+				'title': addLbl,
+				'aria-label': addLbl,
 				'click': function() { self.openGroupDrawer(null); }
 			});
-			addBtn.innerHTML = SVG_PLUS + '<span>' + (en ? 'New Group' : '新建分组') + '</span>';
+			addBtn.innerHTML = SVG_PLUS;
 			addBtn._gcLang = zi18n.getLang();
 
 			return E('div', { 'class': 'bento-inner' }, [
@@ -400,13 +428,6 @@ return baseclass.extend({
 		if (!box) return;
 		var lang = zi18n.getLang();
 		var en = (lang === 'en');
-
-		var refBtn = ov.byId('zora-wp-refresh');
-		if (refBtn && refBtn._wpLang !== lang) {
-			refBtn.title = en ? 'Probe WAN latency' : '探测 WAN 延迟';
-			refBtn.setAttribute('aria-label', en ? 'Refresh latency' : '刷新延迟');
-			refBtn._wpLang = lang;
-		}
 
 		var d = this.data.wan_pulse;
 		if (!d) {
@@ -877,6 +898,13 @@ return baseclass.extend({
 		var modeEl = ov.byId('zora-ad-mode');
 		var toggleBtn = ov.byId('zora-ad-toggle');
 		var dryBtn = ov.byId('zora-ad-dryrun');
+		var adSetBtn = ov.byId('zora-ad-settings');
+		if (adSetBtn && adSetBtn._adLang !== lang) {
+			var adSetLbl = en ? 'Auto-Direct Settings' : '自动巡检设置';
+			adSetBtn.title = adSetLbl;
+			adSetBtn.setAttribute('aria-label', adSetLbl);
+			adSetBtn._adLang = lang;
+		}
 
 		if (!d) {
 			safeHtmlPatch(box, '_adSig', 'loading:' + lang, function() {
@@ -1195,13 +1223,6 @@ return baseclass.extend({
 					: (SVG_PAUSE + '<span>' + (en ? 'Freeze' : '冻结') + '</span>');
 				freezeBtn._lfFreezeSig = freezeSig;
 			}
-		}
-
-		var lfRefBtn = ov.byId('zora-lf-refresh');
-		if (lfRefBtn && lfRefBtn._lfLang !== lang) {
-			lfRefBtn.title = en ? 'Refresh flows' : '刷新连接';
-			lfRefBtn.setAttribute('aria-label', en ? 'Refresh flows' : '刷新连接');
-			lfRefBtn._lfLang = lang;
 		}
 	},
 
@@ -2079,12 +2100,16 @@ return baseclass.extend({
 		return Promise.all([
 			safeCall(zrpc.callGroupList()),
 			safeCall(zrpc.callPortList()),
-			safeCall(zrpc.callPortPresets())
+			safeCall(zrpc.callPortPresets()),
+			safeCall(zrpc.callSchedList())
 		]).then(function(res) {
+			var schedRules = (res[3] && Array.isArray(res[3].rules)) ? res[3].rules : [];
+			self._schedProfiles = filterSchedTemplates(schedRules);
 			self.data.groups_curfew = {
 				groups: (res[0] && res[0].groups) || [],
 				ports: (res[1] && res[1].rules) || [],
-				presets: (res[2] && res[2].presets) || []
+				presets: (res[2] && res[2].presets) || [],
+				schedules: schedRules
 			};
 			self.updateGroupsCurfew();
 		});
@@ -2099,7 +2124,10 @@ return baseclass.extend({
 
 		var addBtn = ov.byId('zora-gc-add-btn');
 		if (addBtn && (addBtn._gcLang !== lang || !addBtn.childNodes.length)) {
-			addBtn.innerHTML = SVG_PLUS + '<span>' + (en ? 'New Group' : '新建分组') + '</span>';
+			var addLbl = en ? 'New Group' : '新建分组';
+			addBtn.innerHTML = SVG_PLUS;
+			addBtn.title = addLbl;
+			addBtn.setAttribute('aria-label', addLbl);
 			addBtn._gcLang = lang;
 		}
 
@@ -2110,6 +2138,28 @@ return baseclass.extend({
 			});
 			return;
 		}
+
+		if (Array.isArray(d.schedules)) {
+			this._schedProfiles = filterSchedTemplates(d.schedules);
+		} else if (this._schedProfiles === null && !this._schedFetching) {
+			this._schedFetching = true;
+			var selfSched = this;
+			safeCall(zrpc.callSchedList()).then(function(res) {
+				selfSched._schedFetching = false;
+				var rules = (res && Array.isArray(res.rules)) ? res.rules : [];
+				selfSched._schedProfiles = filterSchedTemplates(rules);
+				if (selfSched.data.groups_curfew) {
+					selfSched.data.groups_curfew.schedules = rules;
+				}
+				selfSched.updateGroupsCurfew();
+			});
+		}
+
+		var schedProfiles = Array.isArray(this._schedProfiles) ? this._schedProfiles : [];
+		var schedById = {};
+		schedProfiles.forEach(function(r) {
+			if (r && r.id != null) schedById[Number(r.id)] = r;
+		});
 
 		var groups = Array.isArray(d.groups) ? d.groups : [];
 		if (!groups.length) {
@@ -2158,6 +2208,18 @@ return baseclass.extend({
 			var blockedCnt = blockedMacs.length;
 			var allBlocked = (total > 0 && blockedCnt === total);
 			var partialBlocked = (blockedCnt > 0 && blockedCnt < total);
+			var gScheds = Array.isArray(g.schedules)
+				? g.schedules.map(Number).filter(function(n) { return isFinite(n) && n > 0; })
+				: [];
+			var boundProfiles = [];
+			var activeSchedIds = [];
+			gScheds.forEach(function(sid) {
+				var sp = schedById[sid];
+				if (sp) {
+					boundProfiles.push(sp);
+					if (sp.active) activeSchedIds.push(sid);
+				}
+			});
 			return {
 				g: g,
 				macs: macs,
@@ -2168,28 +2230,38 @@ return baseclass.extend({
 				partialBlocked: partialBlocked,
 				permCount: permCount,
 				timedCount: timedCount,
-				maxRemMin: maxRemMin
+				maxRemMin: maxRemMin,
+				gScheds: gScheds,
+				boundProfiles: boundProfiles,
+				activeSchedIds: activeSchedIds
 			};
 		});
 
-		var gcSig = lang + '|' + groupStates.map(function(gs) {
+		var schedSig = schedProfiles.map(function(r) {
+			return r.id + ':' + (r.name || '') + ':' + (r.start || '') + '-' + (r.stop || '') + ':' + (r.active ? 1 : 0) + ':' + (r.enabled !== false ? 1 : 0);
+		}).join(',');
+
+		var gcSig = lang + '|' + schedSig + '|' + groupStates.map(function(gs) {
 			return [
 				gs.g.id, gs.g.name || '', gs.total,
 				gs.blockedCnt, gs.permCount, gs.timedCount, gs.maxRemMin,
-				gs.macs.join(','), gs.blockedMacs.join(',')
+				gs.macs.join(','), gs.blockedMacs.join(','),
+				gs.gScheds.join(','), gs.activeSchedIds.join(',')
 			].join('~');
 		}).join('|');
 
 		var patched = safeHtmlPatch(box, '_gcSig', gcSig, function() {
 			return '<div class="zora-gc-list">' + groupStates.map(function(gs) {
 				var g = gs.g;
-				var macs = gs.macs;
 				var total = gs.total;
 				var blockedCnt = gs.blockedCnt;
 				var allBlocked = gs.allBlocked;
 				var partialBlocked = gs.partialBlocked;
 				var permCount = gs.permCount;
 				var maxRemMin = gs.maxRemMin;
+				var gScheds = gs.gScheds;
+				var boundProfiles = gs.boundProfiles;
+				var activeSchedIds = gs.activeSchedIds;
 				var gidAttr = esc(String(g.id));
 
 				var statusBadge = '';
@@ -2241,6 +2313,23 @@ return baseclass.extend({
 							: '');
 				}
 
+				var schedTagsHtml = '';
+				if (boundProfiles.length) {
+					var schedNames = boundProfiles.map(function(r) {
+						return stripEmoji(r.name) || (r.start + '–' + r.stop);
+					}).join(en ? ', ' : '、');
+					schedTagsHtml = '<div class="zora-gc-sched-tags' + (activeSchedIds.length ? ' is-active' : '') + '">' +
+						esc(L('定时: ', 'Schedules: ') + schedNames) +
+					'</div>';
+				}
+
+				var schedBtnTitle = en
+					? 'Bind reusable block schedule profiles to this group'
+					: '为本分组多选绑定定时断网策略';
+				var schedBtn = '<button type="button" class="micro-pill is-xs zora-gc-sched-btn' + (gScheds.length ? ' has-sched' : '') + '" data-gc-sched-gid="' + gidAttr + '" aria-haspopup="dialog" aria-expanded="false" title="' + esc(schedBtnTitle) + '">' +
+					esc(gScheds.length ? L('定时 (' + gScheds.length + ') ▾', 'Sched (' + gScheds.length + ') ▾') : L('定时 ▾', 'Sched ▾')) +
+				'</button>';
+
 				return '<div class="zora-gc-card">' +
 					'<div class="zora-gc-top">' +
 						'<div class="zora-gc-title-wrap">' +
@@ -2249,9 +2338,11 @@ return baseclass.extend({
 						'</div>' +
 						statusBadge +
 					'</div>' +
+					schedTagsHtml +
 					'<div class="zora-gc-acts">' +
 						'<span class="zora-gc-curfew-lbl" title="' + (en ? 'Temporarily or permanently block WAN internet for devices in this group' : '对该分组内终端执行一键定时宵禁或永久断网') + '">' + (en ? 'Curfew' : '断网宵禁') + '</span>' +
 						actionBtns +
+						schedBtn +
 						'<button type="button" class="btn-ghost is-xs" data-gc-edit="' + gidAttr + '" style="margin-left:auto;">' + zi18n.t('common.edit') + '</button>' +
 					'</div>' +
 				'</div>';
@@ -2319,6 +2410,15 @@ return baseclass.extend({
 			});
 		});
 
+		box.querySelectorAll('[data-gc-sched-gid]').forEach(function(btn) {
+			btn.addEventListener('click', function(ev) {
+				ev.stopPropagation();
+				var gid = btn.getAttribute('data-gc-sched-gid');
+				var grp = groups.find(function(x) { return String(x.id) === String(gid); });
+				if (grp) self.openGroupSchedMenu(btn, grp);
+			});
+		});
+
 		box.querySelectorAll('[data-gc-edit]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
 				var gid = btn.getAttribute('data-gc-edit');
@@ -2326,6 +2426,207 @@ return baseclass.extend({
 				if (grp) self.openGroupDrawer(grp);
 			});
 		});
+	},
+
+	closeGroupSchedMenu: function() {
+		if (this._schedMenuCleanup) {
+			this._schedMenuCleanup();
+			this._schedMenuCleanup = null;
+		}
+		if (this._schedMenuEl && this._schedMenuEl.parentNode) {
+			this._schedMenuEl.parentNode.removeChild(this._schedMenuEl);
+		}
+		this._schedMenuEl = null;
+		this._schedMenuGid = null;
+	},
+
+	openGroupSchedMenu: function(btn, groupObj) {
+		var gidStr = String(groupObj.id);
+		if (this._schedMenuEl && this._schedMenuGid === gidStr) {
+			this.closeGroupSchedMenu();
+			return;
+		}
+		this.closeGroupSchedMenu();
+
+		var self = this;
+		var en = zi18n.isEn();
+		var menu = document.createElement('div');
+		menu.className = 'zora-gc-sched-menu';
+		menu.setAttribute('role', 'dialog');
+		menu.setAttribute('aria-label', L('分组定时断网策略', 'Group Block Schedules'));
+		menu.style.position = 'fixed';
+		document.body.appendChild(menu);
+
+		this._schedMenuEl = menu;
+		this._schedMenuGid = gidStr;
+		if (btn) btn.setAttribute('aria-expanded', 'true');
+
+		var findTriggerBtn = function() {
+			if (btn && btn.isConnected) return btn;
+			var box = self.ov && self.ov.byId ? self.ov.byId('zora-gc-body') : null;
+			if (!box) return null;
+			var list = box.querySelectorAll('[data-gc-sched-gid]');
+			for (var i = 0; i < list.length; i++) {
+				if (list[i].getAttribute('data-gc-sched-gid') === gidStr) return list[i];
+			}
+			return null;
+		};
+
+		var positionMenu = function() {
+			var anchor = findTriggerBtn();
+			if (!anchor || !menu.isConnected) return;
+			var rect = anchor.getBoundingClientRect();
+			var pad = 8;
+			var gap = 6;
+			var vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+			var vh = window.innerHeight || document.documentElement.clientHeight || 768;
+			var mw = menu.offsetWidth || 240;
+			var mh = menu.offsetHeight || 160;
+
+			var top = rect.bottom + gap;
+			if (top + mh > vh - pad && rect.top - mh - gap >= pad) {
+				top = rect.top - mh - gap;
+			}
+			if (top + mh > vh - pad) top = vh - mh - pad;
+			if (top < pad) top = pad;
+
+			var left = rect.left;
+			if (left + mw > vw - pad) left = vw - mw - pad;
+			if (left < pad) left = pad;
+
+			menu.style.left = Math.round(left) + 'px';
+			menu.style.top = Math.round(top) + 'px';
+		};
+
+		var renderMenu = function(isLoading) {
+			var savedScroll = menu.scrollTop || 0;
+			var profiles = Array.isArray(self._schedProfiles) ? self._schedProfiles : [];
+			var curIds = Array.isArray(groupObj.schedules)
+				? groupObj.schedules.map(Number).filter(function(n) { return isFinite(n) && n > 0; })
+				: [];
+
+			if (isLoading) {
+				menu.innerHTML = '<div class="zora-gc-sched-empty">' + esc(L('正在加载定时策略…', 'Loading schedules...')) + '</div>';
+				return;
+			}
+
+			if (!profiles.length) {
+				menu.innerHTML = '<div class="zora-gc-sched-empty">' +
+					esc(L('暂无定时策略，请在「设置 → 防护 → 定时断网策略」中创建', 'No block schedules yet. Create one in Settings → Guard → Block Schedules')) +
+				'</div>';
+				return;
+			}
+
+			menu.innerHTML = profiles.map(function(r) {
+				var rid = Number(r.id);
+				var checked = curIds.indexOf(rid) !== -1;
+				var titleTxt = stripEmoji(r.name) || (r.start + '–' + r.stop);
+				var dayTxt = formatSchedDays(r.days, en);
+				var timeTxt = (dayTxt ? (dayTxt + ' · ') : '') + (r.start || '') + '–' + (r.stop || '');
+				var statusHtml = r.active
+					? '<span class="zora-gc-sched-dot" title="' + esc(L('当前生效中', 'Active now')) + '"></span>'
+					: (r.enabled === false ? '<span class="badge-pill">' + esc(L('已暂停', 'Paused')) + '</span>' : '');
+				return '<label class="zora-gc-sched-opt' + (checked ? ' is-checked' : '') + '">' +
+					'<input type="checkbox" value="' + esc(String(rid)) + '"' + (checked ? ' checked' : '') + '>' +
+					'<span class="zora-gc-sched-opt-main">' +
+						'<span class="zora-gc-sched-opt-name">' + esc(titleTxt) + '</span>' +
+						'<span class="zora-gc-sched-opt-meta mono">' + esc(timeTxt) + '</span>' +
+					'</span>' +
+					statusHtml +
+				'</label>';
+			}).join('');
+
+			if (savedScroll > 0) menu.scrollTop = savedScroll;
+
+			menu.querySelectorAll('input[type="checkbox"]').forEach(function(cb) {
+				cb.addEventListener('change', function() {
+					var rid = Number(cb.value);
+					var cur = Array.isArray(groupObj.schedules)
+						? groupObj.schedules.map(Number).filter(function(n) { return isFinite(n) && n > 0; })
+						: [];
+					var nextIds = cb.checked
+						? (cur.indexOf(rid) === -1 ? cur.concat([rid]) : cur.slice())
+						: cur.filter(function(n) { return n !== rid; });
+					var rowEl = cb.closest ? cb.closest('.zora-gc-sched-opt') : null;
+					var macsStr = (Array.isArray(groupObj.macs) ? groupObj.macs : []).join(',');
+
+					cb.disabled = true;
+					zrpc.callGroupSet(gidStr, String(groupObj.name || ''), macsStr, nextIds.join(',')).then(function() {
+						groupObj.schedules = nextIds;
+						if (self.data.groups_curfew && Array.isArray(self.data.groups_curfew.groups)) {
+							self.data.groups_curfew.groups.forEach(function(item) {
+								if (String(item.id) === gidStr) item.schedules = nextIds.slice();
+							});
+						}
+						if (rowEl) rowEl.classList.toggle('is-checked', cb.checked);
+						cb.disabled = false;
+						toast(L('已更新分组定时策略', 'Group schedules updated'), 'ok');
+						self.updateGroupsCurfew();
+						var liveBtn = findTriggerBtn();
+						if (liveBtn) liveBtn.setAttribute('aria-expanded', 'true');
+						if (self.ov && typeof self.ov.fetchSlowDashboard === 'function') {
+							self.ov.fetchSlowDashboard(true);
+						}
+					}).catch(function(err) {
+						cb.checked = !cb.checked;
+						if (rowEl) rowEl.classList.toggle('is-checked', cb.checked);
+						cb.disabled = false;
+						toast((en ? 'Update failed: ' : '更新失败: ') + ((err && err.message) || ''), 'danger');
+					});
+				});
+			});
+		};
+
+		if (!this._schedProfiles || !this._schedProfiles.length) {
+			renderMenu(this._schedProfiles === null);
+			positionMenu();
+			safeCall(zrpc.callSchedList()).then(function(res) {
+				var rules = (res && Array.isArray(res.rules)) ? res.rules : [];
+				self._schedProfiles = filterSchedTemplates(rules);
+				if (self.data.groups_curfew) self.data.groups_curfew.schedules = rules;
+				if (!menu.isConnected) return;
+				renderMenu(false);
+				positionMenu();
+				self.updateGroupsCurfew();
+				var liveBtn = findTriggerBtn();
+				if (liveBtn) liveBtn.setAttribute('aria-expanded', 'true');
+			});
+		} else {
+			renderMenu(false);
+			positionMenu();
+		}
+
+		var onDocClick = function(ev) {
+			if (!menu.isConnected) return;
+			if (menu.contains(ev.target)) return;
+			var trig = ev.target && ev.target.closest ? ev.target.closest('[data-gc-sched-gid]') : null;
+			if (trig && trig.getAttribute('data-gc-sched-gid') === gidStr) return;
+			self.closeGroupSchedMenu();
+		};
+		var onKeyDown = function(ev) {
+			if (ev.key === 'Escape') self.closeGroupSchedMenu();
+		};
+		var onScroll = function(ev) {
+			if (ev && ev.target && (ev.target === menu || (menu.contains && menu.contains(ev.target)))) return;
+			self.closeGroupSchedMenu();
+		};
+		var onResize = function() {
+			self.closeGroupSchedMenu();
+		};
+
+		document.addEventListener('click', onDocClick, true);
+		document.addEventListener('keydown', onKeyDown);
+		window.addEventListener('scroll', onScroll, true);
+		window.addEventListener('resize', onResize);
+
+		this._schedMenuCleanup = function() {
+			document.removeEventListener('click', onDocClick, true);
+			document.removeEventListener('keydown', onKeyDown);
+			window.removeEventListener('scroll', onScroll, true);
+			window.removeEventListener('resize', onResize);
+			var liveBtn = findTriggerBtn();
+			if (liveBtn) liveBtn.setAttribute('aria-expanded', 'false');
+		};
 	},
 
 	mountGroupDrawer: function() {
@@ -2474,17 +2775,18 @@ return baseclass.extend({
 			body.querySelectorAll('.zora-gd-chk:checked').forEach(function(cb) {
 				arr.push(cb.value);
 			});
-			return arr.join(',');
+			return arr;
 		};
 
 		var self = this;
 		var saveBtn = document.getElementById('zora-gd-save');
 		saveBtn.addEventListener('click', function() {
-			var macsStr = getCheckedMacs();
+			var macsArr = getCheckedMacs();
+			var macsStr = macsArr.join(',');
 			saveBtn.disabled = true;
 			var p;
 			if (isEdit) {
-				p = zrpc.callGroupSet(String(grp.id), macsStr);
+				p = zrpc.callGroupSet(String(grp.id), String(grp.name || ''), macsStr);
 			} else {
 				var nameInp = document.getElementById('zora-gd-name');
 				var gName = stripEmoji(nameInp ? nameInp.value.trim() : '');
@@ -2522,7 +2824,7 @@ return baseclass.extend({
 
 		body.querySelectorAll('[data-gd-preset]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
-				var macsStr = getCheckedMacs();
+				var macsStr = getCheckedMacs().join(',');
 				if (!macsStr) {
 					toast(en ? 'Select at least one member device first' : '请先勾选至少一台成员设备', 'warn');
 					return;
