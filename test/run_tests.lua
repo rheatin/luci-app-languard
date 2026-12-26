@@ -4247,6 +4247,7 @@ end)()
 	local p_dom = pdir .. "/domains.json"
 	local p_feeds = pdir .. "/feeds.json"
 	local p_hits = pdir .. "/dnshits.json"
+	local p_hits_tmp = pdir .. "/dnshits_tmp.json"
 	local p_cur = pdir .. "/cursor.json"
 	local p_cache = pdir .. "/cache.json"
 	local p_now = 1798258800 -- 2026-12-26 04:20:00 UTC (exact hour boundary math)
@@ -4284,12 +4285,14 @@ end)()
 		domain_file = p_dom,
 		feeds_file = p_feeds,
 		dnshits_file = p_hits,
+		dnshits_tmp_file = p_hits_tmp,
 		dnshits_cursor = p_cur,
 		hits_cache = p_cache,
 		hosts = pdir .. "/domainblock.hosts",
 		servers_file = pdir .. "/domainblock.servers",
 		live_hosts_dir = "",
 		serversfile_ok = true,
+		upstream = "1.1.1.1",
 		now_fn = function() return p_now end,
 		fetch_dns_log_lines = function() return log_lines end,
 		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
@@ -4297,11 +4300,14 @@ end)()
 	})
 	local added1 = dm_p.collect_hits(p_now)
 	local added2 = dm_p.collect_hits(p_now) -- cursor dedup must skip duplicates
+	local old_hr_key = tostring(math.floor((p_now - 10 * 86400) / 3600))
+	local st_tmp_before_flush = jsonm.load(p_hits_tmp, function() return {} end)
+	local st_flash_before_flush = jsonm.load(p_hits, function() return {} end)
+	local fl_p = dm_p.flush_hits(p_now, false)
 	local h_24 = dm_p.hits(20, "24h")
 	local h_7d = dm_p.hits(20, "7d")
 	local h_1h = dm_p.hits(20, "1h")
 	local st_p = jsonm.load(p_hits, function() return {} end)
-	local old_hr_key = tostring(math.floor((p_now - 10 * 86400) / 3600))
 	local feed_hit, man_hit = nil, nil
 	for _, it in ipairs(h_24.hits or {}) do
 		if it.domain == "sub.ads.example.com" then feed_hit = it end
@@ -4325,14 +4331,17 @@ end)()
 	end
 	local sc_p = mod_p.storageclean("dnshits", "yes")
 	require("luci.sys").exec = orig_exec_h
-	check("domains persistent dnshits attributes feed/manual/suffix, dedups cursor, aggregates ranges & prunes by storage_policy",
+	check("domains persistent dnshits writes tmpfs first, flushes to flash, attributes feed/manual/suffix, dedups cursor & prunes by storage_policy",
 		added1 == 2 and added2 == 0
-		and st_p.hours[old_hr_key] == nil
+		and st_tmp_before_flush.dirty == true and st_tmp_before_flush.hours[old_hr_key] == nil
+		and st_flash_before_flush.hours[old_hr_key] ~= nil
+		and fl_p.ok == true and fl_p.flushed == true
+		and st_p.hours[old_hr_key] == nil and st_p.dirty == false
 		and feed_hit ~= nil and feed_hit.source == "feed" and feed_hit.blocked_by == "Anti-AD (CN)" and feed_hit.rule == "ads.example.com" and feed_hit.mode == "suffix"
 		and man_hit ~= nil and man_hit.source == "manual" and man_hit.blocked_by == "manual: telemetry"
 		and h_24.count == 2 and h_7d.count == 11 and #h_1h.series == 12 and #h_24.series == 24 and #h_7d.series == 14
 		and h_24.retention_days == 7
-		and has_dnshits_row == true and sc_p.success == true and nfs.stat(p_hits) == nil)
+		and has_dnshits_row == true and sc_p.success == true and nfs.stat(p_hits) == nil and nfs.stat(p_hits_tmp) == nil)
 
 	-- Verify new RPCs in zora.core list
 	local p_l4 = io.popen("lua ./root/usr/libexec/rpcd/zora.core list </dev/null 2>/dev/null", "r")
@@ -4549,6 +4558,448 @@ end)()
 	local list_tbl = jsonc.parse(list_out)
 	check("zora.core list registers dry_run parameter on gameqosset",
 		type(list_tbl) == "table" and type(list_tbl.gameqosset) == "table" and list_tbl.gameqosset.dry_run == "")
+end)()
+
+-- ---------- 22. PR #11 regressions: dnshits tmpfs flush, attribution, series alignment, feedlist & QoS/AppID gating ----------
+;(function()
+	local rdir = tmpdir .. "/pr11_regressions"
+	os.execute("mkdir -p " .. rdir .. " 2>/dev/null")
+	local dm22 = require "zora.domains"
+	local fm22 = require "zora.feeds"
+	local mod22 = require "zora.modules"
+	local orig_sys_exec = require("luci.sys").exec
+	require("luci.sys").exec = function(cmd)
+		if type(cmd) == "string" and cmd:find("logqueries", 1, true) then return "1\n" end
+		return orig_sys_exec(cmd)
+	end
+
+	-- 22a. Coalesced tmpfs-only collect_hits, 900s dirty-gated flush_hits & skip_collect
+	local cdir = rdir .. "/coalesce"
+	os.execute("mkdir -p " .. cdir .. " 2>/dev/null")
+	jsonm.save_features(cdir, "full")
+	jsonm.save_storage_policy(cdir, { dnshits_days = 30 })
+	local c_dom = cdir .. "/domains.json"
+	local c_feeds = cdir .. "/feeds.json"
+	local c_flash = cdir .. "/dnshits.json"
+	local c_tmp = cdir .. "/dnshits_tmp.json"
+	local c_cur = cdir .. "/cursor.json"
+	local c_cache = cdir .. "/cache.json"
+	local t0 = 1798262400 -- 2026-12-26 05:20:00 UTC
+	jsonm.save(c_feeds, { seq = 1, feeds = {} })
+	jsonm.save(c_dom, {
+		enabled = true, paused_until = 0,
+		names = { ["ads.example.com"] = { since = 1, source = "manual", note = "ads" } },
+		allow = {},
+	})
+	local fetch_calls = 0
+	local cur_logs = {
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 30) .. " daemon.info dnsmasq[1]: 200 192.168.1.20/1001 query[A] ads.example.com from 192.168.1.20",
+	}
+	dm22.setup({
+		STATE_DIR = cdir,
+		domain_file = c_dom,
+		feeds_file = c_feeds,
+		dnshits_file = c_flash,
+		dnshits_tmp_file = c_tmp,
+		dnshits_cursor = c_cur,
+		hits_cache = c_cache,
+		hosts = cdir .. "/domainblock.hosts",
+		servers_file = cdir .. "/domainblock.servers",
+		live_hosts_dir = "",
+		serversfile_ok = true,
+		upstream = "1.1.1.1",
+		now_fn = function() return t0 end,
+		fetch_dns_log_lines = function() fetch_calls = fetch_calls + 1; return cur_logs end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local c_add1 = dm22.collect_hits(t0)
+	local tmp_exists_1 = nfs.stat(c_tmp) ~= nil
+	local flash_absent_1 = nfs.stat(c_flash) == nil
+	fetch_calls = 0
+	local h_skip = dm22.hits(40, "24h", { skip_collect = true })
+	local skip_no_logread = (fetch_calls == 0 and h_skip.count == 1)
+	-- Initial flush writes flash (last_flush was 0, elapsed >= 900)
+	local fl_init = dm22.flush_hits(t0, false)
+	local flash_after_init = jsonm.load(c_flash, function() return {} end)
+	-- New hit at t0+100 sets dirty=true, but flush within 900s must return cooldown without touching flash
+	cur_logs[#cur_logs + 1] = os.date("%a %b %d %H:%M:%S %Y", t0 + 60) .. " daemon.info dnsmasq[1]: 201 192.168.1.20/1002 query[A] ads.example.com from 192.168.1.20"
+	local c_add2 = dm22.collect_hits(t0 + 100)
+	local fl_cool = dm22.flush_hits(t0 + 100, false)
+	local flash_after_cool = jsonm.load(c_flash, function() return {} end)
+	-- At >= 900s elapsed, flush writes flash
+	local fl_due = dm22.flush_hits(t0 + 900, false)
+	local flash_after_due = jsonm.load(c_flash, function() return {} end)
+	-- With no new hits, subsequent flush at t0+2000 returns clean with 0 flash writes
+	local fl_clean = dm22.flush_hits(t0 + 2000, false)
+	local flash_after_clean = jsonm.load(c_flash, function() return {} end)
+	check("domains collect_hits writes tmpfs only, flush_hits enforces 900s cooldown & dirty gate, skip_collect avoids logread",
+		c_add1 == 1 and tmp_exists_1 and flash_absent_1
+		and skip_no_logread
+		and fl_init.ok == true and fl_init.flushed == true and flash_after_init.updated_at == t0
+		and c_add2 == 1 and fl_cool.ok == true and fl_cool.flushed == false and fl_cool.reason == "cooldown"
+		and flash_after_cool.updated_at == t0
+		and fl_due.ok == true and fl_due.flushed == true and flash_after_due.updated_at == (t0 + 900)
+		and fl_clean.ok == true and fl_clean.flushed == false and fl_clean.reason == "clean"
+		and flash_after_clean.updated_at == (t0 + 900))
+
+	-- 22b. Attribution (addnhosts exact vs skipped_parent) & cursor eviction timestamp guard
+	local adir = rdir .. "/attr_hosts"
+	os.execute("mkdir -p " .. adir .. " 2>/dev/null")
+	jsonm.save_features(adir, "full")
+	jsonm.save_storage_policy(adir, { dnshits_days = 30 })
+	local a_dom = adir .. "/domains.json"
+	local a_feeds = adir .. "/feeds.json"
+	jsonm.save(a_feeds, { seq = 1, feeds = {} })
+	jsonm.save(a_dom, {
+		enabled = true, paused_until = 0,
+		names = {
+			["ads.example.com"] = { since = 1, source = "manual", note = "exact" },
+			["bad.manual.org"] = { since = 1, source = "manual", note = "other" },
+		},
+		allow = {},
+	})
+	local host_logs = {
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 80) .. " daemon.info dnsmasq[1]: 300 192.168.1.30/1001 query[A] sub.ads.example.com from 192.168.1.30",
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 70) .. " daemon.info dnsmasq[1]: 301 192.168.1.30/1002 query[A] ads.example.com from 192.168.1.30",
+	}
+	dm22.setup({
+		STATE_DIR = adir,
+		domain_file = a_dom,
+		feeds_file = a_feeds,
+		dnshits_file = adir .. "/dnshits.json",
+		dnshits_tmp_file = adir .. "/dnshits_tmp.json",
+		dnshits_cursor = adir .. "/cursor.json",
+		hits_cache = adir .. "/cache.json",
+		hosts = adir .. "/domainblock.hosts",
+		servers_file = adir .. "/domainblock.servers",
+		live_hosts_dir = "",
+		serversfile_ok = false,
+		upstream = "1.1.1.1",
+		now_fn = function() return t0 end,
+		fetch_dns_log_lines = function() return host_logs end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local host_added = dm22.collect_hits(t0)
+	local host_hits = dm22.hits(20, "24h", { skip_collect = true })
+	check("domains addnhosts mode (serversfile_ok=false) ignores subdomains and attributes exact domain with mode=hosts",
+		host_added == 1 and host_hits.count == 1
+		and #host_hits.hits == 1
+		and host_hits.hits[1].domain == "ads.example.com"
+		and host_hits.hits[1].rule == "ads.example.com"
+		and host_hits.hits[1].mode == "hosts")
+
+	-- serversfile_ok=true, upstream="" with child allow ok.ads.example.com -> parent ads.example.com skipped
+	local sdir22 = rdir .. "/attr_skipped_parent"
+	os.execute("mkdir -p " .. sdir22 .. " 2>/dev/null")
+	jsonm.save_features(sdir22, "full")
+	jsonm.save_storage_policy(sdir22, { dnshits_days = 30 })
+	local sp_dom = sdir22 .. "/domains.json"
+	local sp_feeds = sdir22 .. "/feeds.json"
+	jsonm.save(sp_feeds, { seq = 1, feeds = {} })
+	jsonm.save(sp_dom, {
+		enabled = true, paused_until = 0,
+		names = {
+			["ads.example.com"] = { since = 1, source = "manual", note = "parent" },
+			["bad.manual.org"] = { since = 1, source = "manual", note = "active" },
+		},
+		allow = { ["ok.ads.example.com"] = { since = 1 } },
+	})
+	local sp_logs = {
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 90) .. " daemon.info dnsmasq[1]: 310 192.168.1.31/1001 query[A] ads.example.com from 192.168.1.31",
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 85) .. " daemon.info dnsmasq[1]: 311 192.168.1.31/1002 query[A] sub.ads.example.com from 192.168.1.31",
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 80) .. " daemon.info dnsmasq[1]: 312 192.168.1.31/1003 query[A] ok.ads.example.com from 192.168.1.31",
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 75) .. " daemon.info dnsmasq[1]: 313 192.168.1.31/1004 query[A] bad.manual.org from 192.168.1.31",
+	}
+	dm22.setup({
+		STATE_DIR = sdir22,
+		domain_file = sp_dom,
+		feeds_file = sp_feeds,
+		dnshits_file = sdir22 .. "/dnshits.json",
+		dnshits_tmp_file = sdir22 .. "/dnshits_tmp.json",
+		dnshits_cursor = sdir22 .. "/cursor.json",
+		hits_cache = sdir22 .. "/cache.json",
+		hosts = sdir22 .. "/domainblock.hosts",
+		servers_file = sdir22 .. "/domainblock.servers",
+		live_hosts_dir = "",
+		serversfile_ok = true,
+		upstream = "",
+		now_fn = function() return t0 end,
+		fetch_dns_log_lines = function() return sp_logs end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local sp_added = dm22.collect_hits(t0)
+	local sp_hits = dm22.hits(20, "24h", { skip_collect = true })
+	check("domains serversfile mode with empty upstream & child allow skips parent attribution",
+		sp_added == 1 and sp_hits.count == 1
+		and #sp_hits.hits == 1
+		and sp_hits.hits[1].domain == "bad.manual.org"
+		and sp_hits.hits[1].mode == "suffix")
+
+	-- Cursor eviction double-count guard: last_line missing -> skip ts <= cur.ts, count only ts > cur.ts
+	local edir = rdir .. "/cursor_evict"
+	os.execute("mkdir -p " .. edir .. " 2>/dev/null")
+	jsonm.save_features(edir, "full")
+	jsonm.save_storage_policy(edir, { dnshits_days = 30 })
+	local e_dom = edir .. "/domains.json"
+	local e_feeds = edir .. "/feeds.json"
+	local e_cur = edir .. "/cursor.json"
+	jsonm.save(e_feeds, { seq = 1, feeds = {} })
+	jsonm.save(e_dom, {
+		enabled = true, paused_until = 0,
+		names = { ["bad.manual.org"] = { since = 1, source = "manual" } },
+		allow = {},
+	})
+	jsonm.save(e_cur, { last_line = "Sun Dec 20 00:00:00 2026 daemon.info dnsmasq[1]: evicted-line", ts = t0 - 100 })
+	local evict_logs = {
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 120) .. " daemon.info dnsmasq[1]: 320 192.168.1.32/1001 query[A] bad.manual.org from 192.168.1.32",
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 100) .. " daemon.info dnsmasq[1]: 321 192.168.1.32/1002 query[A] bad.manual.org from 192.168.1.32",
+		os.date("%a %b %d %H:%M:%S %Y", t0 - 40)  .. " daemon.info dnsmasq[1]: 322 192.168.1.32/1003 query[A] bad.manual.org from 192.168.1.32",
+	}
+	dm22.setup({
+		STATE_DIR = edir,
+		domain_file = e_dom,
+		feeds_file = e_feeds,
+		dnshits_file = edir .. "/dnshits.json",
+		dnshits_tmp_file = edir .. "/dnshits_tmp.json",
+		dnshits_cursor = e_cur,
+		hits_cache = edir .. "/cache.json",
+		hosts = edir .. "/domainblock.hosts",
+		servers_file = edir .. "/domainblock.servers",
+		live_hosts_dir = "",
+		serversfile_ok = true,
+		upstream = "1.1.1.1",
+		now_fn = function() return t0 end,
+		fetch_dns_log_lines = function() return evict_logs end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local ev_added = dm22.collect_hits(t0)
+	local ev_hits = dm22.hits(20, "24h", { skip_collect = true })
+	check("domains cursor eviction guard skips ts <= cur.ts and counts only newer ts > cur.ts",
+		ev_added == 1 and ev_hits.count == 1
+		and #ev_hits.hits == 1 and ev_hits.hits[1].ts == (t0 - 40))
+
+	-- 22c. Series bucket alignment: sum(series[i].count) == count across 1h, 24h, 7d, 30d
+	local bdir = rdir .. "/series_align"
+	os.execute("mkdir -p " .. bdir .. " 2>/dev/null")
+	jsonm.save_features(bdir, "full")
+	jsonm.save_storage_policy(bdir, { dnshits_days = 60 })
+	local b_dom = bdir .. "/domains.json"
+	local b_feeds = bdir .. "/feeds.json"
+	local b_tmp = bdir .. "/dnshits_tmp.json"
+	jsonm.save(b_feeds, { seq = 1, feeds = {} })
+	jsonm.save(b_dom, {
+		enabled = true, paused_until = 0,
+		names = { ["ads.example.com"] = { since = 1, source = "manual" } },
+		allow = {},
+	})
+	local b_now = 1798262590 -- mid-5-minute bucket (05:23:10 UTC) to stress boundary alignment
+	local cur_hr_b = math.floor(b_now / 3600)
+	jsonm.save(b_tmp, {
+		updated_at = b_now,
+		last_flush = b_now,
+		dirty = false,
+		hours = {
+			[tostring(cur_hr_b)]            = { total = 4,  d = { ["ads.example.com"] = 4  }, c = { ["192.168.1.40"] = 4  } },
+			[tostring(cur_hr_b - 5)]        = { total = 7,  d = { ["ads.example.com"] = 7  }, c = { ["192.168.1.40"] = 7  } },
+			[tostring(cur_hr_b - 23)]       = { total = 3,  d = { ["ads.example.com"] = 3  }, c = { ["192.168.1.40"] = 3  } },
+			[tostring(cur_hr_b - 24)]       = { total = 6,  d = { ["ads.example.com"] = 6  }, c = { ["192.168.1.40"] = 6  } },
+			[tostring(cur_hr_b - 3 * 24)]   = { total = 11, d = { ["ads.example.com"] = 11 }, c = { ["192.168.1.40"] = 11 } },
+			[tostring(cur_hr_b - 15 * 24)]  = { total = 13, d = { ["ads.example.com"] = 13 }, c = { ["192.168.1.40"] = 13 } },
+			[tostring(cur_hr_b - 40 * 24)]  = { total = 19, d = { ["ads.example.com"] = 19 }, c = { ["192.168.1.40"] = 19 } },
+		},
+		recent = {
+			{ ts = b_now - 3500, domain = "ads.example.com", ip = "192.168.1.40", rule = "ads.example.com", source = "manual", blocked_by = "manual", mode = "suffix" },
+			{ ts = b_now - 1800, domain = "ads.example.com", ip = "192.168.1.40", rule = "ads.example.com", source = "manual", blocked_by = "manual", mode = "suffix" },
+			{ ts = b_now - 300,  domain = "ads.example.com", ip = "192.168.1.40", rule = "ads.example.com", source = "manual", blocked_by = "manual", mode = "suffix" },
+			{ ts = b_now - 10,   domain = "ads.example.com", ip = "192.168.1.40", rule = "ads.example.com", source = "manual", blocked_by = "manual", mode = "suffix" },
+		},
+	})
+	dm22.setup({
+		STATE_DIR = bdir,
+		domain_file = b_dom,
+		feeds_file = b_feeds,
+		dnshits_file = bdir .. "/dnshits.json",
+		dnshits_tmp_file = b_tmp,
+		dnshits_cursor = bdir .. "/cursor.json",
+		hits_cache = bdir .. "/cache.json",
+		hosts = bdir .. "/domainblock.hosts",
+		servers_file = bdir .. "/domainblock.servers",
+		live_hosts_dir = "",
+		serversfile_ok = true,
+		upstream = "1.1.1.1",
+		now_fn = function() return b_now end,
+		fetch_dns_log_lines = function() return {} end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local align_ok = true
+	for _, rng in ipairs({ "1h", "24h", "7d", "30d" }) do
+		local hr = dm22.hits(40, rng, { skip_collect = true })
+		local ssum = 0
+		for _, pt in ipairs(hr.series or {}) do ssum = ssum + (tonumber(pt.count) or 0) end
+		if not (hr.count > 0 and ssum == hr.count) then align_ok = false end
+	end
+	check("domains series bucket sum equals count across 1h, 24h, 7d, 30d", align_ok)
+
+	-- 22d. Domain feed active count: feedlist() reports imported == 0 (not stale fd.last_count) when 0 entries in domains.json
+	local fdir22 = rdir .. "/feed_empty_count"
+	os.execute("mkdir -p " .. fdir22 .. " 2>/dev/null")
+	local f22_feeds = fdir22 .. "/feeds.json"
+	local f22_doms = fdir22 .. "/domains.json"
+	jsonm.save(f22_feeds, {
+		seq = 9,
+		feeds = {
+			{ id = 9, name = "Empty Domain Feed", url = "https://example.com/ad.txt", kind = "domain", enabled = true, interval = 86400, last_count = 42, last_skipped = 0 },
+		},
+	})
+	jsonm.save(f22_doms, { enabled = true, names = {}, allow = {} })
+	fm22.setup({
+		FEEDS_FILE = f22_feeds,
+		IPSTATE_FILE = fdir22 .. "/ipstate.json",
+		DOMAIN_FILE = f22_doms,
+		MAX_DOMAINS = 100,
+		is_domain_token = dm22.is_token,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		load_ipstate = function() return {} end,
+		save_ipstate = function() end,
+		load_domains = function() return jsonm.load(f22_doms, function() return { names = {}, allow = {} } end) end,
+		save_domains = function(v) return jsonm.save(f22_doms, v) end,
+		apply_domains = function() end,
+		load_apps = function() return { seq = 0, apps = {} } end,
+		save_apps = function() end,
+		load_state = function() return {} end,
+		render_rules = function() end,
+		reload_firewall = function() end,
+		lock_acquire = function(p, t) return jsonm.lock(p, t) end,
+		lock_release = function(lk) return jsonm.unlock(lk) end,
+	})
+	local fl22 = fm22.feedlist()
+	local row9 = fl22 and fl22.feeds and fl22.feeds[1] or nil
+	check("feeds feedlist reports imported=0 instead of stale last_count when domains.json has 0 entries for domain feed",
+		row9 ~= nil and row9.id == 9 and row9.imported == 0 and row9.last_count == 42)
+
+	-- 22e. Game QoS vs AppID gating, featuresset apply_qos, gameqosset auto-enable & modules_snapshot skip_collect
+	local core_src22 = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	local p_s22 = core_src22:find("IDX.normalize_game_mode = function(", 1, true)
+	local p_e22 = core_src22:find("\n-- ---- 流量标记诊断", p_s22 or 1, true)
+	local m_s22 = core_src22:find("local function load_gameqos()", 1, true)
+	local m_e22 = core_src22:find("\nfunction render_qos_rules()", m_s22 or 1, true)
+	local qdir22 = rdir .. "/qos_gating"
+	os.execute("mkdir -p " .. qdir22 .. " 2>/dev/null")
+	local h22_src = [[
+		local deps_arg = ...
+		local IDX = {}
+		local methods = {}
+		local STATE_DIR = deps_arg.STATE_DIR
+		local jsonm = deps_arg.jsonm
+		local GAME_DSCP = "ef"
+		local TAG_DSCP = { realtime = "ef", video = "cs4", normal = "cs0", background = "af11", bulk = "cs1" }
+		local TIER_ORDER = { "realtime", "video", "normal", "background", "bulk" }
+		local TIER_FOR_GROUP = {}
+		local load_json_map = deps_arg.load_json_map
+		local save_json_map = deps_arg.save_json_map
+		local load_apps = deps_arg.load_apps
+		local load_qos = deps_arg.load_qos
+		local load_appips = deps_arg.load_appips
+		local honk_group_targets = function() return {} end
+		local normalize_ip = deps_arg.normalize_ip
+		local is_trusted_proxy = function() return false end
+		local set_name_for = function(a) return "app_" .. tostring(a) end
+		local apply_qos = deps_arg.apply_qos
+		local shq = deps_arg.shq
+		local sys = deps_arg.sys
+		local nixio = { getpid = function() return 4242 end }
+		local ok = deps_arg.ok
+		local err = deps_arg.err
+	]] .. core_src22:sub(p_s22, p_e22) .. "\n" .. core_src22:sub(m_s22, m_e22)
+	   .. "\nreturn { IDX = IDX, methods = methods }\n"
+	local loader22 = loadstring(h22_src, "zora_pr11_qos_harness")
+	local q22_apply_calls = 0
+	local env22 = loader22 and loader22({
+		STATE_DIR = qdir22,
+		jsonm = jsonm,
+		load_json_map = jsonm.load,
+		save_json_map = jsonm.save,
+		load_apps = function()
+			return { apps = { { id = 1, name = "GameA", class = "game", sigs = { { proto = "udp", dport = "3074" } } } } }
+		end,
+		load_qos = function()
+			return { seq = 1, rules = { { id = 1, app = "bilibili", dscp = "cs4", action = "dscp" } } }
+		end,
+		load_appips = function()
+			return { bilibili = { "1.2.3.4/32" } }
+		end,
+		normalize_ip = netm.normalize_ip,
+		apply_qos = function() q22_apply_calls = q22_apply_calls + 1; return true end,
+		shq = jsonm.shq,
+		sys = { exec = function() return "\n__RC__=0" end },
+		ok = deps.ok,
+		err = deps.err,
+	}) or nil
+	jsonm.save(qdir22 .. "/gameqos.json", {
+		enabled = true,
+		devices = { { ip = "192.168.1.250", mode = "and", max_len = 300, extra_ports = "!443" } },
+		extra_ports = {},
+	})
+	-- appid=true, game_qos=false -> keeps per-app QoS sets & DSCP rules, omits game rules
+	jsonm.save_features(qdir22, { appid = true, game_qos = false })
+	local rs_app_only = env22 and env22.IDX.build_qos_ruleset() or ""
+	check("IDX.build_qos_ruleset emits per-app QoS sets/DSCP and omits game rules when appid=true, game_qos=false",
+		rs_app_only:find("set app_bilibili", 1, true) ~= nil
+		and rs_app_only:find("ip daddr @app_bilibili ip dscp set cs4", 1, true) ~= nil
+		and rs_app_only:find("ip dscp set cs0", 1, true) ~= nil
+		and rs_app_only:find("game:", 1, true) == nil)
+
+	-- appid=false, game_qos=false -> emits clean delete table inet zora_tag teardown
+	jsonm.save_features(qdir22, { appid = false, game_qos = false })
+	local rs_teardown = env22 and env22.IDX.build_qos_ruleset() or ""
+	check("IDX.build_qos_ruleset emits clean delete table inet zora_tag teardown when appid=false, game_qos=false",
+		rs_teardown:find("table inet zora_tag\ndelete table inet zora_tag", 1, true) ~= nil
+		and rs_teardown:find("chain post", 1, true) == nil
+		and rs_teardown:find("set app_bilibili", 1, true) == nil)
+
+	-- methods.gameqosset(true, ...) when game_qos==false auto-enables game_qos=true in features.json
+	jsonm.save_features(qdir22, { appid = true, game_qos = false })
+	local gq_auto = env22 and env22.methods.gameqosset(true, {
+		{ ip = "192.168.1.250", mode = "and", max_len = 300, extra_ports = "!443" },
+	}) or nil
+	local feat_after_auto = jsonm.load_features(qdir22)
+	check("methods.gameqosset(true) auto-enables game_qos feature when disabled and returns auto_enabled_feature=true",
+		gq_auto ~= nil and gq_auto.success == true and gq_auto.enabled == true
+		and gq_auto.auto_enabled_feature == true
+		and feat_after_auto.game_qos == true
+		and q22_apply_calls == 1)
+
+	-- modules.featuresset({ game_qos = false }) invokes D.apply_qos() immediately
+	-- modules.modules_snapshot("dns_radar") passes { skip_collect = true } to D.domain_hits
+	local m22_apply_qos = 0
+	local snap_opts_seen = nil
+	jsonm.save_features(qdir22, { game_qos = true, adblock = true, dns_radar = true, dns_learn = false })
+	mod22.setup({
+		STATE_DIR = qdir22,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		apply_qos = function() m22_apply_qos = m22_apply_qos + 1 end,
+		domain_hits = function(lim, rng, opts)
+			snap_opts_seen = opts
+			return { enabled = true, count = 0, hits = {}, top_domains = {}, top_clients = {}, series = {} }
+		end,
+		ok = function(t) t = t or {}; t.success = true; return t end,
+		err = function(m) return { success = false, error = m } end,
+	})
+	local fs_res = mod22.featuresset({ game_qos = false })
+	local snap_res = mod22.modules_snapshot("dns_radar")
+	check("modules featuresset({game_qos=false}) invokes D.apply_qos and modules_snapshot(dns_radar) passes skip_collect=true",
+		fs_res and fs_res.success == true and m22_apply_qos == 1
+		and snap_res and snap_res.success == true
+		and type(snap_opts_seen) == "table" and snap_opts_seen.skip_collect == true)
+
+	require("luci.sys").exec = orig_sys_exec
 end)()
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

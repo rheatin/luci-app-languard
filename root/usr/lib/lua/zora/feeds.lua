@@ -717,7 +717,7 @@ function M.feedlist()
 	for _, fd in ipairs(f.feeds) do
 		local fid = tostring(fd.id)
 		local kind = fd.kind or "ip"
-		local imp = (kind == "domain") and (dom_counts[fid] or fd.last_count or 0) or (counts[fid] or 0)
+		local imp = (kind == "domain") and (dom_counts[fid] or 0) or (counts[fid] or 0)
 		out[#out + 1] = { id = fd.id, name = fd.name, url = fd.url,
 		                  enabled = fd.enabled ~= false, imported = imp,
 		                  last = fd.last, last_count = fd.last_count,

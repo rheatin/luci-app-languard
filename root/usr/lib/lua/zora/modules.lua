@@ -2148,7 +2148,7 @@ end
 
 -- ---------- 7. Module #6: DNS Radar & Passive Learning ----------
 
-local function build_dnsradar(caps, range)
+local function build_dnsradar(caps, range, opts)
 	local feat = (caps and caps.features) or (jsonm.load_features and jsonm.load_features(sdir())) or nil
 	if feat and feat.dns_radar == false then
 		return ok({
@@ -2167,7 +2167,7 @@ local function build_dnsradar(caps, range)
 			dnssec_proxy = false,
 		})
 	end
-	local dh = (D.domain_hits and D.domain_hits(40, range or "24h")) or { enabled = false, count = 0, hits = {}, top_domains = {}, top_clients = {}, series = {} }
+	local dh = (D.domain_hits and D.domain_hits(40, range or "24h", opts)) or { enabled = false, count = 0, hits = {}, top_domains = {}, top_clients = {}, series = {} }
 	local hits = type(dh.hits) == "table" and dh.hits or {}
 	local top_domains = type(dh.top_domains) == "table" and dh.top_domains or {}
 	local series = type(dh.series) == "table" and dh.series or {}
@@ -2306,7 +2306,7 @@ function M.modules_snapshot(wants_csv)
 		elseif k == "ingress_radar" then
 			out[k] = M.ingressradar()
 		elseif k == "dns_radar" then
-			out[k] = build_dnsradar(caps)
+			out[k] = build_dnsradar(caps, nil, { skip_collect = true })
 		elseif k == "proxy_map" or k == "proxymap" then
 			out[k] = build_proxymap(caps)
 		elseif k == "device_timeline" or k == "devicetimeline" then
@@ -2382,6 +2382,12 @@ function M.featuresset(payload)
 	-- Stop running passive DNS learner immediately when disabled
 	if prev.dns_learn ~= false and val.dns_learn == false and D.stop_dnslearn then
 		pcall(D.stop_dnslearn)
+	end
+	-- Immediately reconcile inet zora_tag when game_qos or appid toggles
+	local qos_changed = ((prev.game_qos ~= false) ~= (val.game_qos ~= false))
+		or ((prev.appid ~= false) ~= (val.appid ~= false))
+	if qos_changed and D.apply_qos then
+		pcall(D.apply_qos)
 	end
 	return ok({ ok = true, features = val, profile = val.profile })
 end
