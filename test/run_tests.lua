@@ -3889,7 +3889,7 @@ end)()
 		and u_clr and u_clr.success == true and wg2 and wg2.custom_ready == false)
 end)()
 
--- 21. Plug-and-play features.json + AdGuard DNS Protection (servers-file, snooze, AdBlock parser)
+-- 22. Plug-and-play features.json + AdGuard DNS Protection (servers-file, snooze, AdBlock parser)
 ;(function()
 	local f_fresh = tmpdir .. "/feat_fresh"
 	local f_exist = tmpdir .. "/feat_exist"
@@ -4250,6 +4250,210 @@ end)()
 		and type(t4.feedpresets) == "table"
 		and type(t4.featuresget) == "table"
 		and type(t4.featuresset) == "table")
+end)()
+
+-- ---------- 21. Game QoS AND/OR modes, boolean expression compiler & dry_run ----------
+;(function()
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+	local p_start = core_src:find("IDX.normalize_game_mode = function(", 1, true)
+	local p_end = core_src:find("\n-- ---- 流量标记诊断", p_start or 1, true)
+	local m_start = core_src:find("local function load_gameqos()", 1, true)
+	local m_end = core_src:find("\nfunction render_qos_rules()", m_start or 1, true)
+	check("zora.core Game QoS blocks located for harness",
+		p_start ~= nil and p_end ~= nil and p_end > p_start
+		and m_start ~= nil and m_end ~= nil and m_end > m_start)
+	if not (p_start and p_end and m_start and m_end) then return end
+
+	local gdir = tmpdir .. "/gameqos"
+	os.execute("mkdir -p " .. gdir .. " 2>/dev/null")
+	local gqos_file = gdir .. "/gameqos.json"
+
+	local harness_src = [[
+		local deps_arg = ...
+		local IDX = {}
+		local methods = {}
+		local STATE_DIR = deps_arg.STATE_DIR
+		local GAME_DSCP = "ef"
+		local TAG_DSCP = { realtime = "ef", video = "cs4", normal = "cs0", background = "af11", bulk = "cs1" }
+		local TIER_ORDER = { "realtime", "video", "normal", "background", "bulk" }
+		local TIER_FOR_GROUP = {}
+		local load_json_map = deps_arg.load_json_map
+		local save_json_map = deps_arg.save_json_map
+		local load_apps = deps_arg.load_apps
+		local load_qos = deps_arg.load_qos
+		local load_appips = deps_arg.load_appips
+		local honk_group_targets = function() return {} end
+		local normalize_ip = deps_arg.normalize_ip
+		local is_trusted_proxy = function() return false end
+		local set_name_for = function(a) return "app_" .. tostring(a) end
+		local apply_qos = deps_arg.apply_qos
+		local shq = deps_arg.shq
+		local sys = deps_arg.sys
+		local nixio = { getpid = function() return 4242 end }
+		local ok = deps_arg.ok
+		local err = deps_arg.err
+	]] .. core_src:sub(p_start, p_end) .. "\n" .. core_src:sub(m_start, m_end)
+	   .. "\nreturn { IDX = IDX, methods = methods, render_game_qos = render_game_qos }\n"
+
+	local loader, lerr = loadstring(harness_src, "zora_gameqos_harness")
+	check("zora.core Game QoS harness compiles cleanly under Lua 5.1", loader ~= nil and lerr == nil)
+	if not loader then return end
+
+	local mock_apps = {
+		apps = {
+			{
+				id = 1, name = "TestGame", class = "game",
+				sigs = {
+					{ proto = "udp", dport = "3074" },
+					{ proto = "tcp", dport = "9001" },
+					{ proto = "tcp", dport = "443" }, -- generic, must be ignored
+				},
+			},
+		},
+	}
+	local apply_calls = 0
+	local nft_exec_res = "\n__RC__=0"
+	local env = loader({
+		STATE_DIR = gdir,
+		load_json_map = jsonm.load,
+		save_json_map = jsonm.save,
+		load_apps = function() return mock_apps end,
+		load_qos = function() return { seq = 0, rules = {} } end,
+		load_appips = function() return {} end,
+		normalize_ip = netm.normalize_ip,
+		apply_qos = function() apply_calls = apply_calls + 1; return true end,
+		shq = jsonm.shq,
+		sys = {
+			exec = function(cmd)
+				if cmd:find("nft -c -f", 1, true) then return nft_exec_res end
+				return ""
+			end,
+		},
+		ok = deps.ok,
+		err = deps.err,
+	})
+
+	-- 21a. mode="and" with max_len=300 & "!443, !53" -> single atomic rule
+	local _, rules_and = env.render_game_qos({}, {
+		enabled = true,
+		devices = { { ip = "192.168.1.250", mode = "and", max_len = 300, extra_ports = "!443, !53" } },
+	})
+	check("mode=and with max_len=300 & '!443, !53' emits single atomic rule",
+		#rules_and == 1
+		and rules_and[1] == 'ip saddr 192.168.1.250 meta l4proto udp meta length < 300 udp dport != { 53, 443 } ip dscp set ef counter comment "game:udp-and:192.168.1.250"')
+
+	-- 21b. mode="or" and legacy mode="both" emit separate length + port rules
+	local _, rules_or = env.render_game_qos({}, {
+		enabled = true,
+		devices = { { ip = "192.168.1.250", mode = "or", max_len = 512, extra_ports = "!443, !53" } },
+	})
+	local _, rules_both = env.render_game_qos({}, {
+		enabled = true,
+		devices = { { ip = "192.168.1.250", mode = "both", max_len = 512, extra_ports = "!443, !53" } },
+	})
+	local or_joined = table.concat(rules_or, "\n")
+	check("mode=or and legacy mode=both produce identical separate length + port rules",
+		#rules_or == #rules_both and #rules_or == 4
+		and or_joined == table.concat(rules_both, "\n")
+		and or_joined:find('meta l4proto udp meta length < 512 ip dscp set ef counter comment "game:udp:192.168.1.250"', 1, true) ~= nil
+		and or_joined:find('meta l4proto udp udp dport != { 53, 443 } ip dscp set ef counter comment "game:udp-except:192.168.1.250"', 1, true) ~= nil
+		and or_joined:find('meta l4proto udp udp dport 3074 ip dscp set ef counter comment "game:udp-ports:192.168.1.250"', 1, true) ~= nil
+		and or_joined:find('meta l4proto tcp tcp dport 9001 ip dscp set ef counter comment "game:tcp:192.168.1.250"', 1, true) ~= nil)
+
+	-- 21c. mode="small" does NOT emit game:tcp:<ip> even when apps.json has game TCP sig
+	local _, rules_small = env.render_game_qos({}, {
+		enabled = true,
+		devices = { { ip = "192.168.1.250", mode = "small", max_len = 400, extra_ports = "3074 | tcp:7000-7100" } },
+	})
+	local small_joined = table.concat(rules_small, "\n")
+	check("mode=small emits ONLY UDP meta length rule and never game:tcp",
+		#rules_small == 1
+		and small_joined:find('meta l4proto udp meta length < 400 ip dscp set ef counter comment "game:udp:192.168.1.250"', 1, true) ~= nil
+		and small_joined:find("game:tcp:", 1, true) == nil)
+
+	-- 21d. Compound expression & keyword forms (AND/OR) + tighter len bound + legacy array
+	local p_comp, e_comp = env.IDX.parse_game_expr("len<300 & !443, !53 | 3074, 27015-27030 | tcp:7000-7100")
+	check("parse_game_expr compiles compound 3-branch expression accurately",
+		p_comp ~= nil and e_comp == nil and #p_comp.branches == 3
+		and p_comp.branches[1].proto == "udp" and p_comp.branches[1].len_op == "<" and p_comp.branches[1].len_val == 300
+		and table.concat(p_comp.branches[1].neg, ",") == "53,443"
+		and p_comp.branches[2].proto == "udp" and table.concat(p_comp.branches[2].pos, ",") == "3074,27015-27030"
+		and p_comp.branches[3].proto == "tcp" and table.concat(p_comp.branches[3].pos, ",") == "7000-7100")
+
+	local p_kw, e_kw = env.IDX.parse_game_expr("len<=512 AND !443 OR tcp:7000-7100")
+	check("parse_game_expr compiles keyword AND/OR expression",
+		p_kw ~= nil and e_kw == nil and #p_kw.branches == 2
+		and p_kw.branches[1].proto == "udp" and p_kw.branches[1].len_op == "<=" and p_kw.branches[1].len_val == 512
+		and table.concat(p_kw.branches[1].neg, ",") == "443"
+		and p_kw.branches[2].proto == "tcp" and table.concat(p_kw.branches[2].pos, ",") == "7000-7100")
+
+	local p_tight = env.IDX.parse_game_expr("len<=500 & len<300 & !443")
+	local p_arr = env.IDX.parse_game_expr({ "27015-27030", "3074" })
+	check("parse_game_expr keeps tighter len bound and supports legacy array input",
+		p_tight and p_tight.branches[1].len_op == "<" and p_tight.branches[1].len_val == 300
+		and p_arr and #p_arr.branches == 1 and table.concat(p_arr.branches[1].pos, ",") == "3074,27015-27030")
+
+	-- Render compound expression under mode="ports"
+	local _, rules_ports = env.render_game_qos({}, {
+		enabled = true,
+		devices = { { ip = "192.168.1.250", mode = "ports", max_len = 512,
+			extra_ports = "len<300 & !443, !53 | 3074, 27015-27030 | tcp:7000-7100" } },
+	})
+	local pj = table.concat(rules_ports, "\n")
+	check("mode=ports renders all 3 compound branches without standalone meta length rule",
+		pj:find('meta l4proto udp meta length < 300 udp dport != { 53, 443 }', 1, true) ~= nil
+		and pj:find('meta l4proto udp udp dport { 3074, 27015-27030 }', 1, true) ~= nil
+		and pj:find('meta l4proto tcp tcp dport 7000-7100', 1, true) ~= nil
+		and pj:find('meta length < 512', 1, true) == nil)
+
+	-- 21e. Validation rejects invalid expressions & modes
+	local bad_eq, err_eq = env.IDX.parse_game_expr("=443")
+	local bad_mix, err_mix = env.IDX.parse_game_expr("tcp:443 & udp:3074")
+	local bad_hi, err_hi = env.IDX.parse_game_expr("99999")
+	local bad_len, err_len = env.IDX.parse_game_expr("len<10")
+	local bad_or, err_or = env.IDX.parse_game_expr("3074 |")
+	local bad_and, err_and = env.IDX.parse_game_expr("3074 &")
+	check("parse_game_expr rejects =443, tcp&udp mix, 99999, len<10, trailing | and &",
+		bad_eq == nil and type(err_eq) == "string"
+		and bad_mix == nil and tostring(err_mix):find("cannot mix tcp and udp", 1, true) ~= nil
+		and bad_hi == nil and type(err_hi) == "string"
+		and bad_len == nil and tostring(err_len):find("invalid length", 1, true) ~= nil
+		and bad_or == nil and tostring(err_or):find("empty OR branch", 1, true) ~= nil
+		and bad_and == nil and tostring(err_and):find("empty AND clause", 1, true) ~= nil)
+
+	local bad_mode = env.methods.gameqosset(true, { { ip = "192.168.1.250", mode = "xor", max_len = 300 } }, nil, nil, "1")
+	check("gameqosset rejects invalid mode", bad_mode and bad_mode.success == false and tostring(bad_mode.error):find("invalid mode", 1, true) ~= nil)
+
+	-- 21f. gameqosset dry_run="1" returns game_rules & nft_valid without overwriting gameqos.json
+	jsonm.save(gqos_file, { enabled = false, devices = { { ip = "192.168.1.10", mode = "small", max_len = 200, extra_ports = "" } }, extra_ports = {}, interval = 10 })
+	local before_raw = deps.read_all(gqos_file)
+	local dry_ok = env.methods.gameqosset(true, {
+		{ ip = "192.168.1.250", mode = "and", max_len = 300, extra_ports = "!443, !53" },
+	}, nil, 15, "1")
+	local after_raw = deps.read_all(gqos_file)
+	check("gameqosset dry_run=1 returns game_rules and nft_valid=true without modifying gameqos.json or calling apply_qos",
+		dry_ok and dry_ok.success == true and dry_ok.dry_run == true
+		and dry_ok.nft_valid == true and dry_ok.nft_error == ""
+		and type(dry_ok.game_rules) == "table" and #dry_ok.game_rules == 1
+		and dry_ok.game_rules[1] == 'ip saddr 192.168.1.250 meta l4proto udp meta length < 300 udp dport != { 53, 443 } ip dscp set ef counter comment "game:udp-and:192.168.1.250"'
+		and type(dry_ok.devices) == "table" and dry_ok.devices[1].mode == "and" and dry_ok.devices[1].extra_ports == "!53, !443"
+		and before_raw == after_raw and apply_calls == 0)
+
+	nft_exec_res = "Error: syntax error near unexpected token\n__RC__=1"
+	local dry_fail = env.methods.gameqosset(true, {
+		{ ip = "192.168.1.250", mode = "and", max_len = 300, extra_ports = "!443" },
+	}, nil, nil, true)
+	check("gameqosset dry_run captures nft -c failure in nft_valid=false and nft_error",
+		dry_fail and dry_fail.success == true and dry_fail.dry_run == true
+		and dry_fail.nft_valid == false and dry_fail.nft_error:find("syntax error", 1, true) ~= nil)
+
+	-- 21g. Verify zora.core list exposes dry_run on gameqosset
+	local list_out = ""
+	local p_list = io.popen("lua ./root/usr/libexec/rpcd/zora.core list </dev/null 2>/dev/null", "r")
+	if p_list then list_out = p_list:read("*a") or ""; p_list:close() end
+	local list_tbl = jsonc.parse(list_out)
+	check("zora.core list registers dry_run parameter on gameqosset",
+		type(list_tbl) == "table" and type(list_tbl.gameqosset) == "table" and list_tbl.gameqosset.dry_run == "")
 end)()
 
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")

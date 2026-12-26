@@ -32,6 +32,49 @@ function Ltxt(zh, en) {
 	return zi18n.isEn() ? en : zh;
 }
 
+function clearTransientAnim(el, classes) {
+	if (!el) return;
+	if (el._zoraAnimStop) {
+		el._zoraAnimStop();
+		el._zoraAnimStop = null;
+	}
+	if (classes && classes.length) {
+		for (var i = 0; i < classes.length; i++)
+			el.classList.remove(classes[i]);
+	}
+}
+
+function triggerTransientAnim(el, cls, allClasses, fallbackMs) {
+	if (!el) return;
+	var list = allClasses || (cls ? [cls] : []);
+	clearTransientAnim(el, list);
+	if (!cls) return;
+	void el.offsetWidth;
+	el.classList.add(cls);
+	var done = false;
+	var timer = 0;
+	var onAnim = function(ev) {
+		if (ev && ev.target !== el) return;
+		finish();
+	};
+	var finish = function() {
+		if (done) return;
+		done = true;
+		if (timer) {
+			clearTimeout(timer);
+			timer = 0;
+		}
+		el.removeEventListener('animationend', onAnim);
+		el.removeEventListener('animationcancel', onAnim);
+		if (el._zoraAnimStop === finish) el._zoraAnimStop = null;
+		el.classList.remove(cls);
+	};
+	el._zoraAnimStop = finish;
+	el.addEventListener('animationend', onAnim);
+	el.addEventListener('animationcancel', onAnim);
+	timer = setTimeout(finish, fallbackMs || 260);
+}
+
 var APP_NAME_OVERRIDES = {
 	'GOOGLE-DEEPMIND': 'Google DeepMind',
 	'ICLOUD': 'iCloud',
@@ -1069,12 +1112,8 @@ return view.extend({
 		if (surfaceChanged) {
 			var activeWrap = (nextSurf === 'settings') ? this.settingsWrapEl : this.dashWrapEl;
 			var inactiveWrap = (nextSurf === 'settings') ? this.dashWrapEl : this.settingsWrapEl;
-			if (inactiveWrap) inactiveWrap.classList.remove('zora-sec-enter');
-			if (activeWrap) {
-				activeWrap.classList.remove('zora-sec-enter');
-				void activeWrap.offsetWidth;
-				activeWrap.classList.add('zora-sec-enter');
-			}
+			if (inactiveWrap) clearTransientAnim(inactiveWrap, ['zora-sec-enter']);
+			if (activeWrap) triggerTransientAnim(activeWrap, 'zora-sec-enter', ['zora-sec-enter'], 260);
 		}
 
 		if (nextSurf === 'settings') {
@@ -4845,11 +4884,8 @@ return view.extend({
 		}
 		var bodyEl = document.getElementById('zora-insp-body');
 		if (bodyEl) {
-			bodyEl.classList.remove('zora-insp-push', 'zora-insp-pop');
-			if (dir === 'push' || dir === 'pop') {
-				void bodyEl.offsetWidth;
-				bodyEl.classList.add(dir === 'push' ? 'zora-insp-push' : 'zora-insp-pop');
-			}
+			var animCls = (dir === 'push') ? 'zora-insp-push' : ((dir === 'pop') ? 'zora-insp-pop' : '');
+			triggerTransientAnim(bodyEl, animCls, ['zora-insp-push', 'zora-insp-pop'], 260);
 		}
 	},
 
