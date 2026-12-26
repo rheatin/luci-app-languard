@@ -26,7 +26,13 @@ var callUnblock = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'unbloc
 var callUnblockAll = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'unblock_all', params: ['confirm'] }));
 
 var callDashboard = rpc.declare({ object: 'zora.core', method: 'dashboard' });
-var callTrafficLive = rpc.declare({ object: 'zora.core', method: 'trafficlive', params: ['range', 'day', 'start_at', 'end_at'] });
+var _callTrafficLive = rpc.declare({ object: 'zora.core', method: 'trafficlive', params: ['range', 'day', 'start_at', 'end_at', 'start_ts', 'end_ts'] });
+function callTrafficLive(range, a, b) {
+	if (arguments.length === 3 || (arguments.length === 2 && range !== 'day')) {
+		return _callTrafficLive(range, undefined, undefined, undefined, a, b);
+	}
+	return _callTrafficLive.apply(null, arguments);
+}
 var callTrafficSeries = rpc.declare({ object: 'zora.core', method: 'trafficseries', params: ['span', 'start_ts', 'end_ts', 'max_points'] });
 var callTrafficReset = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'trafficreset' }));
 var callSysHealth = rpc.declare({ object: 'zora.core', method: 'syshealth' });
@@ -72,7 +78,7 @@ var callProxyAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'proxy
 var callProxyDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'proxydel', params: ['ip'] }));
 
 var callIpList = rpc.declare({ object: 'zora.core', method: 'iplist', params: ['limit', 'cat'] });
-var callIpAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipadd', params: ['ip', 'note', 'source', 'fast', 'evidence'] }));
+var callIpAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipadd', params: ['ip', 'note', 'source', 'fast', 'evidence', 'minutes'] }));
 var callIpDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipdel', params: ['ip'] }));
 var callIpFlush = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'ipflush', params: ['confirm'] }));
 

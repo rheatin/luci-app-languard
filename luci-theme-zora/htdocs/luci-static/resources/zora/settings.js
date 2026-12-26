@@ -17,6 +17,27 @@ function L(zh, en) {
 	return zi18n.isEn() ? en : zh;
 }
 
+function fmtNum(n) {
+	var v = Number(n) || 0;
+	return v.toLocaleString ? v.toLocaleString('en-US') : String(v);
+}
+
+function fmtRemaining(expTs, nowSec) {
+	var left = Math.max(0, Math.floor(Number(expTs) - nowSec));
+	if (left <= 0) return '';
+	if (left < 60) return L('剩余 <1m', '<1m left');
+	if (left < 3600) {
+		var m = Math.ceil(left / 60);
+		return L('剩余 ' + m + 'm', m + 'm left');
+	}
+	if (left < 86400) {
+		var h = Math.round(left / 3600);
+		return L('剩余 ' + h + 'h', h + 'h left');
+	}
+	var d = Math.round(left / 86400);
+	return L('剩余 ' + d + 'd', d + 'd left');
+}
+
 function clearTransientAnim(el, classes) {
 	if (!el) return;
 	if (el._zoraAnimStop) {
@@ -1391,14 +1412,20 @@ return baseclass.extend({
 							var ruleModeLbl = topo.rule_mode === 'suffix'
 								? L('泛子域拦截', 'Subdomain block')
 								: L('精确匹配', 'Exact only');
+							var activeCount = Number(ag.count != null ? ag.count : (domRes.count != null ? domRes.count : domains.length)) || 0;
+							var maxDom = Number(ag.max_domains || domRes.max_domains || 0);
+							var quotaText = maxDom > 0 ? (fmtNum(activeCount) + ' / ' + fmtNum(maxDom)) : fmtNum(activeCount);
+							var quotaBadge = maxDom > 0
+								? '<span class="badge-pill mono tabular" title="' + esc(L('规则容量配额（随设备内存自适应）', 'Adaptive domain rule quota')) + '">' + esc(quotaText) + '</span>'
+								: '';
 							var isPaused = !!ag.paused;
 							var pauseDesc = featOff
-								? L('模块已在「系统 → 功能模块」中停用（当前规则未生效，' + (domRes.count || domains.length) + ' 条保留）', 'Module disabled in System → Modules (rules inactive)')
+								? L('模块已在「系统 → 功能模块」中停用（当前规则未生效，' + fmtNum(activeCount) + ' 条保留）', 'Module disabled in System → Modules (' + fmtNum(activeCount) + ' stored, inactive)')
 								: (isPaused
 									? L('临时暂停至 ' + fmtTime(ag.paused_until) + ' · 到期自动恢复', 'Paused until ' + fmtTime(ag.paused_until))
 									: (domRes.enabled !== false
-										? L(ruleModeLbl + ' · 已生效 ' + (domRes.count || domains.length) + ' 条（手动 ' + (ag.manual_count || 0) + ' / 订阅 ' + (ag.feed_count || 0) + '）', ruleModeLbl + ' · ' + (domRes.count || domains.length) + ' active')
-										: L('已关闭 (' + (domRes.count || domains.length) + ' 条保留)', 'Disabled (' + (domRes.count || domains.length) + ' stored)')));
+										? L(ruleModeLbl + ' · 已生效 ' + quotaText + ' 条（手动 ' + fmtNum(ag.manual_count || 0) + ' / 订阅 ' + fmtNum(ag.feed_count || 0) + '）', ruleModeLbl + ' · ' + quotaText + ' active (' + fmtNum(ag.manual_count || 0) + ' manual / ' + fmtNum(ag.feed_count || 0) + ' feeds)')
+										: L('已关闭 (' + quotaText + ' 条保留)', 'Disabled (' + quotaText + ' stored)')));
 							var snoozeBtns = [
 								{ s: 300, l: L('5 分钟', '5m') },
 								{ s: 900, l: L('15 分钟', '15m') },
@@ -1422,6 +1449,7 @@ return baseclass.extend({
 									'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
 										'<h2 class="card-title">' + esc(L('DNS 广告防护', 'DNS Protection')) + '</h2>' +
 										topoBadge +
+										quotaBadge +
 									'</div>' +
 									'<p class="zora-card-desc" id="zora-g-dom-desc">' + esc(pauseDesc) + '</p>' +
 								'</div>' +
@@ -1513,6 +1541,14 @@ return baseclass.extend({
 							'<div class="zora-inline-form">' +
 								'<input type="text" class="zora-input mono" id="zora-g-ip-val" placeholder="' + esc(L('IP 或 CIDR (如 1.2.3.0/24)', 'IP or CIDR (e.g. 1.2.3.0/24)')) + '">' +
 								'<input type="text" class="zora-input" id="zora-g-ip-note" placeholder="' + esc(L('备注 (可选)', 'Note (optional)')) + '">' +
+								'<select class="zora-select" id="zora-g-ip-ttl" style="flex:0 0 auto;width:auto;min-width:104px;" title="' + esc(L('封禁时长', 'Block duration')) + '" aria-label="' + esc(L('封禁时长', 'Block duration')) + '">' +
+									'<option value="0" selected>' + esc(L('永久', 'Permanent')) + '</option>' +
+									'<option value="60">' + esc(L('1 小时', '1 hour')) + '</option>' +
+									'<option value="360">' + esc(L('6 小时', '6 hours')) + '</option>' +
+									'<option value="1440">' + esc(L('24 小时', '24 hours')) + '</option>' +
+									'<option value="10080">' + esc(L('7 天', '7 days')) + '</option>' +
+									'<option value="43200">' + esc(L('30 天', '30 days')) + '</option>' +
+								'</select>' +
 								'<button type="button" class="btn-tactile is-primary" id="zora-g-ip-add">' + esc(L('封禁 IP', 'Block IP')) + '</button>' +
 							'</div>' +
 							'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
@@ -1637,6 +1673,7 @@ return baseclass.extend({
 		});
 		if (!list.length)
 			return '<div class="zora-empty">' + esc(L('暂无匹配的封禁 IP', 'No matching blocked IPs')) + '</div>';
+		var nowSec = Math.floor(Date.now() / 1000);
 		return list.map(function(r) {
 			var srcTxt = zrpc.stripEmoji(r.feed_name || r.source || 'manual') || 'manual';
 			var geoTxt = cleanGeo(r.geo);
@@ -1644,11 +1681,16 @@ return baseclass.extend({
 			if (noteTxt && (String(r.source || '').toLowerCase() === 'auto' || srcTxt.toLowerCase() === 'auto')) {
 				noteTxt = noteTxt.replace(/^auto\s*:\s*/i, '').trim();
 			}
+			var expTs = Number(r.expires || 0);
+			var expBadge = (expTs > nowSec)
+				? '<span class="badge-pill mono tabular" title="' + esc(L('到期时间: ', 'Expires: ') + fmtTime(expTs)) + '">' + esc(fmtRemaining(expTs, nowSec)) + '</span>'
+				: '';
 			return '<div class="zora-compact-row">' +
 				'<div class="zora-compact-main" style="flex-direction:column;align-items:flex-start;gap:3px;">' +
 					'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%;">' +
 						'<span class="mono" style="font-weight:600;">' + esc(r.ip) + '</span>' +
 						'<span class="badge-pill">' + esc(srcTxt) + '</span>' +
+						expBadge +
 						(geoTxt ? '<span class="zora-muted-note">' + esc(geoTxt) + '</span>' : '') +
 					'</div>' +
 					(noteTxt ? '<div class="zora-muted-note" style="font-size:11.5px;line-height:1.35;">' + esc(noteTxt) + '</div>' : '') +
@@ -1759,9 +1801,11 @@ return baseclass.extend({
 			ipAdd.addEventListener('click', function() {
 				var ip = (document.getElementById('zora-g-ip-val').value || '').trim();
 				var note = (document.getElementById('zora-g-ip-note').value || '').trim();
+				var ttlEl = document.getElementById('zora-g-ip-ttl');
+				var ttl = (ttlEl && ttlEl.value) || '0';
 				if (!ip) return;
 				ipAdd.disabled = true;
-				zrpc.callIpAdd(ip, note).then(function(res) {
+				zrpc.callIpAdd(ip, note, 'manual', '', '', ttl).then(function(res) {
 					if (res && res.success === false) throw new Error(res.error || L('封禁失败', 'Block failed'));
 					toast(L('已封禁 ' + ip, 'Blocked ' + ip), 'ok');
 					self.renderGuard();
@@ -2152,13 +2196,14 @@ return baseclass.extend({
 			'<div class="zora-settings-stack">' +
 				presetsHtml +
 				'<article class="bento-card zora-set-card">' +
-					'<div class="card-head"><div><h2 class="card-title">' + esc(L('添加订阅', 'Add Feed')) + '</h2><p class="zora-card-desc">' + esc(L('支持 IP/CIDR、Dnsmasq 域名、应用特征与 Geosite 规则包；支持本地上传', 'Supports IP/CIDR, Dnsmasq domains, AppID signatures, or Geosite packs; local upload supported')) + '</p></div></div>' +
+					'<div class="card-head"><div><h2 class="card-title">' + esc(L('添加订阅', 'Add Feed')) + '</h2><p class="zora-card-desc">' + esc(L('支持 IP/CIDR、DNS 广告拦截、应用特征与 Geosite 规则包；支持本地上传', 'Supports IP/CIDR, DNS AdBlock, AppID signatures, or Geosite packs; local upload supported')) + '</p></div></div>' +
 					'<div class="zora-feed-form-grid">' +
 						'<label class="zora-field"><span>' + esc(L('订阅名称', 'Name')) + '</span><input type="text" class="zora-input" id="zora-fd-name" placeholder="' + esc(L('例如：Spamhaus DROP', 'e.g. Spamhaus DROP')) + '"></label>' +
-						'<label class="zora-field"><span>' + esc(L('规则类型', 'Type')) + '</span><select class="zora-select" id="zora-fd-kind"><option value="ip">' + esc(L('IP 列表 (nftables)', 'IP List (nftables)')) + '</option><option value="domain">' + esc(L('域名列表 (Dnsmasq)', 'Domain List (Dnsmasq)')) + '</option><option value="app">' + esc(L('应用特征列表', 'App Signatures')) + '</option><option value="geosite">' + esc(L('Geosite 域名包', 'Geosite Pack')) + '</option></select></label>' +
+						'<label class="zora-field"><span>' + esc(L('规则类型', 'Type')) + '</span><select class="zora-select" id="zora-fd-kind"><option value="ip">' + esc(L('IP 列表 (nftables)', 'IP List (nftables)')) + '</option><option value="domain">' + esc(L('DNS 广告拦截 (AdBlock / Hosts)', 'DNS AdBlock (AdBlock / Hosts)')) + '</option><option value="app">' + esc(L('应用特征列表', 'App Signatures')) + '</option><option value="geosite">' + esc(L('Geosite 域名包', 'Geosite Pack')) + '</option></select></label>' +
 						'<label class="zora-field zora-feed-url-col"><span>' + esc(L('订阅 URL', 'Feed URL')) + '</span><input type="text" class="zora-input mono" id="zora-fd-url" placeholder="' + esc(initGuide.placeholder) + '"></label>' +
 						'<div class="zora-field zora-feed-act-col"><span>&nbsp;</span><button type="button" class="btn-tactile is-primary" id="zora-fd-add">+ ' + esc(L('添加订阅', 'Add Feed')) + '</button></div>' +
 					'</div>' +
+					'<div class="zora-feed-dest-hint">' + esc(L('IP 黑名单 → 防火墙拦截 · DNS 广告拦截 → dnsmasq 前置屏蔽 · Geosite → 应用识别特征库', 'IP Blacklist → Firewall Drop · DNS AdBlock → dnsmasq Pre-Block · Geosite → AppID Signature Library')) + '</div>' +
 					'<div class="zora-divider" style="margin:12px 0;"></div>' +
 					'<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
 						'<label class="btn-tactile zora-file-label" id="zora-fd-file-label" title="' + esc(initFileTip) + '">' +
@@ -2178,15 +2223,19 @@ return baseclass.extend({
 					'<div class="zora-list-stack">' +
 						(feeds.length ? feeds.map(function(f) {
 							var kindLbl = f.kind === 'domain'
-								? L('域名列表', 'Domain')
+								? L('DNS 广告拦截 (AdBlock / Hosts)', 'DNS AdBlock (AdBlock / Hosts)')
 								: (f.kind === 'app' ? L('应用特征', 'AppID') : (f.kind === 'geosite' ? 'Geosite' : 'IP'));
+							var feedCount = Number(f.imported || f.count || 0);
+							var countUnit = (f.kind === 'geosite' || f.kind === 'app')
+								? L('个应用', 'apps')
+								: L('条', 'items');
 							var curIv = Number(f.interval) || 0;
 							return '<div class="zora-feed-row">' +
 								'<div class="zora-feed-meta">' +
 									'<div class="zora-feed-title-line">' +
 										'<strong>' + esc(zrpc.stripEmoji(f.name) || ('Feed #' + f.id)) + '</strong>' +
 										'<span class="badge-pill is-accent">' + esc(kindLbl) + '</span>' +
-										'<span class="badge-pill tabular">' + (f.imported || 0) + ' ' + esc(L('条', 'items')) + '</span>' +
+										'<span class="badge-pill tabular">' + feedCount + ' ' + esc(countUnit) + '</span>' +
 										((Number(f.skipped) || 0) > 0 ? '<span class="badge-pill tabular" title="' + esc(L('已跳过不支持的修饰符或元素隐藏规则', 'Skipped unsupported modifiers/cosmetic rules')) + '">' + esc(L('跳过', 'Skipped')) + ' ' + f.skipped + '</span>' : '') +
 										(f.last_error ? '<span class="badge-pill is-danger" title="' + esc(f.last_error) + '">' + esc(L('拉取失败', 'Fetch error')) + '</span>' : '') +
 										(f.truncated ? '<span class="badge-pill is-warn">' + esc(L('已截断', 'Truncated')) + ' ' + (f.imported || 0) + '/' + (f.total || 0) + '</span>' : '') +
