@@ -5895,7 +5895,7 @@ return view.extend({
 				}
 
 				if (paneEp) {
-					self.renderEndpointsSection(paneEp, res, { mode: 'app', onRefresh: loadData });
+					self.renderEndpointsSection(paneEp, res, { mode: 'app', app: resolvedApp, onRefresh: loadData });
 				}
 			}).catch(function() {
 				if (self._inspEpToken !== token || !document.body.contains(body)) return;
@@ -6213,7 +6213,7 @@ return view.extend({
 
 				renderActBar();
 				if (epBox) {
-					self.renderEndpointsSection(epBox, res, { mode: 'devapp', onRefresh: loadData });
+					self.renderEndpointsSection(epBox, res, { mode: 'devapp', app: resolvedApp, onRefresh: loadData });
 				}
 				if (typeof doneCb === 'function') doneCb();
 			}).catch(function() {
@@ -6229,8 +6229,11 @@ return view.extend({
 
 	renderEndpointsSection: function(container, res, opts) {
 		if (!container) return;
+		var self = this;
 		opts = opts || {};
 		var mode = opts.mode || 'devapp';
+		var curApp = (res && res.app) || (opts && opts.app) || '';
+		var isUnclassified = (curApp === '未识别' || curApp === 'Unclassified');
 		var endpoints = (res && Array.isArray(res.endpoints)) ? res.endpoints : [];
 		var sigs = (res && Array.isArray(res.sigs)) ? res.sigs : [];
 		var learnedIps = (res && Array.isArray(res.learned_ips)) ? res.learned_ips : [];
@@ -6288,8 +6291,18 @@ return view.extend({
 
 				var copyTarget = host || (rawIps[0] || primary);
 				var canDomAct = isDomainHost(host);
+				var primaryVal = (primary && primary !== '-') ? primary : '';
+				var epHost = canDomAct ? host : '';
+				var epIp = rawIps[0] || (!canDomAct ? primaryVal : '');
+				var canClassify = !!(canDomAct || rawIps.length > 0 || primaryVal);
+				var clsBtnCls = isUnclassified ? 'micro-pill is-xs is-live' : 'micro-pill is-xs';
+				var clsTip = Ltxt('手动标记所属应用（最高优先级）', 'Classify domain/IP to an app (highest priority)');
+				var clsLbl = Ltxt('归类', 'Classify');
 				var actsHtml =
 					'<div class="zora-ep-acts">' +
+						(canClassify ? (
+							'<button type="button" class="' + clsBtnCls + '" data-ep-classify="1" data-ep-host="' + esc(epHost) + '" data-ep-ip="' + esc(epIp) + '" title="' + esc(clsTip) + '">' + esc(clsLbl) + '</button>'
+						) : '') +
 						'<button type="button" class="zora-ep-act-btn is-icon" data-ep-copy="' + esc(copyTarget) + '" title="' + esc(T('ep.copy')) + '" aria-label="' + esc(T('ep.copy')) + '">' + SVG_COPY + '</button>' +
 						(canDomAct ? (
 							'<button type="button" class="zora-ep-act-btn is-danger" data-ep-block="' + esc(host) + '" title="' + esc(T('ep.block') + ' ' + host) + '">' + esc(T('ep.block')) + '</button>' +
@@ -6351,6 +6364,26 @@ return view.extend({
 		}
 
 		container.innerHTML = listHtml + refHtml;
+
+		container.querySelectorAll('[data-ep-classify]').forEach(function(btn) {
+			btn.addEventListener('click', function(ev) {
+				if (ev) ev.stopPropagation();
+				if (!self.zwidgets || typeof self.zwidgets.openClassifyModal !== 'function') return;
+				var dom = btn.getAttribute('data-ep-host') || '';
+				var ip = btn.getAttribute('data-ep-ip') || '';
+				if (!dom && !ip) return;
+				self.zwidgets.openClassifyModal(
+					{ domain: dom, dst_ip: ip, network: 'tcp', dst_port: '' },
+					{
+						currentApp: curApp,
+						keepInspector: true,
+						onSaved: function() {
+							if (opts && typeof opts.onRefresh === 'function') opts.onRefresh();
+						}
+					}
+				);
+			});
+		});
 
 		container.querySelectorAll('[data-ep-copy]').forEach(function(btn) {
 			btn.addEventListener('click', function(ev) {
@@ -7473,6 +7506,16 @@ return view.extend({
 			if (cmd && !cmd.hidden) return;
 			var picker = document.getElementById('zora-icon-picker');
 			if (picker && !picker.hidden) return;
+			var clsModal = document.getElementById('zora-classify-modal');
+			if (clsModal && clsModal.classList.contains('is-open') && self.zwidgets && self.zwidgets._classifyKeepInspector) {
+				var clsList = document.getElementById('zora-cls-app-list');
+				if (clsList && !clsList.hidden) return;
+				ev.preventDefault();
+				ev.stopImmediatePropagation();
+				ev.stopPropagation();
+				self.zwidgets.closeClassifyModal();
+				return;
+			}
 			if (self.drawerEl && self.drawerEl.classList.contains('is-open') && self._inspStack && self._inspStack.length > 1) {
 				ev.preventDefault();
 				ev.stopImmediatePropagation();

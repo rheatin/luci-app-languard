@@ -161,6 +161,7 @@ var callPortToggle = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'por
 var callDomainToggleLog = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domaintogglelog', params: ['on_'] }));
 var callSigAdd = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigadd', params: ['name', 'proto', 'dport', 'host', 'ip'] }));
 var callSigDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigdel', params: ['name', 'idx'] }));
+var callSigRestore = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'sigrestore', params: ['name'] }));
 
 var callUpdateCheck = rpc.declare({ object: 'zora.core', method: 'updatecheck', params: ['force'] });
 var callUpdateStatus = rpc.declare({ object: 'zora.core', method: 'updatestatus' });
@@ -839,6 +840,7 @@ return baseclass.extend({
 	callDomainToggleLog: callDomainToggleLog,
 	callSigAdd: callSigAdd,
 	callSigDel: callSigDel,
+	callSigRestore: callSigRestore,
 	callUpdateCheck: callUpdateCheck,
 	callUpdateStatus: callUpdateStatus,
 	callUpdateApply: callUpdateApply,

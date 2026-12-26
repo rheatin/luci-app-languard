@@ -2496,21 +2496,38 @@ return baseclass.extend({
 			}
 		};
 
-		var renderSigDetailHtml = function(appObj, sigs) {
+		var packSigCache = function(r) {
+			return {
+				sigs: (r && Array.isArray(r.sigs)) ? r.sigs : [],
+				excluded: (r && Array.isArray(r.excluded)) ? r.excluded : []
+			};
+		};
+
+		var renderSigDetailHtml = function(appObj, sigs, excluded) {
+			excluded = Array.isArray(excluded) ? excluded : [];
 			var rows = (sigs || []).map(function(sg) {
 				var parts = [];
 				if (sg.host) parts.push('<span class="mono">' + esc(sg.host) + '</span>');
 				if (sg.ip) parts.push('<span class="badge-pill mono">' + esc(sg.ip) + '</span>');
 				if (sg.proto || sg.dport) parts.push('<span class="badge-pill mono">' + esc(((sg.proto || 'any').toUpperCase()) + (sg.dport ? (':' + sg.dport) : '')) + '</span>');
 				if (sg.dict) parts.push('<span class="zora-muted-note mono">fp:' + esc(String(sg.dict).slice(0, 20)) + '</span>');
-				if (sg.manual) parts.push('<span class="badge-pill is-accent">' + esc(L('手动', 'Manual')) + '</span>');
+				if (sg.manual) parts.push('<span class="badge-pill is-accent" title="' + esc(L('手动规则优先于内置/订阅规则', 'Manual rule takes priority over built-in/feed rules')) + '">' + esc(L('手动优先', 'Manual')) + '</span>');
 				return '<div class="zora-sig-rule-row">' +
 					'<div class="zora-sig-rule-main">' + (parts.length ? parts.join(' ') : '<span class="zora-muted-note">-</span>') + '</div>' +
 					'<button type="button" class="btn-ghost is-xs is-danger-txt" data-sig-del-app="' + esc(appObj.name) + '" data-sig-del-idx="' + esc(sg.idx) + '">' + esc(L('删除', 'Delete')) + '</button>' +
 				'</div>';
 			}).join('');
+			var exclHtml = excluded.length ? (
+				'<div class="zora-sig-rule-row">' +
+					'<div class="zora-sig-rule-main">' +
+						'<span class="zora-muted-note">' + esc(L('已排除 ' + excluded.length + ' 条内置规则（同步不会复活）', excluded.length + ' built-in rule' + (excluded.length > 1 ? 's' : '') + ' excluded (won\'t return on sync)')) + '</span>' +
+					'</div>' +
+					'<button type="button" class="micro-pill is-xs" data-sig-restore="' + esc(appObj.name) + '">' + esc(L('恢复默认', 'Restore defaults')) + '</button>' +
+				'</div>'
+			) : '';
 			return '<div class="zora-sig-detail">' +
 				(rows || '<div class="zora-muted-note">' + esc(L('该应用当前暂无规则', 'No signatures for this app')) + '</div>') +
+				exclHtml +
 				'<div class="zora-sig-detail-foot">' +
 					'<button type="button" class="micro-pill is-live" data-sig-quick-add="' + esc(appObj.name) + '">+ ' + esc(L('为此应用追加特征', 'Add rule to this app')) + '</button>' +
 					(appObj.custom ? '<button type="button" class="btn-ghost is-xs is-danger-txt" data-sig-del-whole="' + esc(appObj.id) + '" data-sig-del-name="' + esc(appObj.name) + '">' + esc(L('删除自定义应用', 'Delete App')) + '</button>' : '') +
@@ -2558,8 +2575,10 @@ return baseclass.extend({
 				var detailHtml = '';
 				if (isExp) {
 					var cached = Object.prototype.hasOwnProperty.call(sigState.sigCache, a.name) ? sigState.sigCache[a.name] : null;
-					detailHtml = cached
-						? renderSigDetailHtml(a, cached)
+					var cachedSigs = Array.isArray(cached) ? cached : (cached && Array.isArray(cached.sigs) ? cached.sigs : null);
+					var cachedExcl = (cached && !Array.isArray(cached) && Array.isArray(cached.excluded)) ? cached.excluded : [];
+					detailHtml = cachedSigs
+						? renderSigDetailHtml(a, cachedSigs, cachedExcl)
 						: '<div class="zora-sig-detail"><span class="zora-muted-note">' + esc(L('正在读取特征规则…', 'Loading signatures...')) + '</span></div>';
 				}
 				return '<div class="zora-sig-item' + (isExp ? ' is-open' : '') + '">' +
@@ -2603,7 +2622,7 @@ return baseclass.extend({
 					sigState.expanded = nm;
 					renderSigList();
 					safeCall(zrpc.callSigList(nm)).then(function(r) {
-						sigState.sigCache[nm] = (r && Array.isArray(r.sigs)) ? r.sigs : [];
+						sigState.sigCache[nm] = packSigCache(r);
 						if (sigState.expanded === nm) renderSigList();
 					});
 				});
@@ -2640,13 +2659,35 @@ return baseclass.extend({
 							self.qosApps = newApps;
 							if (self.qosData) self.qosData.apps = newApps;
 							refreshSigDatalist(newApps);
-							sigState.sigCache[nm] = (res[1] && Array.isArray(res[1].sigs)) ? res[1].sigs : [];
+							sigState.sigCache[nm] = packSigCache(res[1]);
 							toast(L('已删除该条特征规则', 'Signature deleted'), 'ok');
 							renderSigList();
 						}).catch(function(e) {
 							btn.disabled = false;
 							toast(e.message || L('删除失败', 'Delete failed'), 'danger');
 						});
+					});
+				});
+			});
+			sigListEl.querySelectorAll('[data-sig-restore]').forEach(function(btn) {
+				btn.addEventListener('click', function() {
+					var nm = btn.getAttribute('data-sig-restore') || '';
+					if (!nm) return;
+					btn.disabled = true;
+					zrpc.callSigRestore(nm).then(function() {
+						delete sigState.sigCache[nm];
+						return Promise.all([safeCall(zrpc.callAppList()), safeCall(zrpc.callSigList(nm))]);
+					}).then(function(res) {
+						var newApps = (res[0] && Array.isArray(res[0].apps)) ? res[0].apps : (self.qosApps || []);
+						self.qosApps = newApps;
+						if (self.qosData) self.qosData.apps = newApps;
+						refreshSigDatalist(newApps);
+						sigState.sigCache[nm] = packSigCache(res[1]);
+						toast(L('已恢复「' + nm + '」的默认内置规则', 'Restored default rules for "' + nm + '"'), 'ok');
+						renderSigList();
+					}).catch(function(e) {
+						btn.disabled = false;
+						toast(e.message || L('恢复默认规则失败', 'Restore defaults failed'), 'danger');
 					});
 				});
 			});
@@ -2732,7 +2773,7 @@ return baseclass.extend({
 						self.qosApps = newApps;
 						if (self.qosData) self.qosData.apps = newApps;
 						refreshSigDatalist(newApps);
-						sigState.sigCache[finalName] = (res[1] && Array.isArray(res[1].sigs)) ? res[1].sigs : [];
+						sigState.sigCache[finalName] = packSigCache(res[1]);
 						var selEl = document.getElementById('zora-q-app');
 						if (selEl) {
 							var prev = selEl.value;

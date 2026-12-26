@@ -108,6 +108,7 @@ return baseclass.extend({
 		inst._adDryTimers = [];
 		inst.groupDrawerEl = null;
 		inst.classifyModalEl = null;
+		inst._classifyKeepInspector = false;
 		return inst;
 	},
 
@@ -116,7 +117,18 @@ return baseclass.extend({
 		this.mountClassifyModal();
 	},
 
+	closeClassifyModal: function() {
+		var keep = !!this._classifyKeepInspector;
+		this._classifyKeepInspector = false;
+		if (keep) {
+			if (this.classifyModalEl) this.classifyModalEl.classList.remove('is-open');
+			return;
+		}
+		this.closeAllOverlays(true);
+	},
+
 	closeAllOverlays: function(alsoScrim) {
+		this._classifyKeepInspector = false;
 		if (this.groupDrawerEl) this.groupDrawerEl.classList.remove('is-open');
 		if (this.classifyModalEl) this.classifyModalEl.classList.remove('is-open');
 		if (alsoScrim) {
@@ -1292,7 +1304,7 @@ return baseclass.extend({
 		box.querySelectorAll('[data-lf-classify]').forEach(function(btn) {
 			btn.addEventListener('click', function() {
 				var f = flows[Number(btn.getAttribute('data-lf-classify'))];
-				if (f) self.openClassifyModal(f);
+				if (f) self.openClassifyModal(f, f.app ? { currentApp: f.app } : null);
 			});
 		});
 
@@ -1345,7 +1357,7 @@ return baseclass.extend({
 					E('div', { 'class': 'zora-overlay-title', 'id': 'zora-cls-title' }, en ? 'Classify Flow' : '归类连接特征'),
 					E('div', { 'class': 'zora-overlay-sub mono', 'id': 'zora-cls-sub' }, '-')
 				]),
-				E('button', { 'type': 'button', 'class': 'btn-ghost is-sm', 'id': 'zora-cls-close', 'click': function() { self.closeAllOverlays(true); } }, zi18n.t('common.close'))
+				E('button', { 'type': 'button', 'class': 'btn-ghost is-sm', 'id': 'zora-cls-close', 'click': function() { self.closeClassifyModal(); } }, zi18n.t('common.close'))
 			]),
 			E('div', { 'id': 'zora-cls-body', 'style': 'display:flex;flex-direction:column;gap:12px;' })
 		]);
@@ -1353,11 +1365,17 @@ return baseclass.extend({
 		this.classifyModalEl = modal;
 	},
 
-	openClassifyModal: function(flow) {
+	openClassifyModal: function(flow, opts) {
 		if (!this.classifyModalEl || !flow) return;
-		if (window.ZoraShell) window.ZoraShell.closeOverlays();
+		opts = opts || {};
+		var keepInspector = !!opts.keepInspector;
+		this._classifyKeepInspector = keepInspector;
+		if (!keepInspector && window.ZoraShell) window.ZoraShell.closeOverlays();
 		this._classifyTarget = flow;
 		var en = zi18n.isEn();
+		var curApp = String(opts.currentApp || '').trim();
+		var curAppDisp = stripEmoji(curApp) || curApp;
+		var hasCurrentApp = !!(curApp && curApp !== '未识别' && curApp !== 'Unclassified');
 
 		var titleEl = document.getElementById('zora-cls-title');
 		if (titleEl) titleEl.textContent = en ? 'Classify Flow' : '归类连接特征';
@@ -1374,7 +1392,12 @@ return baseclass.extend({
 		var genericPorts = { '80': true, '443': true, '8080': true, '8443': true, '53': true };
 		var prefillPort = (dom || (isIpOrCidr(prefillTarget) && genericPorts[dport])) ? '' : dport;
 
-		sub.textContent = (dom || (dstIp + ':' + dport)) + ' (' + proto.toUpperCase() + ')';
+		var subTarget = dom || (dstIp + (dport ? (':' + dport) : ''));
+		var subText = subTarget + (dport ? (' (' + proto.toUpperCase() + ')') : '');
+		if (hasCurrentApp) {
+			subText += ' · ' + (en ? ('Currently: ' + curAppDisp) : ('当前归属：' + curAppDisp));
+		}
+		sub.textContent = subText;
 		body.innerHTML = '<div class="clients-empty">' + esc(zi18n.t('common.loading')) + '</div>';
 
 		var scrim = document.getElementById('zora-scrim');
@@ -1450,7 +1473,13 @@ return baseclass.extend({
 					'</label>' +
 				'</div>' +
 				'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
-					'<span class="zora-muted-note">' + (en ? 'Search 1,400+ apps instantly, or type a new name to create it' : '支持即时搜索 1,400+ 应用，或直接输入新名称自动创建') + '</span>' +
+					'<span class="zora-muted-note">' + (hasCurrentApp
+						? (en
+							? ('Re-classifying from "' + esc(curAppDisp) + '" — saves as a highest-priority manual override')
+							: ('将从「' + esc(curAppDisp) + '」重新归类 — 作为最高优先级手动规则覆盖内置/订阅匹配'))
+						: (en
+							? 'Manual classification saves as a highest-priority override (or type a new name)'
+							: '手动归类将作为最高优先级规则覆盖内置/订阅匹配，也可输入新名称创建')) + '</span>' +
 					'<button type="button" class="btn-tactile is-primary" id="zora-cls-save" disabled>' + (en ? 'Add Signature' : '加入特征库') + '</button>' +
 				'</div>';
 
@@ -1626,6 +1655,8 @@ return baseclass.extend({
 								'</div>';
 						} else {
 							var a = entry.item;
+							var isCur = hasCurrentApp && (a.name === curApp || a.disp === curAppDisp);
+							var curBadge = isCur ? '<span class="zora-cls-tag-custom">' + (en ? 'Current' : '当前') + '</span>' : '';
 							var badgeHtml = a.curated
 								? '<span class="zora-cls-tag-curated">' + (en ? 'Preset' : '精选') + '</span>'
 								: (a.custom ? '<span class="zora-cls-tag-custom">' + (en ? 'Custom' : '自定义') + '</span>' : '');
@@ -1633,6 +1664,7 @@ return baseclass.extend({
 								'<button type="button" class="zora-cls-combo-opt' + (isAct ? ' is-active' : '') + '" id="zora-cls-opt-' + i + '" role="option" aria-selected="' + (isAct ? 'true' : 'false') + '" data-cls-idx="' + i + '">' +
 									'<span class="zora-cls-opt-name">' + esc(a.disp) + '</span>' +
 									'<span class="zora-cls-combo-tags">' +
+										curBadge +
 										badgeHtml +
 										'<span class="zora-cls-tag-cls mono">' + esc(a.cls) + '</span>' +
 									'</span>' +
@@ -1798,8 +1830,11 @@ return baseclass.extend({
 						} else {
 							toast(en ? ('Added signature to ' + disp) : ('已将特征收录至 ' + disp), 'ok');
 						}
-						self.closeAllOverlays(true);
+						self.closeClassifyModal();
 						self.refreshLiveFlows(true);
+						if (typeof opts.onSaved === 'function') {
+							try { opts.onSaved(res, appName); } catch (e) {}
+						}
 					}).catch(function(err) {
 						saveBtn.disabled = false;
 						toast((en ? 'Save failed: ' : '收录失败: ') + (err.message || ''), 'danger');
