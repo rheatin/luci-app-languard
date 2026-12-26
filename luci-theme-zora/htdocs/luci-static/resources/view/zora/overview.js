@@ -6233,7 +6233,6 @@ return view.extend({
 		opts = opts || {};
 		var mode = opts.mode || 'devapp';
 		var curApp = (res && res.app) || (opts && opts.app) || '';
-		var isUnclassified = (curApp === '未识别' || curApp === 'Unclassified');
 		var endpoints = (res && Array.isArray(res.endpoints)) ? res.endpoints : [];
 		var sigs = (res && Array.isArray(res.sigs)) ? res.sigs : [];
 		var learnedIps = (res && Array.isArray(res.learned_ips)) ? res.learned_ips : [];
@@ -6295,25 +6294,26 @@ return view.extend({
 				var epHost = canDomAct ? host : '';
 				var epIp = rawIps[0] || (!canDomAct ? primaryVal : '');
 				var canClassify = !!(canDomAct || rawIps.length > 0 || primaryVal);
-				var clsBtnCls = isUnclassified ? 'micro-pill is-xs is-live' : 'micro-pill is-xs';
 				var clsTip = Ltxt('手动标记所属应用（最高优先级）', 'Classify domain/IP to an app (highest priority)');
 				var clsLbl = Ltxt('归类', 'Classify');
 				var actsHtml =
 					'<div class="zora-ep-acts">' +
-						(canClassify ? (
-							'<button type="button" class="' + clsBtnCls + '" data-ep-classify="1" data-ep-host="' + esc(epHost) + '" data-ep-ip="' + esc(epIp) + '" title="' + esc(clsTip) + '">' + esc(clsLbl) + '</button>'
-						) : '') +
-						'<button type="button" class="zora-ep-act-btn is-icon" data-ep-copy="' + esc(copyTarget) + '" title="' + esc(T('ep.copy')) + '" aria-label="' + esc(T('ep.copy')) + '">' + SVG_COPY + '</button>' +
 						(canDomAct ? (
 							'<button type="button" class="zora-ep-act-btn is-danger" data-ep-block="' + esc(host) + '" title="' + esc(T('ep.block') + ' ' + host) + '">' + esc(T('ep.block')) + '</button>' +
 							'<button type="button" class="zora-ep-act-btn is-ok" data-ep-allow="' + esc(host) + '" title="' + esc(T('dom.allow_title', { domain: host })) + '">' + esc(T('ep.allow')) + '</button>'
+						) : '') +
+						(canClassify ? (
+							'<button type="button" class="micro-pill is-xs zora-ep-act-btn zora-ep-cls-btn" data-ep-classify="1" data-ep-host="' + esc(epHost) + '" data-ep-ip="' + esc(epIp) + '" title="' + esc(clsTip) + '">' + esc(clsLbl) + '</button>'
 						) : '') +
 					'</div>';
 
 				return '<div class="zora-ep-row">' +
 					'<div class="zora-ep-top">' +
 						(ep.active ? '<span class="zora-ep-live-dot" title="' + esc(T('ep.live')) + '"></span>' : '') +
-						'<span class="zora-ep-target mono" title="' + esc(primary) + '">' + esc(primary) + '</span>' +
+						'<div class="zora-ep-target-wrap" style="display:flex;align-items:center;gap:4px;min-width:0;flex:1;">' +
+							'<span class="zora-ep-target mono" style="flex:0 1 auto;" title="' + esc(primary) + '">' + esc(primary) + '</span>' +
+							'<button type="button" class="zora-ep-copy-inline" data-ep-copy="' + esc(copyTarget) + '" title="' + esc(T('ep.copy')) + '" aria-label="' + esc(T('ep.copy')) + '">' + SVG_COPY + '</button>' +
+						'</div>' +
 						modePill +
 						'<span class="zora-ep-bytes mono tabular">' + fmtBytes(ep.bytes || 0) + '</span>' +
 					'</div>' +
