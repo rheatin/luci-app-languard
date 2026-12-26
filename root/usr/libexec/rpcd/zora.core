@@ -2116,8 +2116,8 @@ local function collect_app_stats(now)
 			local dport = nil
 			if f.dst then dport = tonumber(tostring(f.dst):match(":(%d+)$")) end
 			local app, conf = classify_flow(apps, f.network or "tcp", dport, remote_ip, host)
-			if app and conf == "high" then
-				learn_app_ip(app.name, remote_ip)
+			if app then
+				if conf == "high" then learn_app_ip(app.name, remote_ip) end
 				record(st, app.name, dev_ip, delta, conf)
 				devapps_batch[#devapps_batch + 1] = {
 					ip = dev_ip, app = app.name, bytes = delta,
@@ -2125,6 +2125,10 @@ local function collect_app_stats(now)
 					mode = IDX.is_non_proxy_ob(ob) and "direct" or "proxy",
 					outbound = ob or "",
 				}
+				counted = counted + delta
+			else
+				-- 未命中特征库的流也入账,否则应用总和永远对不上总流量
+				record(st, "未识别", dev_ip, delta)
 				counted = counted + delta
 			end
 		end
@@ -2197,14 +2201,17 @@ local function collect_app_stats(now)
 						host = IDX.ip_alias(apps, remote_ip)
 					end
 					local app, conf = classify_flow(apps, proto, tonumber(dport), remote_ip, host)
-					if app and conf == "high" then
-						learn_app_ip(app.name, remote_ip)
+					if app then
+						if conf == "high" then learn_app_ip(app.name, remote_ip) end
 						record(st, app.name, dev_ip, delta, conf)
 						devapps_batch[#devapps_batch + 1] = {
 							ip = dev_ip, app = app.name, bytes = delta,
 							host = host or "", dst_ip = remote_ip or "",
 							mode = "direct", outbound = "direct",
 						}
+						counted = counted + delta
+					else
+						record(st, "未识别", dev_ip, delta)
 						counted = counted + delta
 					end
 				end
