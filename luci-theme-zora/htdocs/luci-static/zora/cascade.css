@@ -231,7 +231,7 @@ html[data-zora-mode="dark"]:not([data-zora-wallpaper]) body,
 html[data-darkmode="true"]:not([data-zora-wallpaper]) body {
 	background: var(--canvas-bg);
 }
-/* Uniform Fine-Paper Fiber Grain (Solid Mode only; photo wallpapers keep clean blur) */
+/* Daylight Paper Fiber Grain (Solid Mode only; photo wallpapers keep clean blur) */
 html[data-zora-wallpaper="solid"] body::before,
 html:not([data-zora-wallpaper]) body::before {
 	content: "";
@@ -243,16 +243,18 @@ html:not([data-zora-wallpaper]) body::before {
 	right: auto;
 	z-index: -1;
 	pointer-events: none;
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-	background-size: 200px 200px;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cfilter id='n' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.60' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR type='linear' slope='3.2' intercept='-1.1'/%3E%3CfeFuncG type='linear' slope='3.2' intercept='-1.1'/%3E%3CfeFuncB type='linear' slope='3.2' intercept='-1.1'/%3E%3CfeFuncA type='linear' slope='1.2'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+	background-size: 240px 240px;
 	background-repeat: repeat;
-	opacity: 0.030;
+	mix-blend-mode: multiply;
+	opacity: 0.085;
 }
 html[data-zora-mode="dark"][data-zora-wallpaper="solid"] body::before,
 html[data-darkmode="true"][data-zora-wallpaper="solid"] body::before,
 html[data-zora-mode="dark"]:not([data-zora-wallpaper]) body::before,
 html[data-darkmode="true"]:not([data-zora-wallpaper]) body::before {
-	opacity: 0.034;
+	mix-blend-mode: screen;
+	opacity: 0.085;
 }
 html:not([data-zora-wallpaper="bing"]) .zora-login-credit {
 	display: none;
