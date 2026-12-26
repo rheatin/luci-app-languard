@@ -74,6 +74,11 @@ if arg[1] == "list" then
 		domainallow = { name = "", note = "" },
 		domainallowdel = { name = "" },
 		domaintoggle = { on_ = "" },
+		domainpause = { seconds = "" },
+		adguardstatus = {},
+		feedpresets = {},
+		featuresget = {},
+		featuresset = { payload = "" },
 		exportconfig = {},
 		exportfile  = {},
 		ensure_dnsmasq = {},
@@ -3566,6 +3571,7 @@ methods.notifytest = ntfm.test
 -- 域名黑名单
 domm = require "zora.domains"
 domm.setup({
+	STATE_DIR = STATE_DIR,
 	domain_file = DOMAIN_FILE, hosts = DOMAIN_HOSTS,
 	load_json_map = function(a, b) return load_json_map(a, b) end,
 	save_json_map = function(a, b) return save_json_map(a, b) end,
@@ -3583,6 +3589,8 @@ methods.domaindel = domm.del
 methods.domainallow = domm.allow_add
 methods.domainallowdel = domm.allow_del
 methods.domaintoggle = domm.toggle
+methods.domainpause = domm.pause
+methods.adguardstatus = domm.adguard_status
 
 -- 订阅源
 feedm = require "zora.feeds"
@@ -3618,6 +3626,7 @@ methods.feedadd = feedm.feedadd
 methods.feeddel = feedm.feeddel
 methods.feedrefresh = feedm.feedrefresh
 methods.feedset = feedm.feedset
+methods.feedpresets = feedm.presets
 
 -- 应用/QoS/采样的对外接口
 appm = require "zora.apps"
@@ -5623,7 +5632,11 @@ function methods.tick(now)
 	local sc = methods.schedeval()
 	local nd = check_new_devices()
 	local oui = oui_enrich(2)
-	local ff = refresh_due_feeds(now)
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if not feat_t or feat_t.adblock ~= false then
+		pcall(domm.check_resume, now)
+	end
+	local ff = (not feat_t or feat_t.feeds ~= false) and refresh_due_feeds(now) or nil
 	local arp = check_arp_changes(now)
 	local fp = nil
 	local fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
@@ -6197,6 +6210,7 @@ do
 		presence_view = function() return IDX.presence and IDX.presence.view() or err("presence module missing") end,
 		traffic_reset = function() return IDX.traffic and IDX.traffic.trafficreset and IDX.traffic.trafficreset() or err("traffic module missing") end,
 		traffic_apply_policy = function() return IDX.traffic and IDX.traffic.apply_storage_policy and IDX.traffic.apply_storage_policy() end,
+		apply_domains = function() return apply_domains() end,
 		devapps_apply_policy = function() return IDX.devapps and IDX.devapps.apply_storage_policy and IDX.devapps.apply_storage_policy() end,
 		presence_apply_policy = function() return IDX.presence and IDX.presence.apply_storage_policy and IDX.presence.apply_storage_policy() end,
 		evlog_apply_policy = function() return IDX.evlog and IDX.evlog.apply_storage_policy and IDX.evlog.apply_storage_policy() end,
@@ -6494,6 +6508,11 @@ local HANDLERS = {
 	domainallow        = { f = function() return methods.domainallow(req.name, req.note) end, audit = "action" },
 	domainallowdel     = { f = function() return methods.domainallowdel(req.name) end, audit = "action" },
 	domaintoggle       = { f = function() return methods.domaintoggle(req.on_) end, audit = "action" },
+	domainpause        = { f = function() return methods.domainpause(req.seconds) end, audit = "action" },
+	adguardstatus      = { f = function() return methods.adguardstatus() end },
+	feedpresets        = { f = function() return methods.feedpresets() end, arrays = { "presets" } },
+	featuresget        = { f = function() return IDX.modules.featuresget() end },
+	featuresset        = { f = function() return IDX.modules.featuresset(req.payload) end, audit = "action", redact = { payload = true } },
 	ensure_dnsmasq     = { f = function() return methods.ensure_dnsmasq() end, audit = "action" },
 	exportfile         = { f = function() return methods.exportfile() end, audit = "action" },
 	importfile         = { f = function() return methods.importfile(req.name) end, audit = "action", redact = { payload = true, text = true, token = true, password = true, private_key = true } },

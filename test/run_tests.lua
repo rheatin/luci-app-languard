@@ -3888,6 +3888,111 @@ end)()
 		and u_clr and u_clr.success == true and wg2 and wg2.custom_ready == false)
 end)()
 
+-- 21. Plug-and-play features.json + AdGuard DNS Protection (servers-file, snooze, AdBlock parser)
+;(function()
+	local f_fresh = tmpdir .. "/feat_fresh"
+	local f_exist = tmpdir .. "/feat_exist"
+	os.execute("mkdir -p " .. f_fresh .. " " .. f_exist)
+	jsonm.save(f_exist .. "/apps.json", { seq = 0, apps = {} })
+
+	local lf_fresh = jsonm.load_features(f_fresh)
+	local lf_exist = jsonm.load_features(f_exist)
+	check("features defaults to light mode on fresh install and full mode on existing upgrade",
+		lf_fresh.profile == "light" and lf_fresh.adblock == false and lf_fresh.dns_learn == false
+		and lf_fresh.implicit == true and lf_fresh.recommended_full == true
+		and lf_exist.profile == "full" and lf_exist.adblock == true and lf_exist.dns_learn == true)
+
+	local sf1 = jsonm.save_features(f_fresh, "full")
+	local lf1 = jsonm.load_features(f_fresh)
+	local sf2 = jsonm.save_features(f_fresh, { dns_learn = false })
+	local lf2 = jsonm.load_features(f_fresh)
+	check("save_features supports presets, partial overrides, and same-second cache invalidation",
+		sf1 and lf1.profile == "full" and lf1.adblock == true
+		and sf2 and lf2.profile == "custom" and lf2.adblock == true and lf2.dns_learn == false)
+
+	-- AdGuard domains.lua: servers-file suffix blocking + allowlist override + snooze + instant restore
+	local ddir = tmpdir .. "/adguard_dom"
+	os.execute("mkdir -p " .. ddir)
+	jsonm.save_features(ddir, "full")
+	local dom_f = ddir .. "/domainblock.json"
+	local hosts_f = ddir .. "/domainblock.hosts"
+	local srv_f = ddir .. "/domainblock.servers"
+	local fake_t = 1700000000
+	local dm = require "zora.domains"
+	dm.setup({
+		STATE_DIR = ddir,
+		domain_file = dom_f,
+		hosts = hosts_f,
+		servers_file = srv_f,
+		live_hosts_dir = "",
+		upstream = "127.0.0.1#5399",
+		now_fn = function() return fake_t end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	jsonm.save(dom_f, {
+		enabled = true,
+		paused_until = 0,
+		names = { ["ads.example.com"] = { since = fake_t, source = "feed", feed = "1" } },
+		allow = {},
+	})
+	dm.allow_add("good.ads.example.com", "keep")
+	dm.render_hosts()
+	local f_s = io.open(srv_f, "r"); local s_txt = f_s and f_s:read("*a") or ""; if f_s then f_s:close() end
+	check("domains render_hosts writes servers-file suffix rule and allowlist upstream override",
+		s_txt:find("server=/ads.example.com/\n", 1, true) ~= nil
+		and s_txt:find("server=/good.ads.example.com/127.0.0.1#5399\n", 1, true) ~= nil)
+
+	-- Shadowed feed entry stays in d.names so allow_del restores immediately
+	dm.allow_add("ads.example.com", "unblock")
+	local lst_al = dm.list("")
+	dm.allow_del("ads.example.com")
+	dm.render_hosts()
+	local f_s2 = io.open(srv_f, "r"); local s_txt2 = f_s2 and f_s2:read("*a") or ""; if f_s2 then f_s2:close() end
+	check("allow_add shadows feed entry and allow_del restores blocking immediately",
+		lst_al.count == 1 and lst_al.items[1].allowed == true
+		and s_txt2:find("server=/ads.example.com/\n", 1, true) ~= nil)
+
+	-- Snooze pause & auto-resume
+	dm.pause(300)
+	local f_sp = io.open(srv_f, "r"); local s_paused = f_sp and f_sp:read("*a") or ""; if f_sp then f_sp:close() end
+	local r_early = dm.check_resume(fake_t + 100)
+	local r_due = dm.check_resume(fake_t + 301)
+	local f_sr = io.open(srv_f, "r"); local s_resumed = f_sr and f_sr:read("*a") or ""; if f_sr then f_sr:close() end
+	check("domain pause writes empty servers-file and check_resume restores after expiry",
+		s_paused:find("server=/", 1, true) == nil
+		and r_early == false and r_due == true
+		and s_resumed:find("server=/ads.example.com/\n", 1, true) ~= nil)
+
+	-- AdBlock parser & presets in feeds.lua
+	local fm = require "zora.feeds"
+	fm.setup({ is_domain_token = dm.is_token })
+	local k1, d1 = fm.parse_adblock_line("||tracker.example.com^")
+	local k2, d2 = fm.parse_adblock_line("@@||ok.tracker.example.com^")
+	local k3, d3 = fm.parse_adblock_line("0.0.0.0 bad.hosts.example")
+	local k4 = fm.parse_adblock_line("! AdBlock comment")
+	local k5 = fm.parse_adblock_line("example.com##.ad-banner")
+	local k6 = fm.parse_adblock_line("||cdn.example.com^$third-party,script")
+	check("feeds parse_adblock_line handles ||domain^, @@||allow^, hosts, comments, and skips cosmetic/$ rules",
+		k1 == "block" and d1 == "tracker.example.com"
+		and k2 == "allow" and d2 == "ok.tracker.example.com"
+		and k3 == "block" and d3 == "bad.hosts.example"
+		and k4 == "comment" and k5 == "skip" and k6 == "skip"
+		and type(fm.ADGUARD_PRESETS) == "table" and #fm.ADGUARD_PRESETS >= 3)
+
+	-- Verify new RPCs in zora.core list
+	local p_l4 = io.popen("lua ./root/usr/libexec/rpcd/zora.core list </dev/null 2>/dev/null", "r")
+	local l4 = p_l4 and p_l4:read("*a") or ""; if p_l4 then p_l4:close() end
+	local t4 = jsonc.parse(l4)
+	check("zora.core list registers domainpause, adguardstatus, feedpresets, featuresget, featuresset",
+		type(t4) == "table"
+		and type(t4.domainpause) == "table"
+		and type(t4.adguardstatus) == "table"
+		and type(t4.feedpresets) == "table"
+		and type(t4.featuresget) == "table"
+		and type(t4.featuresset) == "table")
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))

@@ -219,6 +219,15 @@ function M.capabilities(force)
 	end
 
 	local domain_log = (trim(sys.exec("uci -q get dhcp.@dnsmasq[0].logqueries 2>/dev/null") or "") == "1")
+	local feat = jsonm.load_features and jsonm.load_features(sdir()) or nil
+	local mem_kb = 0
+	local mf = io.open("/proc/meminfo", "r")
+	if mf then
+		local first = mf:read("*l") or ""
+		mf:close()
+		mem_kb = tonumber(first:match("(%d+)")) or 0
+	end
+	local mem_mb = math.floor(mem_kb / 1024)
 
 	return {
 		proxy_engine = p.engine,
@@ -232,6 +241,9 @@ function M.capabilities(force)
 		qosmate = sc.qosmate and true or false,
 		wg_home = sc.wg_home and true or false,
 		lucky = sc.lucky and true or false,
+		features = feat,
+		mem_total_mb = mem_mb,
+		recommend_full = (feat and feat.profile == "light" and mem_mb >= 512) and true or false,
 	}
 end
 
@@ -2269,6 +2281,59 @@ function M.modules_snapshot(wants_csv)
 		capabilities = caps,
 		modules = out,
 	})
+end
+
+function M.featuresget()
+	local feat = jsonm.load_features(sdir())
+	local mem_kb = 0
+	local mf = io.open("/proc/meminfo", "r")
+	if mf then
+		local first = mf:read("*l") or ""
+		mf:close()
+		mem_kb = tonumber(first:match("(%d+)")) or 0
+	end
+	local mem_mb = math.floor(mem_kb / 1024)
+	return ok({
+		features = feat,
+		profile = feat.profile,
+		mem_total_mb = mem_mb,
+		recommend_full = (feat.profile == "light" and mem_mb >= 512) and true or false,
+		presets = {
+			light = jsonm.FEATURES_LIGHT,
+			full = jsonm.FEATURES_FULL,
+		},
+	})
+end
+
+function M.featuresset(payload)
+	local raw = payload
+	if type(raw) == "string" then
+		if raw == "light" or raw == "full" then
+			-- preset shortcut
+		else
+			if raw == "" or #raw > 2048 then return err("invalid payload") end
+			local ok_p, parsed = pcall(jsonc.parse, raw)
+			if not ok_p or type(parsed) ~= "table" or #parsed > 0 then
+				return err("invalid json payload")
+			end
+			if type(parsed.profile) == "string" and (parsed.profile == "light" or parsed.profile == "full") then
+				raw = parsed.profile
+			else
+				raw = parsed
+			end
+		end
+	end
+	if type(raw) ~= "string" and type(raw) ~= "table" then
+		return err("invalid features payload")
+	end
+	local prev = jsonm.load_features(sdir())
+	local val, serr = jsonm.save_features(sdir(), raw)
+	if not val then return err(serr or "save failed") end
+	-- Immediately release or restore dnsmasq rules when adblock toggles
+	if prev.adblock ~= val.adblock and D.apply_domains then
+		pcall(D.apply_domains)
+	end
+	return ok({ ok = true, features = val, profile = val.profile })
 end
 
 -- ---------- 9. Unified Storage & Data Management ----------

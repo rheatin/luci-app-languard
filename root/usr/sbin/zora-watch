@@ -302,6 +302,11 @@ main() {
 			c=""
 			trap '[ -n "$c" ] && kill "$c" 2>/dev/null; kill_dnslearn; exit 0' TERM INT
 			while :; do
+				# Plug-and-play gate: skip spawning tcpdump/dnslearn when dns_learn is explicitly false
+				if [ -f /etc/zora/features.json ] && grep -q '"dns_learn"[[:space:]]*:[[:space:]]*false' /etc/zora/features.json 2>/dev/null; then
+					sleep 30
+					continue
+				fi
 				# exec replaces the subshell so $c is the lua PID directly, not a wrapper shell
 				(
 					if command -v ionice >/dev/null 2>&1; then

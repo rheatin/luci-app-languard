@@ -177,6 +177,11 @@ var callAppDel = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'appdel'
 var callStorageStatus = rpc.declare({ object: 'zora.core', method: 'storagestatus' });
 var callStorageClean = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'storageclean', params: ['target', 'confirm'] }));
 var callStoragePolicySet = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'storagepolicyset', params: ['payload'] }));
+var callDomainPause = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'domainpause', params: ['seconds'] }));
+var callAdguardStatus = rpc.declare({ object: 'zora.core', method: 'adguardstatus' });
+var callFeedPresets = rpc.declare({ object: 'zora.core', method: 'feedpresets' });
+var callFeaturesGet = rpc.declare({ object: 'zora.core', method: 'featuresget' });
+var callFeaturesSet = unwrapWrite(rpc.declare({ object: 'zora.core', method: 'featuresset', params: ['payload'] }));
 
 var BENTO_STORAGE_KEY = 'zora_bento_v5';
 var BENTO_PREV_STORAGE_KEY = 'zora_bento_v4';
@@ -853,6 +858,11 @@ return baseclass.extend({
 	callStorageStatus: callStorageStatus,
 	callStorageClean: callStorageClean,
 	callStoragePolicySet: callStoragePolicySet,
+	callDomainPause: callDomainPause,
+	callAdguardStatus: callAdguardStatus,
+	callFeedPresets: callFeedPresets,
+	callFeaturesGet: callFeaturesGet,
+	callFeaturesSet: callFeaturesSet,
 
 	i18n: zi18n,
 	t: zi18n.t,
