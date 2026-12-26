@@ -2200,6 +2200,42 @@ end)()
 				big_total == 17 and big_marked == 16 and #big_top == 12
 				and desc_ok and big_top[1].bytes == 2400 and big_top[1].dst == "198.51.100.16"
 				and big_top[12].bytes == 750 and big_top[12].dst == "198.51.100.5")
+
+			-- 13c. Inbound WAN DNAT, inbound-to-router WAN, outbound LAN->WAN, router-originated WAN DNS, and DDNS guard
+			local nat_dns = {
+				["112.19.242.77"] = { h = "p210-imap.mail.icloud.com.cn", t = 1700000000 },
+				["116.147.152.53"] = { h = "termix.ofchar.online", t = 1700000000 },
+			}
+			local nat_wan_ips = { ["116.147.152.53"] = true }
+			local nat_sample = table.concat({
+				-- 1) Outbound LAN->WAN (SNAT reply dst is router WAN IP)
+				"ipv4     2 tcp      6 432000 ESTABLISHED src=192.168.1.113 dst=112.19.242.77 sport=54320 dport=993 packets=10 bytes=3000 src=112.19.242.77 dst=116.147.152.53 sport=993 dport=54320 packets=12 bytes=2000 [ASSURED] mark=174 zone=0 use=2",
+				-- 2) Inbound WAN DNAT P2P flow (orig dst is router WAN IP, reply src is LAN client 192.168.1.90)
+				"ipv4     2 udp      17 150 src=142.215.164.105 dst=116.147.152.53 sport=6882 dport=34567 packets=20 bytes=2000 src=192.168.1.90 dst=142.215.164.105 sport=34567 dport=6882 packets=18 bytes=2000 [ASSURED] mark=138 zone=0 use=2",
+				-- 3) Inbound-to-router WAN flow (no LAN side, orig dst is router WAN IP)
+				"ipv4     2 tcp      6 120 ESTABLISHED src=8.8.8.8 dst=116.147.152.53 sport=54321 dport=1443 packets=8 bytes=1500 src=116.147.152.53 dst=8.8.8.8 sport=1443 dport=54321 packets=8 bytes=1500 [ASSURED] mark=168 zone=0 use=2",
+				-- 4) Router-originated outbound WAN DNS flow
+				"ipv4     2 udp      17 20 src=116.147.152.53 dst=221.6.4.66 sport=45123 dport=53 packets=2 bytes=1000 src=221.6.4.66 dst=116.147.152.53 sport=53 dport=45123 packets=2 bytes=1000 [ASSURED] mark=174 zone=0 use=2",
+				-- 5) LAN flow targeting router WAN IP must never resolve router DDNS via dns_ips
+				"ipv4     2 tcp      6 60 ESTABLISHED src=192.168.1.50 dst=116.147.152.53 sport=51234 dport=1443 packets=4 bytes=500 src=116.147.152.53 dst=192.168.1.50 sport=1443 dport=51234 packets=4 bytes=500 [ASSURED] mark=138 zone=0 use=2",
+			}, "\n")
+			local _, nat_total, nat_top, nat_marked = parse_ct(nat_sample:gmatch("[^\n]+"), "192.168.1.", nat_dns, mock_apps, nat_wan_ips)
+			check("tagview NAT regression parses all 5 flows", nat_total == 5 and nat_marked == 5 and #nat_top == 5)
+			check("tagview outbound LAN->WAN resolves remote IP, dport 993, and domain",
+				nat_top[1].src == "192.168.1.113" and nat_top[1].dst == "112.19.242.77"
+				and nat_top[1].dport == 993 and nat_top[1].domain == "p210-imap.mail.icloud.com.cn")
+			check("tagview inbound WAN DNAT P2P resolves remote peer 142.215.164.105:6882 and skips router DDNS",
+				nat_top[2].src == "192.168.1.90" and nat_top[2].dst == "142.215.164.105"
+				and nat_top[2].dport == 6882 and nat_top[2].domain ~= "termix.ofchar.online" and nat_top[2].domain == "")
+			check("tagview inbound-to-router WAN resolves remote peer 8.8.8.8:1443 and skips router DDNS",
+				nat_top[3].src == "116.147.152.53" and nat_top[3].dst == "8.8.8.8"
+				and nat_top[3].dport == 1443 and nat_top[3].domain == "dns.google" and nat_top[3].domain ~= "termix.ofchar.online")
+			check("tagview router-originated WAN DNS resolves remote IP 221.6.4.66:53",
+				nat_top[4].src == "116.147.152.53" and nat_top[4].dst == "221.6.4.66"
+				and nat_top[4].dport == 53)
+			check("tagview never resolves router WAN IP via dns_ips DDNS",
+				nat_top[5].src == "192.168.1.50" and nat_top[5].dst == "116.147.152.53"
+				and nat_top[5].dport == 1443 and nat_top[5].domain == "")
 		end
 	end
 end)()

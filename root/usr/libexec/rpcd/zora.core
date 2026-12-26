@@ -3134,12 +3134,17 @@ end
 
 -- 解析 /proc/net/nf_conntrack: 汇总全量 DSCP 分布，并提取非零 DSCP (qosmate/zora_tag) 的 IPv4 标记流。
 -- 挂在 IDX 表下避免增加顶层 local (Lua 5.1 200-local 限制)，同时也便于单元测试直接调用。
-function IDX.parse_tagview_conntrack(lines_iter, prefix, dns_ips, apps)
+function IDX.parse_tagview_conntrack(lines_iter, prefix, dns_ips, apps, wan_ips)
 	local marks, total = {}, 0
 	local marked_flows, marked_total = {}, 0
 	if not lines_iter then
 		return {}, 0, {}, 0
 	end
+	local has_prefix = prefix and prefix ~= ""
+	local function is_lan(ip)
+		return ip and has_prefix and ip:sub(1, #prefix) == prefix
+	end
+	local has_wan = type(wan_ips) == "table"
 	for line in lines_iter do
 		local m = tonumber(line:match("mark=(%d+)"))
 		if m then
@@ -3156,25 +3161,42 @@ function IDX.parse_tagview_conntrack(lines_iter, prefix, dns_ips, apps)
 			if dscp > 0 then
 				local proto = line:match("^ipv4%s+2%s+(%S+)")
 				if proto then
-					local s_ip = line:match("src=(%d+%.%d+%.%d+%.%d+)")
-					local d_ip = line:match("dst=(%d+%.%d+%.%d+%.%d+)")
+					local _, s_end, s_ip, d_ip = line:find("src=(%d+%.%d+%.%d+%.%d+)%s+dst=(%d+%.%d+%.%d+%.%d+)")
 					if s_ip and d_ip then
-						local dport = tonumber(line:match("dport=(%d+)")) or 0
+						local rs_pos, rs_end, rs_ip, rd_ip = line:find("src=(%d+%.%d+%.%d+%.%d+)%s+dst=(%d+%.%d+%.%d+%.%d+)", s_end + 1)
+						local orig_part = rs_pos and line:sub(s_end + 1, rs_pos - 1) or line:sub(s_end + 1)
+						local rep_part = rs_end and line:sub(rs_end + 1) or ""
+						local s_port = tonumber(orig_part:match("sport=(%d+)")) or 0
+						local d_port = tonumber(orig_part:match("dport=(%d+)")) or 0
+						local rd_port = tonumber(rep_part:match("dport=(%d+)")) or 0
 						local tot_bytes = 0
 						for b in line:gmatch("bytes=(%d+)") do
 							tot_bytes = tot_bytes + (tonumber(b) or 0)
 						end
-						local s_lan = prefix and prefix ~= "" and s_ip:sub(1, #prefix) == prefix
-						local d_lan = prefix and prefix ~= "" and d_ip:sub(1, #prefix) == prefix
-						local client_ip, rem_ip = s_ip, d_ip
-						if d_lan and not s_lan then
+						local client_ip, rem_ip, rem_port
+						if is_lan(s_ip) then
+							client_ip, rem_ip, rem_port = s_ip, d_ip, d_port
+						elseif is_lan(d_ip) then
 							client_ip, rem_ip = d_ip, s_ip
+							rem_port = s_port > 0 and s_port or d_port
+						elseif is_lan(rs_ip) then
+							-- 入站 WAN DNAT 流: 原方向 dst 是路由器 WAN IP，回包方向才是 LAN 客户端 -> 真实远端
+							client_ip = rs_ip
+							rem_ip = rd_ip or s_ip
+							rem_port = rd_port > 0 and rd_port or s_port
+						elseif has_wan and wan_ips[d_ip] and not wan_ips[s_ip] then
+							-- 指向路由器自身 WAN IP 的入站流: 显示真实远端 IP，保留服务端口
+							client_ip, rem_ip, rem_port = d_ip, s_ip, d_port
+						else
+							client_ip, rem_ip, rem_port = s_ip, d_ip, d_port
 						end
 						local dom = ""
-						if type(dns_ips) == "table" and type(dns_ips[rem_ip]) == "table" and dns_ips[rem_ip].h and dns_ips[rem_ip].h ~= "" then
-							dom = dns_ips[rem_ip].h
-						elseif apps then
-							dom = IDX.ip_alias(apps, rem_ip) or ""
+						if not (has_wan and wan_ips[rem_ip]) then
+							if type(dns_ips) == "table" and type(dns_ips[rem_ip]) == "table" and dns_ips[rem_ip].h and dns_ips[rem_ip].h ~= "" then
+								dom = dns_ips[rem_ip].h
+							elseif apps then
+								dom = IDX.ip_alias(apps, rem_ip) or ""
+							end
 						end
 						marked_total = marked_total + 1
 						marked_flows[#marked_flows + 1] = {
@@ -3183,7 +3205,7 @@ function IDX.parse_tagview_conntrack(lines_iter, prefix, dns_ips, apps)
 							proto = proto,
 							src = client_ip,
 							dst = rem_ip,
-							dport = dport,
+							dport = rem_port,
 							domain = dom,
 							bytes = tot_bytes,
 						}
@@ -3256,10 +3278,22 @@ function methods.tagview()
 	table.sort(clist, function(a, b) return a.cls < b.cls end)
 
 	-- 3) conntrack 的 DSCP 分布 + postrouting 实际标记流 (qosmate / zora_tag)
+	local wan_ips = {}
+	for ip in (sys.exec("ip -4 addr show dev pppoe-wan 2>/dev/null") or ""):gmatch("inet%s+(%d+%.%d+%.%d+%.%d+)") do
+		wan_ips[ip] = true
+	end
+	if not next(wan_ips) then
+		local wdev = (sys.exec("ip -4 route show default 2>/dev/null") or ""):match("dev%s+(%S+)")
+		if wdev and wdev ~= "" and wdev ~= "pppoe-wan" then
+			for ip in (sys.exec("ip -4 addr show dev " .. shq(wdev) .. " 2>/dev/null") or ""):gmatch("inet%s+(%d+%.%d+%.%d+%.%d+)") do
+				wan_ips[ip] = true
+			end
+		end
+	end
 	local mlist, total, top_flows, marked_total = {}, 0, {}, 0
 	local cf = io.open("/proc/net/nf_conntrack", "r")
 	if cf then
-		mlist, total, top_flows, marked_total = IDX.parse_tagview_conntrack(cf:lines(), prefix, dns_ips, apps)
+		mlist, total, top_flows, marked_total = IDX.parse_tagview_conntrack(cf:lines(), prefix, dns_ips, apps, wan_ips)
 		cf:close()
 	end
 
