@@ -4586,6 +4586,323 @@ end)()
 		and reload_calls == reloads_before_err)
 end)()
 
+-- ---------- 24. Reusable Time Profiles, group multi-select schedule binding & cascade delete ----------
+;(function()
+	local devm_mod = require "zora.devices"
+	local core_src = deps.read_all("./root/usr/libexec/rpcd/zora.core") or ""
+
+	-- Verify devices.load_groups normalizes missing schedules field to {}
+	local grp_file_24 = tmpdir .. "/groups_24.json"
+	local sched_file_24 = tmpdir .. "/schedule_24.json"
+	jsonm.save(grp_file_24, { seq = 1, groups = { { id = 1, name = "Legacy", macs = { "aa:bb:cc:dd:ee:01" } } } })
+	devm_mod.setup({ groups = grp_file_24, schedule = sched_file_24 })
+	local lg24 = devm_mod.load_groups()
+	check("devices.load_groups initializes missing grp.schedules to empty table",
+		type(lg24.groups) == "table" and #lg24.groups == 1
+		and type(lg24.groups[1].schedules) == "table" and #lg24.groups[1].schedules == 0)
+
+	-- Extract real sched helpers, group methods & schedule methods from zora.core
+	local sh_s = core_src:find("local function save_sched(sc)", 1, true)
+	local sh_e = core_src:find("\n-- ============================================================\n-- Notifications", sh_s or 1, true)
+	local gr_s = core_src:find("function split_macs(v)", 1, true)
+	local gr_e = core_src:find("\n-- Curfew:", gr_s or 1, true)
+	local sm_s = core_src:find("function methods.schedlist()", 1, true)
+	local sm_e = core_src:find("\n-- End-to-end probe:", sm_s or 1, true)
+	check("zora.core schedule & group blocks located for Section 24 harness",
+		sh_s ~= nil and sh_e ~= nil and sh_e > sh_s
+		and gr_s ~= nil and gr_e ~= nil and gr_e > gr_s
+		and sm_s ~= nil and sm_e ~= nil and sm_e > sm_s)
+	if not (sh_s and sh_e and gr_s and gr_e and sm_s and sm_e) then return end
+
+	local chunk = [[
+		local d = ...
+		local methods = {}
+		local IDX = {}
+		local devm = { update_state = d.update_state }
+		local fs = { unlink = d.unlink }
+		local RULE_FILE = "/tmp/zora-test-rule-24.nft"
+		local SCHED_FILE = d.SCHED_FILE
+		local GROUPS_FILE = d.GROUPS_FILE
+		local load_sched = d.load_sched
+		local load_groups = d.load_groups
+		local save_json_map = d.save_json_map
+		local parse_leases = d.parse_leases
+		local parse_static_hosts = d.parse_static_hosts
+		local collect_devices = d.collect_devices
+		local normalize_mac = d.normalize_mac
+		local wl_has = d.wl_has
+		local is_trusted_proxy = d.is_trusted_proxy
+		local render_rules = d.render_rules
+		local reload_firewall = d.reload_firewall
+		local load_ipstate = d.load_ipstate
+		local trim = d.trim
+		local ok = d.ok
+		local err = d.err
+	]] .. core_src:sub(sh_s, sh_e) .. "\n"
+	   .. core_src:sub(gr_s, gr_e) .. "\n"
+	   .. core_src:sub(sm_s, sm_e) .. "\nreturn methods, IDX\n"
+
+	local loader, lerr = loadstring(chunk, "zora_sched_profiles_harness")
+	check("zora.core schedule/group harness compiles cleanly under Lua 5.1",
+		loader ~= nil and lerr == nil)
+	if not loader then return end
+
+	-- Fresh state files for end-to-end persistence checks
+	jsonm.save(grp_file_24, { seq = 0, groups = {} })
+	jsonm.save(sched_file_24, { seq = 0, rules = {} })
+
+	local state_map = {
+		["aa:bb:cc:dd:ee:05"] = { since = 1000, source = "manual", host = "manual-box", ip = "192.168.1.105" },
+		["aa:bb:cc:dd:ee:06"] = { since = 1000, source = "curfew", host = "curfew-box", ip = "192.168.1.106" },
+	}
+	local render_calls, reload_calls = 0, 0
+	local m, idx24 = loader({
+		SCHED_FILE = sched_file_24,
+		GROUPS_FILE = grp_file_24,
+		load_sched = devm_mod.load_sched,
+		load_groups = devm_mod.load_groups,
+		save_json_map = jsonm.save,
+		parse_leases = function()
+			return {
+				["aa:bb:cc:dd:ee:01"] = { ip = "192.168.1.101", host = "kid-ipad" },
+				["aa:bb:cc:dd:ee:04"] = { ip = "192.168.1.250", host = "lucky-proxy" },
+			}
+		end,
+		parse_static_hosts = function() return {} end,
+		collect_devices = function()
+			return {
+				{ mac = "aa:bb:cc:dd:ee:02", ip = "192.168.1.102", host = "kid-switch" },
+			}
+		end,
+		normalize_mac = netm.normalize_mac,
+		wl_has = function(mac) return mac == "aa:bb:cc:dd:ee:03" end,
+		is_trusted_proxy = function(ip) return ip == "192.168.1.250" end,
+		update_state = function(fn)
+			local r = fn(state_map)
+			if r == false then return false end
+			return true
+		end,
+		render_rules = function() render_calls = render_calls + 1; return true end,
+		reload_firewall = function() reload_calls = reload_calls + 1 end,
+		load_ipstate = function() return {} end,
+		unlink = function() end,
+		trim = deps.trim,
+		ok = deps.ok,
+		err = deps.err,
+	})
+
+	-- 24a. schedadd("", ...) creates a reusable Time Profile template (mac == nil, is_template == true)
+	local r_tpl = m.schedadd("", "1,2,3,4,5", "23:00", "07:00", "Weeknight")
+	check("schedadd('', '1,2,3,4,5', '23:00', '07:00', 'Weeknight') creates reusable template",
+		r_tpl and r_tpl.success == true and type(r_tpl.id) == "number"
+		and type(r_tpl.rule) == "table"
+		and r_tpl.rule.mac == nil and r_tpl.rule.is_template == true
+		and r_tpl.rule.name == "Weeknight"
+		and type(r_tpl.rule.bound_groups) == "table" and #r_tpl.rule.bound_groups == 0)
+
+	-- Empty name on template defaults to "start-stop"
+	local now24 = os.time()
+	local t24 = os.date("*t", now24)
+	local wday24 = tonumber(os.date("%w", now24)) or 0
+	local cur_m = t24.hour * 60 + t24.min
+	local act_s_m = (cur_m - 60) % 1440
+	local act_e_m = (cur_m + 60) % 1440
+	local act_start = string.format("%02d:%02d", math.floor(act_s_m / 60), act_s_m % 60)
+	local act_stop  = string.format("%02d:%02d", math.floor(act_e_m / 60), act_e_m % 60)
+	local off_day = (wday24 + 2) % 7
+
+	local r_inact = m.schedadd(nil, tostring(off_day), "01:00", "02:00", "")
+	local r_act = m.schedadd("", "0,1,2,3,4,5,6", act_start, act_stop, "ActiveNow")
+	local sid1 = r_tpl.id
+	local sid_inact = r_inact.id
+	local sid_act = r_act.id
+	check("template with empty name defaults to 'start-stop' and active profile evaluates active=true",
+		r_inact and r_inact.success == true and r_inact.rule.name == "01:00-02:00"
+		and r_inact.rule.mac == nil and r_inact.rule.is_template == true and r_inact.rule.active == false
+		and r_act and r_act.success == true and r_act.rule.active == true)
+
+	-- 24b. Create group & bind multiple schedules via groupset(gid, nil, nil, { ... })
+	local ga = m.groupadd("Kids", {
+		"AA-BB-CC-DD-EE-01",
+		"aa:bb:cc:dd:ee:02",
+		"aa:bb:cc:dd:ee:03", -- whitelisted
+		"aa:bb:cc:dd:ee:04", -- trusted proxy IP
+		"aa:bb:cc:dd:ee:05", -- existing manual block
+		"aa:bb:cc:dd:ee:06", -- existing curfew block
+	})
+	local gid = ga.id
+	local gs1 = m.groupset(gid, nil, nil, { sid_inact, sid1, sid1, 0, -5, "bad" })
+	local gl1 = m.grouplist()
+	local sl1 = m.schedlist()
+	local bg_sid1, bg_inact
+	for _, r in ipairs(sl1.rules or {}) do
+		if r.id == sid1 then bg_sid1 = r.bound_groups end
+		if r.id == sid_inact then bg_inact = r.bound_groups end
+	end
+	check("groupset(gid, nil, nil, {sid2, sid1, dup, invalid}) saves sorted deduped schedules & exposes bound_groups",
+		gs1 and gs1.success == true
+		and gs1.name == "Kids" and gs1.count == 6
+		and #gs1.schedules == 2 and gs1.schedules[1] == sid1 and gs1.schedules[2] == sid_inact
+		and gl1 and #gl1.groups == 1 and #gl1.groups[1].schedules == 2
+		and type(bg_sid1) == "table" and bg_sid1[1] == "Kids"
+		and type(bg_inact) == "table" and bg_inact[1] == "Kids")
+
+	-- Updating only name/macs with schedules==nil preserves existing bound schedules
+	local gs_keep = m.groupset(gid, "Kids Devices", nil, nil)
+	check("groupset with schedules == nil preserves bound schedules and updates name",
+		gs_keep and gs_keep.success == true and gs_keep.name == "Kids Devices"
+		and #gs_keep.schedules == 2 and gs_keep.schedules[1] == sid1 and gs_keep.schedules[2] == sid_inact)
+
+	-- 24c. schedeval() blocks all group MACs when ANY bound profile is active,
+	-- skips wl_has & is_trusted_proxy, preserves manual/curfew blocks, and unblocks when inactive
+	local reloads_before = reload_calls
+	local gs_act = m.groupset(gid, nil, nil, { sid_inact, sid_act })
+	check("binding active profile triggers schedeval: blocks group MACs, skips whitelist/proxy, preserves manual/curfew",
+		gs_act and gs_act.success == true and reload_calls > reloads_before
+		and state_map["aa:bb:cc:dd:ee:01"] ~= nil and state_map["aa:bb:cc:dd:ee:01"].source == "schedule"
+		and state_map["aa:bb:cc:dd:ee:01"].ip == "192.168.1.101" and state_map["aa:bb:cc:dd:ee:01"].host == "kid-ipad"
+		and state_map["aa:bb:cc:dd:ee:02"] ~= nil and state_map["aa:bb:cc:dd:ee:02"].source == "schedule"
+		and state_map["aa:bb:cc:dd:ee:02"].ip == "192.168.1.102" and state_map["aa:bb:cc:dd:ee:02"].host == "kid-switch"
+		and state_map["aa:bb:cc:dd:ee:03"] == nil -- whitelisted skipped
+		and state_map["aa:bb:cc:dd:ee:04"] == nil -- trusted proxy skipped
+		and state_map["aa:bb:cc:dd:ee:05"] ~= nil and state_map["aa:bb:cc:dd:ee:05"].source == "manual"
+		and state_map["aa:bb:cc:dd:ee:06"] ~= nil and state_map["aa:bb:cc:dd:ee:06"].source == "curfew")
+
+	-- Disabling the active profile unblocks all "schedule" entries while preserving manual/curfew blocks
+	local tog_off = m.schedtoggle(sid_act, false)
+	check("schedeval unblocks all 'schedule' entries once bound profiles become inactive, preserving manual/curfew",
+		tog_off and tog_off.success == true
+		and state_map["aa:bb:cc:dd:ee:01"] == nil
+		and state_map["aa:bb:cc:dd:ee:02"] == nil
+		and state_map["aa:bb:cc:dd:ee:05"] ~= nil and state_map["aa:bb:cc:dd:ee:05"].source == "manual"
+		and state_map["aa:bb:cc:dd:ee:06"] ~= nil and state_map["aa:bb:cc:dd:ee:06"].source == "curfew")
+
+	-- 24d. scheddel(sid) cascades and prunes sid from every group's schedules in groups.json
+	m.schedtoggle(sid_act, true)
+	check("re-enabling active profile re-blocks group MACs",
+		state_map["aa:bb:cc:dd:ee:01"] ~= nil and state_map["aa:bb:cc:dd:ee:01"].source == "schedule")
+	local r_del = m.scheddel(sid_act)
+	local gl_after = devm_mod.load_groups()
+	local g_after = gl_after.groups and gl_after.groups[1] or nil
+	check("scheddel cascades: removes deleted sid from groups.json and unblocks schedule entries",
+		r_del and r_del.success == true
+		and g_after ~= nil and type(g_after.schedules) == "table"
+		and #g_after.schedules == 1 and g_after.schedules[1] == sid_inact
+		and state_map["aa:bb:cc:dd:ee:01"] == nil
+		and state_map["aa:bb:cc:dd:ee:02"] == nil)
+
+	-- 24e. groupset comma-string schedules ("2,1" -> {1, 2}), "" clears all, nil preserves
+	local gs_csv = m.groupset(gid, nil, nil, tostring(sid_inact) .. "," .. tostring(sid1))
+	check("groupset with comma-string schedules='2,1' binds sorted deduped IDs {sid1, sid_inact}",
+		gs_csv and gs_csv.success == true
+		and type(gs_csv.schedules) == "table" and #gs_csv.schedules == 2
+		and gs_csv.schedules[1] == sid1 and gs_csv.schedules[2] == sid_inact)
+
+	local gs_nil = m.groupset(gid, "Kids Preserved", nil, nil)
+	check("groupset with schedules=nil preserves existing comma-bound schedules",
+		gs_nil and gs_nil.success == true and gs_nil.name == "Kids Preserved"
+		and type(gs_nil.schedules) == "table" and #gs_nil.schedules == 2
+		and gs_nil.schedules[1] == sid1 and gs_nil.schedules[2] == sid_inact)
+
+	local gs_clr = m.groupset(gid, nil, nil, "")
+	local gl_clr = devm_mod.load_groups()
+	local g_clr = gl_clr.groups and gl_clr.groups[1] or nil
+	check("groupset with schedules='' clears bound schedules to {} and persists",
+		gs_clr and gs_clr.success == true
+		and type(gs_clr.schedules) == "table" and #gs_clr.schedules == 0
+		and g_clr ~= nil and type(g_clr.schedules) == "table" and #g_clr.schedules == 0)
+
+	-- Verify RPC schema in zora.core declares string params on groupadd & groupset
+	local list_s = core_src:find("groupadd     =", 1, true)
+	local list_e = core_src:find("curfew       =", list_s or 1, true)
+	local list_frag = (list_s and list_e) and core_src:sub(list_s, list_e) or ""
+	check("zora.core RPC list schema declares string macs/schedules on groupadd and groupset",
+		list_frag:find('groupadd     = { name = "", macs = "", schedules = "" }', 1, true) ~= nil
+		and list_frag:find('groupset     = { id = "", name = "", macs = "", schedules = "" }', 1, true) ~= nil)
+
+	-- 24f. modules.autodirectact("set_config", ...) & ("run") + autodirectview().config
+	local ad_dir = tmpdir .. "/ad24"
+	os.execute("mkdir -p " .. ad_dir)
+	local ad_cfg_f = ad_dir .. "/autodirect.json"
+	jsonm.save(ad_cfg_f, { source_id = "src-keep-42", enabled = false, run_hour = 2 })
+
+	local ad_engine = { engine = "honk", label = "Honk" }
+	local ad_running = false
+	modm.setup({
+		STATE_DIR = ad_dir,
+		APPSTAT_FILE = ad_dir .. "/appstats.json",
+		AUTODIR_DRY = ad_dir .. "/autodirect-dry.log",
+		autodirect_running = function() return ad_running end,
+		load_json_map = deps.load_json_map,
+		save_json_map = deps.save_json_map,
+		read_all = deps.read_all,
+		trim = deps.trim,
+		shq = jsonm.shq,
+		ok = deps.ok,
+		err = deps.err,
+		proxy = {
+			detect = function() return ad_engine end,
+			fetch_connections = function() return {} end,
+		},
+	})
+
+	local sc_bad = modm.autodirectact("set_config", "{bad json")
+	check("autodirectact set_config rejects invalid JSON",
+		sc_bad and sc_bad.success == false)
+
+	local sc_ok = modm.autodirectact("set_config", jsonc.stringify({
+		enabled = true,
+		run_hour = 29,        -- clamps to 23
+		max_new = 999,        -- clamps to 200
+		retest_max = -5,      -- clamps to 0
+		retry_days = 0,       -- clamps to 1
+		tls_max = 0.1,        -- clamps to 0.5
+		probe_timeout = 120,  -- clamps to 60
+		exclude = { " SFFYN.COM ", "foo-bar.example.cn", "sffyn.com", "nodot", "bad;rm -rf /", "a..b.com", ".leading.com" },
+	}))
+	local raw_saved = jsonm.load(ad_cfg_f, function() return {} end)
+	local adv = modm.autodirectview()
+	local c = adv and adv.config or nil
+	check("autodirectact set_config validates, clamps, preserves source_id, filters exclude & reflects in autodirectview().config",
+		sc_ok and sc_ok.success == true
+		and sc_ok.enabled == true and sc_ok.run_hour == 23
+		and raw_saved.source_id == "src-keep-42"
+		and type(c) == "table"
+		and adv.enabled == true and adv.run_hour == 23
+		and c.enabled == true and c.run_hour == 23
+		and c.max_new == 200 and c.retest_max == 0 and c.retry_days == 1
+		and c.tls_max == 0.5 and c.probe_timeout == 60
+		and type(c.exclude) == "table" and #c.exclude == 2
+		and c.exclude[1] == "sffyn.com" and c.exclude[2] == "foo-bar.example.cn")
+
+	-- Test manual run: requires caps.autodirect, rejects overlap, spawns when idle
+	local orig_exec24 = os.execute
+	local orig_access24 = nfs.access
+	local spawned_cmd = nil
+	os.execute = function(cmd) spawned_cmd = cmd; return 0 end
+	nfs.access = function(p)
+		if p == "/usr/sbin/zora-autodirect" then return true end
+		return orig_access24(p)
+	end
+
+	ad_engine = { engine = "none", label = "未启用" }
+	local r_unavail = modm.autodirectact("run", "")
+	ad_engine = { engine = "honk", label = "Honk" }
+	ad_running = true
+	local r_busy = modm.autodirectact("run", "")
+	ad_running = false
+	local r_start = modm.autodirectact("run", "")
+
+	os.execute = orig_exec24
+	nfs.access = orig_access24
+	check("autodirectact run enforces caps.autodirect, guards overlapping run, and spawns zora-autodirect run",
+		r_unavail and r_unavail.success == false
+		and r_busy and r_busy.success == false
+		and r_start and r_start.success == true and r_start.started == true
+		and type(spawned_cmd) == "string"
+		and spawned_cmd:find("/usr/sbin/zora-autodirect run >>", 1, true) ~= nil)
+end)()
+
 os.execute("rm -rf " .. tmpdir .. " 2>/dev/null")
 
 print(string.format("\n%d passed, %d failed", pass, fail))

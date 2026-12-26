@@ -823,6 +823,10 @@ local function is_autodirect_running()
 		return D.autodirect_running() and true or false
 	end
 	-- Match executable / shell-script argv only so unrelated commands referencing /tmp/zora-autodirect-dry.log never false-positive
+	local lock_pid = trim(read_all("/var/run/zora-autodirect.lock/pid") or "")
+	if lock_pid:match("^%d+$") and fs.access("/proc/" .. lock_pid) then
+		return true
+	end
 	local it = fs.dir("/proc")
 	if it then
 		for entry in it do
@@ -842,16 +846,69 @@ local function is_autodirect_running()
 	return trim(sys.exec("pidof zora-autodirect 2>/dev/null") or "") ~= ""
 end
 
-local function read_autodirect_cfg(sd)
-	local cfg = load_json_map(sd .. "/autodirect.json", function() return {} end)
-	if type(cfg) ~= "table" then cfg = {} end
-	local hr = tonumber(cfg.run_hour)
-	if not hr or hr < 0 or hr > 23 then
-		hr = 2
-	else
-		hr = math.floor(hr)
+local function chmod_644(path)
+	-- nixio.fs.chmod parses mode strings as octal; numeric 420 would set 0420
+	local okc, r = pcall(fs.chmod, path, "644")
+	if not okc or not r then
+		os.execute("chmod 644 " .. shq(path) .. " >/dev/null 2>&1")
 	end
-	return cfg, (cfg.enabled == true), hr
+end
+
+local function clamp_int(v, lo, hi, def)
+	local n = is_finite_num(v)
+	if not n then return def end
+	n = math.floor(n)
+	if n < lo then return lo end
+	if n > hi then return hi end
+	return n
+end
+
+local function clamp_num(v, lo, hi, def)
+	local n = is_finite_num(v)
+	if not n then return def end
+	if n < lo then return lo end
+	if n > hi then return hi end
+	return n
+end
+
+local function norm_autodirect_exclude(v)
+	local out, seen = {}, {}
+	if type(v) ~= "table" then return out end
+	for _, item in ipairs(v) do
+		if type(item) == "string" then
+			local s = trim(item):lower()
+			if s ~= "" and #s <= 128
+				and s:find(".", 1, true)
+				and not s:find("..", 1, true)
+				and s:match("^[%w%.%-]+$")
+				and s:match("^[%w]") and s:match("[%w]$")
+				and not seen[s] then
+				seen[s] = true
+				out[#out + 1] = s
+			end
+		end
+	end
+	return out
+end
+
+local function norm_autodirect_cfg(raw)
+	if type(raw) ~= "table" then raw = {} end
+	return {
+		enabled       = (raw.enabled == true),
+		run_hour      = clamp_int(raw.run_hour, 0, 23, 2),
+		max_new       = clamp_int(raw.max_new, 1, 200, 40),
+		retest_max    = clamp_int(raw.retest_max, 0, 100, 10),
+		retry_days    = clamp_int(raw.retry_days, 1, 90, 7),
+		tls_max       = clamp_num(raw.tls_max, 0.5, 30, 5),
+		probe_timeout = clamp_int(raw.probe_timeout, 3, 60, 12),
+		exclude       = norm_autodirect_exclude(raw.exclude),
+	}
+end
+
+local function read_autodirect_cfg(sd)
+	local raw = load_json_map(sd .. "/autodirect.json", function() return {} end)
+	local cfg = norm_autodirect_cfg(raw)
+	return cfg, cfg.enabled, cfg.run_hour
 end
 
 local function read_autodirect_dry()
@@ -867,7 +924,7 @@ end
 
 local function build_autodirectview(caps)
 	local sd = sdir()
-	local _, ad_enabled, ad_hour = read_autodirect_cfg(sd)
+	local ad_cfg, ad_enabled, ad_hour = read_autodirect_cfg(sd)
 	local dry_info = read_autodirect_dry()
 
 	if not caps.proxy_active then
@@ -878,6 +935,7 @@ local function build_autodirectview(caps)
 			reason = "未检测到 Honk / OpenClash / sing-box 代理内核，暂无兜底分流数据",
 			enabled = ad_enabled,
 			run_hour = ad_hour,
+			config = ad_cfg,
 			dry_run = dry_info,
 			candidates = {},
 			priorities = {},
@@ -958,6 +1016,7 @@ local function build_autodirectview(caps)
 		reason = caps.autodirect_reason or "",
 		enabled = ad_enabled,
 		run_hour = ad_hour,
+		config = ad_cfg,
 		dry_run = dry_info,
 		candidates = candidates,
 		priorities = pri_list,
@@ -978,11 +1037,92 @@ function M.autodirectact(action, target)
 	action = tostring(action or "")
 	if action ~= "prioritize" and action ~= "unprioritize"
 		and action ~= "ignore" and action ~= "dry_run"
-		and action ~= "set_enabled" and action ~= "set_hour" then
+		and action ~= "run"
+		and action ~= "set_enabled" and action ~= "set_hour"
+		and action ~= "set_config" then
 		return err("invalid action")
 	end
 
 	local sd = sdir()
+
+	if action == "set_config" then
+		local p = target
+		if type(p) == "string" then
+			if p == "" or #p > 8192 then return err("invalid config payload") end
+			local okp, parsed = pcall(jsonc.parse, p)
+			if not okp or type(parsed) ~= "table" then
+				return err("invalid JSON")
+			end
+			p = parsed
+		end
+		if type(p) ~= "table" then
+			return err("invalid config payload")
+		end
+		local cpath = sd .. "/autodirect.json"
+		local lk = jsonm.lock(cpath, 5)
+		if not lk then return err("busy") end
+		local raw = load_json_map(cpath, function() return {} end)
+		if type(raw) ~= "table" then raw = {} end
+
+		if p.enabled ~= nil then
+			if type(p.enabled) == "boolean" then
+				raw.enabled = p.enabled
+			elseif p.enabled == 1 or p.enabled == "1" or p.enabled == "true" then
+				raw.enabled = true
+			elseif p.enabled == 0 or p.enabled == "0" or p.enabled == "false" then
+				raw.enabled = false
+			else
+				jsonm.unlock(lk)
+				return err("invalid enabled value")
+			end
+		end
+		if p.run_hour ~= nil then
+			local v = is_finite_num(p.run_hour)
+			if not v then jsonm.unlock(lk); return err("invalid run_hour") end
+			raw.run_hour = clamp_int(v, 0, 23, 2)
+		end
+		if p.max_new ~= nil then
+			local v = is_finite_num(p.max_new)
+			if not v then jsonm.unlock(lk); return err("invalid max_new") end
+			raw.max_new = clamp_int(v, 1, 200, 40)
+		end
+		if p.retest_max ~= nil then
+			local v = is_finite_num(p.retest_max)
+			if not v then jsonm.unlock(lk); return err("invalid retest_max") end
+			raw.retest_max = clamp_int(v, 0, 100, 10)
+		end
+		if p.retry_days ~= nil then
+			local v = is_finite_num(p.retry_days)
+			if not v then jsonm.unlock(lk); return err("invalid retry_days") end
+			raw.retry_days = clamp_int(v, 1, 90, 7)
+		end
+		if p.tls_max ~= nil then
+			local v = is_finite_num(p.tls_max)
+			if not v then jsonm.unlock(lk); return err("invalid tls_max") end
+			raw.tls_max = clamp_num(v, 0.5, 30, 5)
+		end
+		if p.probe_timeout ~= nil then
+			local v = is_finite_num(p.probe_timeout)
+			if not v then jsonm.unlock(lk); return err("invalid probe_timeout") end
+			raw.probe_timeout = clamp_int(v, 3, 60, 12)
+		end
+		if p.exclude ~= nil then
+			if type(p.exclude) ~= "table" then
+				jsonm.unlock(lk)
+				return err("invalid exclude list")
+			end
+			raw.exclude = norm_autodirect_exclude(p.exclude)
+		end
+
+		local cfg = norm_autodirect_cfg(raw)
+		for k, v in pairs(cfg) do raw[k] = v end
+
+		local saved = save_json_map(cpath, raw)
+		if saved then chmod_644(cpath) end
+		jsonm.unlock(lk)
+		if not saved then return err("cannot save autodirect config") end
+		return ok({ config = cfg, enabled = cfg.enabled, run_hour = cfg.run_hour })
+	end
 
 	if action == "set_enabled" then
 		local v = trim(tostring(target or "")):lower()
@@ -1003,6 +1143,7 @@ function M.autodirectact(action, target)
 		if type(cfg) ~= "table" then cfg = {} end
 		cfg.enabled = en
 		local saved = save_json_map(cpath, cfg)
+		if saved then chmod_644(cpath) end
 		jsonm.unlock(lk)
 		if not saved then return err("cannot save autodirect config") end
 		return ok({ ok = true, action = "set_enabled", enabled = en })
@@ -1026,6 +1167,7 @@ function M.autodirectact(action, target)
 		if type(cfg) ~= "table" then cfg = {} end
 		cfg.run_hour = hr
 		local saved = save_json_map(cpath, cfg)
+		if saved then chmod_644(cpath) end
 		jsonm.unlock(lk)
 		if not saved then return err("cannot save autodirect config") end
 		return ok({ ok = true, action = "set_hour", run_hour = hr })
@@ -1100,6 +1242,19 @@ function M.autodirectact(action, target)
 		jsonm.unlock(lk)
 		if not saved then return err("cannot save final_seen") end
 		return ok({ action = "ignore", target = target })
+	end
+
+	if action == "run" then
+		if not caps.autodirect then
+			return err(caps.autodirect_reason ~= "" and caps.autodirect_reason or "AutoDirect 不可用")
+		end
+		if is_autodirect_running() then
+			return err("AutoDirect 正在运行中，请稍候")
+		end
+		os.execute(string.format(
+			"nice -n 19 /usr/sbin/zora-autodirect run >> %s 2>&1 &",
+			shq(sd .. "/autodirect.log")))
+		return ok({ started = true })
 	end
 
 	-- dry_run

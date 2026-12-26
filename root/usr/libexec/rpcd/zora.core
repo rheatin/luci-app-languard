@@ -82,9 +82,9 @@ if arg[1] == "list" then
 		importconfig = { payload = "" },
 		probe       = {},
 		grouplist    = {},
-		groupadd     = { name = "", macs = "" },
+		groupadd     = { name = "", macs = "", schedules = "" },
 		groupdel     = { id = "" },
-		groupset     = { id = "", macs = "" },
+		groupset     = { id = "", name = "", macs = "", schedules = "" },
 		curfew       = { id = "", minutes = "" },
 		portlist     = {},
 		portadd      = { mac = "", proto = "", port = "", note = "" },
@@ -3895,7 +3895,7 @@ local CONFIG_FILES = {
 	apps = APPS_FILE, app_ips = APPIPS_FILE, app_qos = QOS_FILE,
 	domains = DOMAIN_FILE, known_devices = KNOWN_FILE, panic = PANIC_FILE,
 	tick = STATE_DIR .. "/tick.json", aliases = ALIAS_FILE,
-	fingerprint = FINGERPRINT_FILE,
+	fingerprint = FINGERPRINT_FILE, autodirect = STATE_DIR .. "/autodirect.json",
 }
 -- 备份与恢复
 sysm = require "zora.system"
@@ -5546,12 +5546,12 @@ local function sched_active(rule, now)
 	for _, d in ipairs(rule.days or {}) do days[tonumber(d)] = true end
 
 	if s < e then
-		return days[wday] and cur >= s and cur < e
+		return (days[wday] == true) and cur >= s and cur < e
 	end
 	-- crosses midnight
-	if days[wday] and cur >= s then return true end
+	if days[wday] == true and cur >= s then return true end
 	local yday = (wday + 6) % 7
-	return days[yday] and cur < e
+	return (days[yday] == true) and cur < e
 end
 
 local function sched_rule_by_id(sc, id)
@@ -5563,13 +5563,37 @@ end
 
 local function sched_public(sc)
 	local now = os.time()
+	local bound_by_sid = {}
+	local g = load_groups()
+	for _, grp in ipairs(g.groups or {}) do
+		local gname = tostring(grp.name or "")
+		local seen_s = {}
+		for _, sid in ipairs(grp.schedules or {}) do
+			local k = tostring(tonumber(sid) or sid)
+			if k ~= "" and not seen_s[k] then
+				seen_s[k] = true
+				local list = bound_by_sid[k]
+				if not list then
+					list = {}
+					bound_by_sid[k] = list
+				end
+				if gname ~= "" then
+					list[#list + 1] = gname
+				end
+			end
+		end
+	end
 	local out = {}
 	for _, r in ipairs(sc.rules) do
+		local is_tpl = (r.mac == nil or r.mac == "")
+		local rk = tostring(tonumber(r.id) or r.id)
 		out[#out + 1] = {
-			id = r.id, mac = r.mac, name = r.name,
+			id = r.id, mac = (not is_tpl) and r.mac or nil, name = r.name,
 			days = r.days, start = r.start, stop = r.stop,
 			enabled = r.enabled ~= false,
 			active = sched_active(r, now),
+			is_template = is_tpl,
+			bound_groups = bound_by_sid[rk] or {},
 		}
 	end
 	return out
@@ -5710,6 +5734,28 @@ function split_macs(v)
 	return out
 end
 
+IDX.norm_sched_ids = function(v)
+	local raw = {}
+	if type(v) == "string" then
+		local s = v:gsub("^%s*%[", ""):gsub("%]%s*$", "")
+		for tok in s:gmatch("[^,%s]+") do raw[#raw + 1] = tok end
+	elseif type(v) == "table" then
+		for _, tok in ipairs(v) do raw[#raw + 1] = tok end
+	elseif type(v) == "number" then
+		raw[1] = v
+	end
+	local out, seen = {}, {}
+	for _, tok in ipairs(raw) do
+		local n = tonumber(tok)
+		if n and n > 0 and math.floor(n) == n and not seen[n] then
+			seen[n] = true
+			out[#out + 1] = n
+		end
+	end
+	table.sort(out)
+	return out
+end
+
 function methods.grouplist()
 	local g = load_groups()
 	local out = {}
@@ -5726,39 +5772,79 @@ function methods.grouplist()
 			}
 		end
 		out[#out + 1] = { id = grp.id, name = grp.name,
-		                  macs = grp.macs, members = members, count = #grp.macs }
+		                  macs = grp.macs, members = members, count = #grp.macs,
+		                  schedules = type(grp.schedules) == "table" and grp.schedules or {} }
 	end
 	return { success = true, running = true, groups = out }
 end
 
-function methods.groupadd(name, macs)
-	if tostring(name or "") == "" then return err("name required") end
+function methods.groupadd(name, macs, schedules)
+	local nm = trim(tostring(name or ""))
+	if nm == "" then return err("name required") end
 	local g = load_groups()
 	g.seq = (tonumber(g.seq) or 0) + 1
-	g.groups[#g.groups + 1] = { id = g.seq, name = name, macs = split_macs(macs) }
+	local sids = (schedules ~= nil) and IDX.norm_sched_ids(schedules) or {}
+	local grp = { id = g.seq, name = nm, macs = split_macs(macs), schedules = sids }
+	g.groups[#g.groups + 1] = grp
 	if not save_json_map(GROUPS_FILE, g) then return err("cannot write groups") end
-	return ok({ id = g.seq })
+	if #sids > 0 and #grp.macs > 0 then
+		methods.schedeval()
+	end
+	return ok({ id = g.seq, schedules = sids })
 end
 
 function methods.groupdel(id)
 	local g = load_groups()
 	for i, grp in ipairs(g.groups) do
 		if tostring(grp.id) == tostring(id) then
+			local had_sched = type(grp.schedules) == "table" and #grp.schedules > 0
 			table.remove(g.groups, i)
 			save_json_map(GROUPS_FILE, g)
+			if had_sched then methods.schedeval() end
 			return ok({})
 		end
 	end
 	return err("no such group")
 end
 
-function methods.groupset(id, macs)
+function methods.groupset(id, name, macs, schedules)
 	local g = load_groups()
 	for _, grp in ipairs(g.groups) do
 		if tostring(grp.id) == tostring(id) then
-			grp.macs = split_macs(macs)
-			save_json_map(GROUPS_FILE, g)
-			return ok({ count = #grp.macs })
+			local function eq_arr(a, b)
+				if #a ~= #b then return false end
+				for i = 1, #a do
+					if a[i] ~= b[i] then return false end
+				end
+				return true
+			end
+			if name ~= nil then
+				local nm = trim(tostring(name))
+				if nm ~= "" then grp.name = nm end
+			end
+			local old_macs = type(grp.macs) == "table" and grp.macs or {}
+			local macs_changed = false
+			if macs ~= nil then
+				local new_macs = split_macs(macs)
+				macs_changed = not eq_arr(old_macs, new_macs)
+				grp.macs = new_macs
+			else
+				grp.macs = old_macs
+			end
+			local old_sched = type(grp.schedules) == "table" and grp.schedules or {}
+			local sched_changed = false
+			if schedules ~= nil then
+				local new_sched = IDX.norm_sched_ids(schedules)
+				sched_changed = not eq_arr(old_sched, new_sched)
+				grp.schedules = new_sched
+			else
+				grp.schedules = old_sched
+			end
+			if not save_json_map(GROUPS_FILE, g) then return err("cannot write groups") end
+			if sched_changed or (macs_changed and #grp.schedules > 0) then
+				methods.schedeval()
+			end
+			return ok({ id = grp.id, name = grp.name, count = #grp.macs, schedules = grp.schedules })
 		end
 	end
 	return err("no such group")
@@ -6148,12 +6234,18 @@ function methods.schedlist()
 end
 
 function methods.schedadd(mac, days, start, stop_, name)
-	mac = normalize_mac(mac)
-	if not mac then return err("invalid MAC") end
-	if not hm_to_min(start) or not hm_to_min(stop_) then
+	local raw_mac = (mac ~= nil) and tostring(mac):gsub("%s+", "") or ""
+	if raw_mac ~= "" then
+		mac = normalize_mac(raw_mac)
+		if not mac then return err("invalid MAC") end
+	else
+		mac = nil
+	end
+	local sm, em = hm_to_min(start), hm_to_min(stop_)
+	if not sm or not em then
 		return err("time must be HH:MM")
 	end
-	if tostring(start) == tostring(stop_) then
+	if sm == em then
 		return err("start and end must differ")
 	end
 	local nd = norm_days(days)
@@ -6161,28 +6253,57 @@ function methods.schedadd(mac, days, start, stop_, name)
 
 	local sc = load_sched()
 	sc.seq = (tonumber(sc.seq) or 0) + 1
-	local host = (name ~= "" and name) or nil
+	local nm = trim(tostring(name or ""))
+	local host = (nm ~= "" and nm) or nil
 	if not host then
-		local l = parse_leases()[mac]
-		local st = parse_static_hosts()[mac]
-		host = (st and st.host) or (l and l.host) or nil
+		if mac == nil then
+			host = tostring(start) .. "-" .. tostring(stop_)
+		else
+			local l = parse_leases()[mac]
+			local st = parse_static_hosts()[mac]
+			host = (st and st.host) or (l and l.host) or nil
+		end
 	end
-	sc.rules[#sc.rules + 1] = {
+	local rule = {
 		id = sc.seq, mac = mac, name = host,
 		days = nd, start = start, stop = stop_,
 		enabled = true,
 	}
+	sc.rules[#sc.rules + 1] = rule
 	if not save_sched(sc) then return err("cannot write schedule") end
 	methods.schedeval()
-	return ok({ id = sc.seq, rules = sched_public(sc) })
+	local pub = sched_public(sc)
+	return ok({ id = rule.id, rule = pub[#pub] or rule, rules = pub })
 end
 
 function methods.scheddel(id)
 	local sc = load_sched()
 	local r, i = sched_rule_by_id(sc, id)
 	if not r then return err("no such rule") end
+	local del_id = tostring(tonumber(r.id) or r.id)
 	table.remove(sc.rules, i)
 	if not save_sched(sc) then return err("cannot write schedule") end
+	local g = load_groups()
+	local g_changed = false
+	for _, grp in ipairs(g.groups or {}) do
+		if type(grp.schedules) == "table" and #grp.schedules > 0 then
+			local kept, grp_dirty = {}, false
+			for _, sid in ipairs(grp.schedules) do
+				if tostring(tonumber(sid) or sid) == del_id then
+					grp_dirty = true
+				else
+					kept[#kept + 1] = sid
+				end
+			end
+			if grp_dirty then
+				grp.schedules = kept
+				g_changed = true
+			end
+		end
+	end
+	if g_changed then
+		save_json_map(GROUPS_FILE, g)
+	end
 	methods.schedeval()
 	return ok({ rules = sched_public(sc) })
 end
@@ -6198,32 +6319,92 @@ function methods.schedtoggle(id, enabled)
 end
 
 -- Reconcile the firewall with the schedule. Only touches entries this feature
--- created (source == "schedule"), so manual blocks are never undone.
+-- created (source == "schedule"), so manual/curfew/panic blocks are never undone.
 function methods.schedeval()
 	local sc = load_sched()
 	local now = os.time()
-	local want = {}
+	local active_by_id = {}
 	for _, r in ipairs(sc.rules) do
-		if sched_active(r, now) then want[r.mac] = r.name end
+		if sched_active(r, now) then
+			active_by_id[tostring(tonumber(r.id) or r.id)] = r
+		end
 	end
 
-	local leases, statics
+	local want = {}
+	-- 1. Group-bound reusable Time Profiles
+	local grps = load_groups()
+	for _, grp in ipairs(grps.groups or {}) do
+		local grp_active = false
+		for _, sid in ipairs(grp.schedules or {}) do
+			if active_by_id[tostring(tonumber(sid) or sid)] then
+				grp_active = true
+				break
+			end
+		end
+		if grp_active then
+			local glabel = (type(grp.name) == "string" and grp.name ~= "") and grp.name or ""
+			for _, raw_mac in ipairs(grp.macs or {}) do
+				local mac = normalize_mac(raw_mac)
+				if mac then
+					want[mac] = want[mac] or glabel
+				end
+			end
+		end
+	end
+	-- 2. Legacy per-MAC schedules
+	for _, r in ipairs(sc.rules) do
+		if r.mac and r.mac ~= "" and active_by_id[tostring(tonumber(r.id) or r.id)] then
+			local mac = normalize_mac(r.mac)
+			if mac then
+				local rlabel = (type(r.name) == "string" and r.name ~= "") and r.name or ""
+				want[mac] = want[mac] or rlabel
+			end
+		end
+	end
+
+	local leases, statics, dev_by_mac
 	local changed = false
 	local blocked_n = 0
 	local st_snap
 
 	devm.update_state(function(state)
 		for mac, nm in pairs(want) do
-			if state[mac] == nil then
+			if state[mac] == nil and not wl_has(mac) then
 				leases = leases or parse_leases()
 				statics = statics or parse_static_hosts()
 				local l, st = leases[mac], statics[mac]
-				state[mac] = {
-					since = now, source = "schedule",
-					host = (st and st.host) or (l and l.host) or nm or nil,
-					ip = (l and l.ip) or (st and st.ip) or nil,
-				}
-				changed = true
+				local ip = (l and type(l.ip) == "string" and l.ip ~= "" and l.ip)
+					or (st and type(st.ip) == "string" and st.ip ~= "" and st.ip)
+					or nil
+				local dv
+				if not ip and type(collect_devices) == "function" then
+					if not dev_by_mac then
+						dev_by_mac = {}
+						for _, d in ipairs(collect_devices() or {}) do
+							if type(d) == "table" and d.mac then
+								local dm = normalize_mac(d.mac)
+								if dm then dev_by_mac[dm] = d end
+							end
+						end
+					end
+					dv = dev_by_mac[mac]
+					if dv and type(dv.ip) == "string" and dv.ip ~= "" then
+						ip = dv.ip
+					end
+				end
+				if not (ip and is_trusted_proxy(ip)) then
+					local host = (st and type(st.host) == "string" and st.host ~= "" and st.host)
+						or (l and type(l.host) == "string" and l.host ~= "" and l.host)
+						or (dv and type(dv.host) == "string" and dv.host ~= "" and dv.host)
+						or (type(nm) == "string" and nm ~= "" and nm)
+						or nil
+					state[mac] = {
+						since = now, source = "schedule",
+						host = host,
+						ip = ip,
+					}
+					changed = true
+				end
 			end
 		end
 		for mac, meta in pairs(state) do
@@ -6859,10 +7040,10 @@ local HANDLERS = {
 	evloglist          = { f = function() return IDX.evlog and IDX.evlog.list({ level = req.level, source = req.source, q = req.q, limit = req.limit }) or err("evlog module missing") end, arrays = { "entries" } },
 	evlogclear         = { f = function() return IDX.evlog and IDX.evlog.clear() or err("evlog module missing") end },
 	evlogdebug         = { f = function() return IDX.evlog and IDX.evlog.debug_set(req.enabled) or err("evlog module missing") end, audit = "action" },
-	grouplist          = { f = function() return methods.grouplist() end, arrays = { "groups" } },
-	groupadd           = { f = function() return methods.groupadd(req.name, req.macs) end, audit = "action" },
+	grouplist          = { f = function() return methods.grouplist() end, arrays = { "groups", "macs", "members", "schedules" } },
+	groupadd           = { f = function() return methods.groupadd(req.name, req.macs, req.schedules) end, arrays = { "schedules" }, audit = "action" },
 	groupdel           = { f = function() return methods.groupdel(req.id) end, audit = "action" },
-	groupset           = { f = function() return methods.groupset(req.id, req.macs) end, audit = "action" },
+	groupset           = { f = function() return methods.groupset(req.id, req.name, req.macs, req.schedules) end, arrays = { "schedules" }, audit = "action" },
 	curfew             = { f = function() return methods.curfew(req.id, req.minutes) end, audit = "action" },
 	portlist           = { f = function() return methods.portlist() end, arrays = { "rules" } },
 	portadd            = { f = function() return methods.portadd(req.mac, req.proto, req.port, req.note) end, audit = "action" },
@@ -6878,10 +7059,10 @@ local HANDLERS = {
 	tickcfg            = { f = function() return methods.tickcfg() end },
 	tickset            = { f = function() return methods.tickset(req.on_) end, audit = "action" },
 	tick               = { f = function() return methods.tick() end, arrays = { "expired" }, audit = "daemon" },
-	schedlist          = { f = function() return methods.schedlist() end, arrays = { "rules" } },
-	schedadd           = { f = function() return methods.schedadd(req.mac, req.days, req.start, req.stop, req.name) end, audit = "action" },
-	scheddel           = { f = function() return methods.scheddel(req.id) end, audit = "action" },
-	schedtoggle        = { f = function() return methods.schedtoggle(req.id, req.enabled) end, audit = "action" },
+	schedlist          = { f = function() return methods.schedlist() end, arrays = { "rules", "bound_groups", "days" } },
+	schedadd           = { f = function() return methods.schedadd(req.mac, req.days, req.start, req.stop, req.name) end, arrays = { "rules", "bound_groups", "days" }, audit = "action" },
+	scheddel           = { f = function() return methods.scheddel(req.id) end, arrays = { "rules", "bound_groups", "days" }, audit = "action" },
+	schedtoggle        = { f = function() return methods.schedtoggle(req.id, req.enabled) end, arrays = { "rules", "bound_groups", "days" }, audit = "action" },
 	schedeval          = { f = function() return methods.schedeval() end, audit = "daemon" },
 	probe              = { f = function() return methods.probe() end },
 	knownadd           = { f = function() return methods.knownadd(req.mac) end, audit = "action" },
@@ -6971,15 +7152,15 @@ local HANDLERS = {
 	wgrename           = { f = function() return methods.wgrename(req.pubkey, req.name) end, audit = "action" },
 	wgkeygen           = { f = function() return methods.wgkeygen() end, audit = "action", redact = { private_key = true } },
 	capabilities       = { f = function() return IDX.modules.capabilities(false) end },
-	modules_snapshot   = { f = function() return IDX.modules.modules_snapshot(req.wants) end, arrays = { "devices", "slots", "events", "addresses", "peers", "allowed_ips", "candidates", "priorities", "log" } },
+	modules_snapshot   = { f = function() return IDX.modules.modules_snapshot(req.wants) end, arrays = { "devices", "slots", "events", "addresses", "peers", "allowed_ips", "candidates", "priorities", "log", "schedules", "exclude" } },
 	proxyledger        = { f = function() return IDX.modules.proxyledger(req.range, req.show_stale) end, arrays = { "groups", "nodes", "hosts" } },
 	proxyledgerprune   = { f = function() return IDX.modules.proxyledgerprune(req.mode) end, audit = "action" },
 	proxybudgetset     = { f = function() return IDX.modules.proxybudgetset(req.payload) end, audit = "action", redact = { payload = true } },
 	storagestatus      = { f = function() return IDX.modules.storagestatus() end, arrays = { "items", "files" } },
 	storageclean       = { f = function() return IDX.modules.storageclean(req.target, req.confirm) end, audit = "action" },
 	storagepolicyset   = { f = function() return IDX.modules.storagepolicyset(req.payload) end, audit = "action", redact = { payload = true } },
-	autodirectview     = { f = function() return IDX.modules.autodirectview() end, arrays = { "candidates", "priorities", "log" } },
-	autodirectact      = { f = function() return IDX.modules.autodirectact(req.action, req.target) end, audit = "action" },
+	autodirectview     = { f = function() return IDX.modules.autodirectview() end, arrays = { "candidates", "priorities", "log", "exclude" } },
+	autodirectact      = { f = function() return IDX.modules.autodirectact(req.action, req.target) end, arrays = { "exclude" }, audit = "action" },
 	liveflows          = { f = function() return IDX.modules.liveflows(req.limit, req.mode, req.ip) end, arrays = { "flows" } },
 	wanpulse           = { f = function() return IDX.modules.wanpulse() end, arrays = { "samples", "ip_changes" } },
 	wanpulsesample     = { f = function() return methods.wanpulsesample() end, audit = "daemon" },
