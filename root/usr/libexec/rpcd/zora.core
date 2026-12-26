@@ -68,13 +68,18 @@ if arg[1] == "list" then
 		devmerge    = { mac = "", into = "" },
 		devunmerge  = { mac = "" },
 		domainlist  = { q = "" },
-		domainhits  = { limit = "" },
+		domainhits  = { limit = "", range = "" },
 		domaintogglelog = { on_ = "" },
 		domainadd   = { name = "", note = "" },
 		domaindel   = { name = "" },
 		domainallow = { name = "", note = "" },
 		domainallowdel = { name = "" },
 		domaintoggle = { on_ = "" },
+		domainpause = { seconds = "" },
+		adguardstatus = {},
+		feedpresets = {},
+		featuresget = {},
+		featuresset = { payload = "" },
 		exportconfig = {},
 		exportfile  = {},
 		ensure_dnsmasq = {},
@@ -155,7 +160,7 @@ if arg[1] == "list" then
 		wanpulse         = {},
 		wanpulsesample   = {},
 		ingressradar     = {},
-		dnsradar         = {},
+		dnsradar         = { range = "" },
 		proxymap         = {},
 		proxyselect      = { group = "", node = "" },
 		devicetimeline   = {},
@@ -2624,25 +2629,31 @@ IDX.render_game_branch = function(ip, br, tag)
 end
 
 local function render_game_qos(dscp_lines, cfg_override)
-	local cfg = cfg_override or load_json_map(STATE_DIR .. "/gameqos.json", function()
+	local game_feat_on = true
+	if cfg_override == nil then
+		local f = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+		if f and f.game_qos == false then game_feat_on = false end
+	end
+	local cfg = game_feat_on and (cfg_override or load_json_map(STATE_DIR .. "/gameqos.json", function()
 		return { enabled = false, devices = {}, extra_ports = {} }
-	end)
+	end)) or { enabled = false, devices = {}, extra_ports = {} }
+	local game_active = game_feat_on and (cfg.enabled == true)
 	local has_dscp = (type(dscp_lines) == "table" and #dscp_lines > 0)
 	local game_rules = {}
-	if not cfg.enabled and not has_dscp then return {}, game_rules end
+	if not game_active and not has_dscp then return {}, game_rules end
 
 	local lines = {}
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = "\tchain post {"
 	lines[#lines + 1] = "\t\ttype filter hook postrouting priority -160; policy accept;"
 	lines[#lines + 1] = "\t\toifname != \"pppoe-wan\" return"
+	-- 自动清洗内网客户端/WebRTC/BT 自带的非受控 DSCP (如 Frigate EF、DSCP-1),
+	-- 只保留路由器自身规则打出的标签
+	lines[#lines + 1] = "\t\tip dscp set cs0"
+	lines[#lines + 1] = "\t\tip6 dscp set cs0"
 
-	if cfg.enabled then
+	if game_active then
 		local apps = load_apps()
-		-- 自动清洗内网客户端/WebRTC/BT 自带的非受控 DSCP (如 Frigate EF、DSCP-1),
-		-- 只保留路由器自身规则打出的标签
-		lines[#lines + 1] = "\t\tip dscp set cs0"
-		lines[#lines + 1] = "\t\tip6 dscp set cs0"
 
 		-- 收集所有游戏端口
 		local udp_set, tcp_set = {}, {}
@@ -3304,13 +3315,21 @@ end
 
 -- 轻量的 QoS 刷新:同步 10s 应用流量统计并按需更新 QoS 规则。
 function methods.qosrefresh()
-	IDX.memo = {}
-	pcall(collect_app_stats, os.time())
-	IDX.memo = nil
-	local cfg = load_json_map(STATE_DIR .. "/gameqos.json", function()
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	local app_on = (not feat_t or feat_t.appid ~= false)
+	local game_on = (not feat_t or feat_t.game_qos ~= false)
+	if app_on then
+		IDX.memo = {}
+		pcall(collect_app_stats, os.time())
+		IDX.memo = nil
+	end
+	if not game_on and not app_on then
+		return ok({ skipped = true, feature_disabled = "game_qos" })
+	end
+	local cfg = game_on and load_json_map(STATE_DIR .. "/gameqos.json", function()
 		return { enabled = false }
-	end)
-	local qos = load_qos()
+	end) or { enabled = false }
+	local qos = app_on and load_qos() or { rules = {} }
 	if not cfg.enabled and #(qos.rules or {}) == 0 then
 		return ok({ skipped = true })
 	end
@@ -3491,21 +3510,35 @@ function methods.gameqosset(enabled, devices, extra_ports, interval, dry_run)
 			if f:close() ~= false then os.rename(tmp_iv, STATE_DIR .. "/qos_interval") else os.remove(tmp_iv) end
 		end
 	end
+	local auto_enabled_feature = false
+	if cfg.enabled == true and jsonm and jsonm.load_features and jsonm.save_features then
+		local feat_g = jsonm.load_features(STATE_DIR)
+		if feat_g and feat_g.game_qos == false then
+			local saved_f = jsonm.save_features(STATE_DIR, { game_qos = true })
+			if saved_f then auto_enabled_feature = true end
+		end
+	end
 	save_json_map(STATE_DIR .. "/gameqos.json", cfg)
 	-- 走统一的 apply_qos:它会同时写 per-app 规则和游戏链
 	apply_qos()
-	return ok({ enabled = cfg.enabled, devices = cfg.devices })
+	local res = { enabled = cfg.enabled, devices = cfg.devices }
+	if auto_enabled_feature then res.auto_enabled_feature = true end
+	return ok(res)
 end
 
 IDX.build_qos_ruleset = function(game_cfg_override)
-	local d = load_qos()
-	local ips = load_appips()
-	local now = os.time()
-	local function rule_active(r)
-		if r.action ~= "block" then return true end
-		if not IDX.devapps or not IDX.devapps.is_schedule_active then return true end
-		return IDX.devapps.is_schedule_active(r.schedule, now)
+	local feat_q = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	local app_feat_on = not (feat_q and feat_q.appid == false)
+	local game_feat_on = (game_cfg_override ~= nil) or not (feat_q and feat_q.game_qos == false)
+	if not app_feat_on and not game_feat_on then
+		return table.concat({
+			"# generated by zora - do not edit",
+			"",
+			"table inet zora_tag",
+			"delete table inet zora_tag",
+		}, "\n") .. "\n", {}
 	end
+
 	local lines = {
 		"# generated by zora - do not edit",
 		"",
@@ -3515,67 +3548,78 @@ IDX.build_qos_ruleset = function(game_cfg_override)
 		"table inet zora_tag {",
 	}
 
-	local used = {}
-	for _, r in ipairs(d.rules) do
-		if r.app and r.app ~= "" and rule_active(r) then used[r.app] = true end
-	end
-
-	for app in pairs(used) do
-		local list = ips[app]
-		if list and #list > 0 then
-			local name = set_name_for(app)
-			lines[#lines + 1] = "\tset " .. name .. " {"
-			lines[#lines + 1] = "\t\ttype ipv4_addr"
-			lines[#lines + 1] = "\t\tflags interval"
-			lines[#lines + 1] = "\t\telements = { " .. table.concat(list, ", ") .. " }"
-			lines[#lines + 1] = "\t}"
-		end
-	end
-
 	local block_lines, dscp_lines = {}, {}
-	for _, r in ipairs(d.rules) do
-		if rule_active(r) then
-			local dscp = r.dscp or "cs1"
-			local conds = {}
-			local rip = (r.ip and r.ip ~= "") and normalize_ip(r.ip) or nil
-			if rip then conds[#conds + 1] = "ip saddr " .. rip end
-			local rapp = tostring(r.app or ""):gsub('["\r\n;{}]', "")
-			if rapp ~= "" then
-				local name = set_name_for(rapp)
-				if ips[rapp] and #ips[rapp] > 0 then
-					conds[#conds + 1] = "ip daddr @" .. name
-				else
-					conds[#conds + 1] = "ip daddr 0.0.0.0/32"   -- nothing learned yet
-				end
+	if app_feat_on then
+		local d = load_qos()
+		local ips = load_appips()
+		local now = os.time()
+		local function rule_active(r)
+			if r.action ~= "block" then return true end
+			if not IDX.devapps or not IDX.devapps.is_schedule_active then return true end
+			return IDX.devapps.is_schedule_active(r.schedule, now)
+		end
+
+		local used = {}
+		for _, r in ipairs(d.rules) do
+			if r.app and r.app ~= "" and rule_active(r) then used[r.app] = true end
+		end
+
+		for app in pairs(used) do
+			local list = ips[app]
+			if list and #list > 0 then
+				local name = set_name_for(app)
+				lines[#lines + 1] = "\tset " .. name .. " {"
+				lines[#lines + 1] = "\t\ttype ipv4_addr"
+				lines[#lines + 1] = "\t\tflags interval"
+				lines[#lines + 1] = "\t\telements = { " .. table.concat(list, ", ") .. " }"
+				lines[#lines + 1] = "\t}"
 			end
-			local label = (rapp ~= "" and rapp or "device") .. (rip and ("@" .. rip) or "")
-			if #conds > 0 and r.action == "block" then
-				if not (rip and is_trusted_proxy(rip)) then
-					-- drop is terminal across tables, so it also stops the client's
-					-- packet before honk can redirect it
-					block_lines[#block_lines + 1] = string.format(
-						"\t\t%s counter drop comment \"block:%s\"", table.concat(conds, " "), label)
-					if rip and rapp ~= "" then
-						local name = set_name_for(rapp)
-						block_lines[#block_lines + 1] = string.format(
-							"\t\tip saddr @%s ip daddr %s counter drop comment \"block:%s\"",
-							name, rip, label)
+		end
+
+		for _, r in ipairs(d.rules) do
+			if rule_active(r) then
+				local dscp = r.dscp or "cs1"
+				local conds = {}
+				local rip = (r.ip and r.ip ~= "") and normalize_ip(r.ip) or nil
+				if rip then conds[#conds + 1] = "ip saddr " .. rip end
+				local rapp = tostring(r.app or ""):gsub('["\r\n;{}]', "")
+				if rapp ~= "" then
+					local name = set_name_for(rapp)
+					if ips[rapp] and #ips[rapp] > 0 then
+						conds[#conds + 1] = "ip daddr @" .. name
+					else
+						conds[#conds + 1] = "ip daddr 0.0.0.0/32"   -- nothing learned yet
 					end
 				end
-			elseif #conds > 0 then
-				dscp_lines[#dscp_lines + 1] = string.format(
-					"\t\t%s ip dscp set %s counter comment \"qos:%s\"",
-					table.concat(conds, " "), dscp, label)
+				local label = (rapp ~= "" and rapp or "device") .. (rip and ("@" .. rip) or "")
+				if #conds > 0 and r.action == "block" then
+					if not (rip and is_trusted_proxy(rip)) then
+						-- drop is terminal across tables, so it also stops the client's
+						-- packet before honk can redirect it
+						block_lines[#block_lines + 1] = string.format(
+							"\t\t%s counter drop comment \"block:%s\"", table.concat(conds, " "), label)
+						if rip and rapp ~= "" then
+							local name = set_name_for(rapp)
+							block_lines[#block_lines + 1] = string.format(
+								"\t\tip saddr @%s ip daddr %s counter drop comment \"block:%s\"",
+								name, rip, label)
+						end
+					end
+				elseif #conds > 0 then
+					dscp_lines[#dscp_lines + 1] = string.format(
+						"\t\t%s ip dscp set %s counter comment \"qos:%s\"",
+						table.concat(conds, " "), dscp, label)
+				end
 			end
 		end
-	end
 
-	if #block_lines > 0 then
-		lines[#lines + 1] = ""
-		lines[#lines + 1] = "\tchain pre {"
-		lines[#lines + 1] = "\t\ttype filter hook prerouting priority -160; policy accept;"
-		for _, l in ipairs(block_lines) do lines[#lines + 1] = l end
-		lines[#lines + 1] = "\t}"
+		if #block_lines > 0 then
+			lines[#lines + 1] = ""
+			lines[#lines + 1] = "\tchain pre {"
+			lines[#lines + 1] = "\t\ttype filter hook prerouting priority -160; policy accept;"
+			for _, l in ipairs(block_lines) do lines[#lines + 1] = l end
+			lines[#lines + 1] = "\t}"
+		end
 	end
 
 	-- per-app DSCP 规则与游戏提速链同在 chain post,且在 cs0 清洗之后执行
@@ -3954,7 +3998,11 @@ methods.notifytest = ntfm.test
 -- 域名黑名单
 domm = require "zora.domains"
 domm.setup({
+	STATE_DIR = STATE_DIR,
 	domain_file = DOMAIN_FILE, hosts = DOMAIN_HOSTS,
+	dnshits_file = STATE_DIR .. "/dnshits.json",
+	dnshits_tmp_file = "/tmp/zora-dnshits.json",
+	feeds_file = FEEDS_FILE,
 	load_json_map = function(a, b) return load_json_map(a, b) end,
 	save_json_map = function(a, b) return save_json_map(a, b) end,
 })
@@ -3971,12 +4019,16 @@ methods.domaindel = domm.del
 methods.domainallow = domm.allow_add
 methods.domainallowdel = domm.allow_del
 methods.domaintoggle = domm.toggle
+methods.domainpause = domm.pause
+methods.adguardstatus = domm.adguard_status
 
 -- 订阅源
 feedm = require "zora.feeds"
 feedm.setup({
 	FEEDS_FILE = FEEDS_FILE, IPSTATE_FILE = IPSTATE_FILE,
+	DOMAIN_FILE = DOMAIN_FILE,
 	MAX_FEED_IPS = MAX_FEED_IPS, MAX_DOMAINS = MAX_DOMAINS,
+	with_domain_lock = domm.with_lock,
 	pb_field = function(d, i) return pb_field(d, i) end,
 	methods = methods,
 	reload_firewall = function() return reload_firewall() end,
@@ -4006,6 +4058,7 @@ methods.feedadd = feedm.feedadd
 methods.feeddel = feedm.feeddel
 methods.feedrefresh = feedm.feedrefresh
 methods.feedset = feedm.feedset
+methods.feedpresets = feedm.presets
 
 -- 应用/QoS/采样的对外接口
 appm = require "zora.apps"
@@ -5428,7 +5481,8 @@ function methods.sync()
 	if next(state) == nil and next(ips) == nil and not has_ports then
 		fs.unlink(RULE_FILE)
 		unload_rules()
-		apply_qos()
+		local feat_s = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+		if not feat_s or feat_s.game_qos ~= false or feat_s.appid ~= false then apply_qos() end
 		return ok({ blocked_count = 0 })
 	end
 	render_rules(state)
@@ -5444,7 +5498,8 @@ function methods.sync()
 	end
 
 	-- the QoS table lives outside fw4 and is not restored by a reload
-	apply_qos()
+	local feat_s = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if not feat_s or feat_s.game_qos ~= false or feat_s.appid ~= false then apply_qos() end
 
 	local n = 0
 	for _ in pairs(state) do n = n + 1 end
@@ -6069,22 +6124,30 @@ IDX.dep_probes = function()
 			okq and "" or "QoS priorities have no hfsc classes to land in; check qosmate")
 	end
 
-	-- dnsmasq:域名黑名单靠它读 hosts 文件;它不在,名单就是一张废纸。
-	local doms = load_json_map(DOMAIN_FILE, function() return {} end)
-	local has_dom = (type(doms) == "table" and type(doms.names) == "table" and next(doms.names) ~= nil)
-	local n_dom = has_dom and table_count(doms.names) or 0
-	if doms.enabled == false or not has_dom then
-		add("dnsmasq", "dnsmasq", true, "no blocked domains", "")
+	-- dnsmasq:域名黑名单靠它读 serversfile / hosts 文件;它不在,名单就是一张废纸。
+	local feat_dp = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if feat_dp and feat_dp.adblock == false then
+		add("dnsmasq", "dnsmasq", true, "adblock disabled", "")
 	else
-		local pid = trim(sys.exec("pidof dnsmasq 2>/dev/null") or "")
-		local reg = (sys.exec("uci -q get dhcp.@dnsmasq[0].addnhosts 2>/dev/null") or "")
-			:find("domainblock.hosts", 1, true) ~= nil
-		local okd = pid ~= "" and reg
-		add("dnsmasq", "dnsmasq", okd,
-			okd and (n_dom .. " blocked domain(s), dnsmasq running")
-			    or (n_dom .. " blocked domain(s) but dnsmasq " ..
-			        (pid == "" and "is not running" or "has not registered our hosts file")),
-			okd and "" or "domain blocklist is not being served; check dnsmasq")
+		local doms = load_json_map(DOMAIN_FILE, function() return {} end)
+		local has_dom = (type(doms) == "table" and type(doms.names) == "table" and next(doms.names) ~= nil)
+		local n_dom = has_dom and table_count(doms.names) or 0
+		if doms.enabled == false or not has_dom then
+			add("dnsmasq", "dnsmasq", true, "no blocked domains", "")
+		else
+			local pid = trim(sys.exec("pidof dnsmasq 2>/dev/null") or "")
+			local reg_sf = (sys.exec("uci -q get dhcp.@dnsmasq[0].serversfile 2>/dev/null") or "")
+				:find("domainblock.servers", 1, true) ~= nil
+			local reg_ah = (sys.exec("uci -q get dhcp.@dnsmasq[0].addnhosts 2>/dev/null") or "")
+				:find("domainblock.hosts", 1, true) ~= nil
+			local reg = reg_sf or reg_ah
+			local okd = pid ~= "" and reg
+			add("dnsmasq", "dnsmasq", okd,
+				okd and (n_dom .. " blocked domain(s), dnsmasq running")
+				    or (n_dom .. " blocked domain(s) but dnsmasq " ..
+				        (pid == "" and "is not running" or "has not registered our domainblock file")),
+				okd and "" or "domain blocklist is not being served; check dnsmasq")
+		end
 	end
 
 
@@ -6165,31 +6228,41 @@ function methods.tick(now)
 	local sc = methods.schedeval()
 	local nd = check_new_devices()
 	local oui = oui_enrich(2)
-	local ff = refresh_due_feeds(now)
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if not feat_t or feat_t.adblock ~= false then
+		pcall(domm.check_resume, now)
+		if not feat_t or feat_t.dns_radar ~= false then
+			pcall(domm.collect_hits, now)
+		end
+	end
+	local ff = (not feat_t or feat_t.feeds ~= false) and refresh_due_feeds(now) or nil
 	local arp = check_arp_changes(now)
 	local fp = nil
-	local fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
-	-- a flow lasts long enough that one sample every five minutes is plenty
-	if now - (tonumber(fst.last) or 0) >= 300 then
-		fp = fingerprint_scan(load_apps(), now)
-		if IDX.evlog and IDX.evlog.debug_enabled() then
-			pcall(IDX.evlog.append, "debug", "daemon", "fingerprintscan", "ok", type(fp) == "table" and fp or nil)
-		end
-		fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
-		fst.last = now
-		save_json_map(FINGERPRINT_FILE, fst)
-	end
+	local apps, stat_err = true, nil
 	_qos_dirty = false
-	IDX.memo = {}
-	local apps, stat_err = pcall(collect_app_stats, now)
-	if not apps then
-		-- 一处异常不该让整轮停摆:应用统计失败时其余维护照常进行,
-		-- 但要把错误和时间记下来,健康检查才有东西可看
-		stat_err = tostring(stat_err)
-	else
-		stat_err = nil
+	if not feat_t or feat_t.appid ~= false then
+		local fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
+		-- a flow lasts long enough that one sample every five minutes is plenty
+		if now - (tonumber(fst.last) or 0) >= 300 then
+			fp = fingerprint_scan(load_apps(), now)
+			if IDX.evlog and IDX.evlog.debug_enabled() then
+				pcall(IDX.evlog.append, "debug", "daemon", "fingerprintscan", "ok", type(fp) == "table" and fp or nil)
+			end
+			fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
+			fst.last = now
+			save_json_map(FINGERPRINT_FILE, fst)
+		end
+		IDX.memo = {}
+		apps, stat_err = pcall(collect_app_stats, now)
+		if not apps then
+			-- 一处异常不该让整轮停摆:应用统计失败时其余维护照常进行,
+			-- 但要把错误和时间记下来,健康检查才有东西可看
+			stat_err = tostring(stat_err)
+		else
+			stat_err = nil
+		end
+		IDX.memo = nil
 	end
-	IDX.memo = nil
 	local stt = load_json_map(STATE_DIR .. "/tickstate.json", function() return {} end)
 	stt.last = now
 	if stat_err then
@@ -6206,22 +6279,27 @@ function methods.tick(now)
 		IDX.appips, IDX.appips_dirty, IDX.appip_rev, IDX.appip_rev_gen = nil, nil, nil, nil
 	end
 	local sched_changed = false
-	if IDX.devapps and IDX.devapps.schedule_signature then
-		local sig_path = "/tmp/zora-qos-sched.sig"
-		local sig = IDX.devapps.schedule_signature(load_qos(), now)
-		local prev_sig = trim(read_all(sig_path) or "")
-		if sig ~= prev_sig and (sig ~= "" or prev_sig ~= "") then
-			local sf = io.open(sig_path, "w")
-			if sf then sf:write(sig); sf:close() end
-			sched_changed = true
+	if not feat_t or feat_t.game_qos ~= false or feat_t.appid ~= false then
+		if IDX.devapps and IDX.devapps.schedule_signature then
+			local sig_path = "/tmp/zora-qos-sched.sig"
+			local sig = IDX.devapps.schedule_signature(load_qos(), now)
+			local prev_sig = trim(read_all(sig_path) or "")
+			if sig ~= prev_sig and (sig ~= "" or prev_sig ~= "") then
+				local sf = io.open(sig_path, "w")
+				if sf then sf:write(sig); sf:close() end
+				sched_changed = true
+			end
 		end
+		if _qos_dirty or sched_changed then apply_qos() end
 	end
-	if _qos_dirty or sched_changed then apply_qos() end
 	if IDX.traffic then pcall(IDX.traffic.flush, now) end
-	if IDX.presence then pcall(IDX.presence.sample, now) end
+	if IDX.presence and (not feat_t or feat_t.presence ~= false) then pcall(IDX.presence.sample, now) end
+	if domm.flush_hits then pcall(domm.flush_hits, now, false) end
 	-- keep the redirect chain in step with the rules: add the bypass return
 	-- when something needs it, remove it when nothing does
-	apply_bypass(now)
+	if not feat_t or feat_t.game_qos ~= false or feat_t.appid ~= false then
+		apply_bypass(now)
+	end
 	return { success = true, running = true,
 	         expired = e.expired, schedule_changed = sc.changed,
 	         active = sc.active, new_devices = nd, oui_lookups = oui,
@@ -6728,36 +6806,51 @@ function methods.status(_)
 	return { success = true, running = true, blocked_count = n, version = sysm.current_version() }
 end
 
+IDX.wg_disabled = function()
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	return (feat_t and feat_t.wg == false) and true or false
+end
+
 function methods.wgget()
+	if IDX.wg_disabled() then
+		return ok({ disabled = true, feature_enabled = false, peers = {}, addresses = {} })
+	end
 	return wgm.get()
 end
 
 function methods.wgadd(name)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.add(name)
 end
 
 function methods.wgdel(pubkey)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.del(pubkey)
 end
 
 function methods.wgservice(action)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.service(action)
 end
 
 function methods.wgset(listen_port, address, mtu)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.set({ listen_port = listen_port, address = address, mtu = mtu })
 end
 
 -- allowed_ips 以逗号分隔字符串进出(界面 prompt 的天然形态),wg.lua 里校验
 function methods.wgpeerips(pubkey, allowed_ips)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.peerips(pubkey, allowed_ips)
 end
 
 function methods.wgrename(pubkey, name)
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.rename(pubkey, name)
 end
 
 function methods.wgkeygen()
+	if IDX.wg_disabled() then return err("WireGuard module is disabled") end
 	return wgm.keygen()
 end
 
@@ -6809,6 +6902,9 @@ do
 		})
 		IDX.devapps = dam
 	end
+	IDX.stop_dnslearn = function()
+		sys.call([[for _dp in /proc/[0-9]*/cmdline; do [ -r "$_dp" ] || continue; _cmd=$(tr '\0' ' ' < "$_dp" 2>/dev/null); case "$_cmd" in *"/usr/sbin/zora-dnslearn"*|*"tcpdump -i br-lan"*"udp src port 53 and ip"*) _pid=${_dp#/proc/}; kill "${_pid%/cmdline}" 2>/dev/null || true ;; esac; done]])
+	end
 	IDX.modules = require "zora.modules"
 	IDX.modules.setup({
 		STATE_DIR = STATE_DIR,
@@ -6817,6 +6913,7 @@ do
 		LOGIN_LOG = LOG_FILE,
 		PENDING_FILE = PENDING_FILE,
 		DOMAIN_FILE = DOMAIN_FILE,
+		DNSHITS_FILE = STATE_DIR .. "/dnshits.json",
 		GROUPS_FILE = GROUPS_FILE,
 		load_json_map = load_json_map,
 		save_json_map = save_json_map,
@@ -6825,7 +6922,9 @@ do
 		ip_alias = function(apps, ip) return IDX.ip_alias(apps, ip) end,
 		collect_devices_lite = function() return IDX.collect_devices_lite() end,
 		geo_lookup = function(ip) return geo_lookup(ip) end,
-		domain_hits = function(lim) return domm.hits(lim) end,
+		domain_hits = function(lim, rng, opts) return domm.hits(lim, rng, opts) end,
+		dnshits_apply_policy = function() return domm.apply_storage_policy and domm.apply_storage_policy() end,
+		dnshits_clear = function() return domm.clear_hits and domm.clear_hits() end,
 		group_list = function() return methods.grouplist() end,
 		port_list = function() return methods.portlist() end,
 		port_presets = function() return methods.portpresets() end,
@@ -6834,6 +6933,9 @@ do
 		presence_view = function() return IDX.presence and IDX.presence.view() or err("presence module missing") end,
 		traffic_reset = function() return IDX.traffic and IDX.traffic.trafficreset and IDX.traffic.trafficreset() or err("traffic module missing") end,
 		traffic_apply_policy = function() return IDX.traffic and IDX.traffic.apply_storage_policy and IDX.traffic.apply_storage_policy() end,
+		apply_domains = function() return apply_domains() end,
+		apply_qos = function() return apply_qos() end,
+		stop_dnslearn = function() return IDX.stop_dnslearn() end,
 		devapps_apply_policy = function() return IDX.devapps and IDX.devapps.apply_storage_policy and IDX.devapps.apply_storage_policy() end,
 		presence_apply_policy = function() return IDX.presence and IDX.presence.apply_storage_policy and IDX.presence.apply_storage_policy() end,
 		evlog_apply_policy = function() return IDX.evlog and IDX.evlog.apply_storage_policy and IDX.evlog.apply_storage_policy() end,
@@ -6902,7 +7004,10 @@ do
 end
 
 function methods.wanpulsesample()
-	if IDX.presence and IDX.presence.sample then pcall(IDX.presence.sample, os.time()) end
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if IDX.presence and IDX.presence.sample and (not feat_t or feat_t.presence ~= false) then
+		pcall(IDX.presence.sample, os.time())
+	end
 	return IDX.modules.wanpulse_sample()
 end
 
@@ -7125,13 +7230,18 @@ local HANDLERS = {
 	devmerge           = { f = function() return methods.devmerge(req.mac, req.into) end, audit = "action" },
 	devunmerge         = { f = function() return methods.devunmerge(req.mac) end, audit = "action" },
 	domainlist         = { f = function() return methods.domainlist(req.q) end, arrays = { "domains", "items", "allow" } },
-	domainhits         = { f = function() return methods.domainhits(req.limit) end, arrays = { "hits" } },
+	domainhits         = { f = function() return methods.domainhits(req.limit, req.range) end, arrays = { "hits", "top_domains", "top_clients", "series" } },
 	domaintogglelog    = { f = function() return methods.domaintogglelog(req.on_) end, audit = "action" },
 	domainadd          = { f = function() return methods.domainadd(req.name, req.note) end, audit = "action" },
 	domaindel          = { f = function() return methods.domaindel(req.name) end, audit = "action" },
 	domainallow        = { f = function() return methods.domainallow(req.name, req.note) end, audit = "action" },
 	domainallowdel     = { f = function() return methods.domainallowdel(req.name) end, audit = "action" },
 	domaintoggle       = { f = function() return methods.domaintoggle(req.on_) end, audit = "action" },
+	domainpause        = { f = function() return methods.domainpause(req.seconds) end, audit = "action" },
+	adguardstatus      = { f = function() return methods.adguardstatus() end },
+	feedpresets        = { f = function() return methods.feedpresets() end, arrays = { "presets" } },
+	featuresget        = { f = function() return IDX.modules.featuresget() end },
+	featuresset        = { f = function() return IDX.modules.featuresset(req.payload) end, audit = "action", redact = { payload = true } },
 	ensure_dnsmasq     = { f = function() return methods.ensure_dnsmasq() end, audit = "action" },
 	exportfile         = { f = function() return methods.exportfile() end, audit = "action" },
 	importfile         = { f = function() return methods.importfile(req.name) end, audit = "action", redact = { payload = true, text = true, token = true, password = true, private_key = true } },
@@ -7165,7 +7275,7 @@ local HANDLERS = {
 	wanpulse           = { f = function() return IDX.modules.wanpulse() end, arrays = { "samples", "ip_changes" } },
 	wanpulsesample     = { f = function() return methods.wanpulsesample() end, audit = "daemon" },
 	ingressradar       = { f = function() return IDX.modules.ingressradar() end, arrays = { "countries", "recent_blocks", "pending" } },
-	dnsradar           = { f = function() return IDX.modules.dnsradar() end, arrays = { "hits", "top_clients", "samples" } },
+	dnsradar           = { f = function() return IDX.modules.dnsradar(req.range) end, arrays = { "hits", "top_clients", "top_domains", "series", "samples" } },
 	proxymap           = { f = function() return IDX.modules.proxymap() end, arrays = { "egress_nodes", "egress_regions", "trusted_proxies", "attack_countries", "peers", "allowed_ips", "addresses", "regions", "groups", "top_hosts", "nodes", "sample_hosts" } },
 	proxyselect        = { f = function() return IDX.modules.proxyselect(req.group, req.node) end, audit = "action" },
 	devicetimeline     = { f = function() return IDX.presence and IDX.presence.view() or err("presence module missing") end, arrays = { "devices", "slots", "events" } },

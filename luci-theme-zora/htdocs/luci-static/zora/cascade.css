@@ -1360,7 +1360,7 @@ html[data-darkmode="true"] {
 	.micro-pill.is-on::before,
 	.micro-pill.is-active::before,
 	.micro-pill.is-live::before,
-	.micro-pill[aria-pressed="true"]::before,
+	.micro-pill[aria-pressed="true"]:not(.is-paused)::before,
 	.orb-action-pill.is-on::before,
 	.zora-ad-actions .micro-pill.is-active::before {
 		border-color: rgba(var(--accent-rgb), 0.32) !important;
@@ -1368,8 +1368,13 @@ html[data-darkmode="true"] {
 	.zora-indicators [data-indicator="poll-status"][data-style="active"]::before,
 	#zora-live-toggle.is-live::before,
 	#zora-lc-pause-btn.is-live::before,
-	#zora-lf-freeze.is-live::before {
+	#zora-lf-freeze.is-live::before,
+	#zora-dr-freeze.is-live::before {
 		border-color: var(--pill-rim-ok) !important;
+	}
+	.micro-pill.is-paused::before {
+		border-color: var(--pill-rim-border) !important;
+		opacity: 0.65;
 	}
 	.btn-ghost.is-danger-txt::before,
 	.btn-tactile.is-danger-soft::before,
@@ -1498,7 +1503,8 @@ html[data-darkmode="true"] {
 	/* Streaming live-sampling pills: Emerald Liquid Glass matching topbar active indicator */
 	#zora-live-toggle.is-live,
 	#zora-lc-pause-btn.is-live,
-	#zora-lf-freeze.is-live {
+	#zora-lf-freeze.is-live,
+	#zora-dr-freeze.is-live {
 		color: #047857;
 		font-weight: var(--fw-medium);
 		background-color: rgba(16, 185, 129, 0.11);
@@ -1507,7 +1513,8 @@ html[data-darkmode="true"] {
 	}
 	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-live-toggle.is-live,
 	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-lc-pause-btn.is-live,
-	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-lf-freeze.is-live {
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-lf-freeze.is-live,
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-dr-freeze.is-live {
 		color: #6EE7B7;
 		background-color: rgba(70, 211, 154, 0.15);
 		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
@@ -1516,16 +1523,66 @@ html[data-darkmode="true"] {
 	@media (hover: hover) and (pointer: fine) {
 		#zora-live-toggle.is-live:hover,
 		#zora-lc-pause-btn.is-live:hover,
-		#zora-lf-freeze.is-live:hover {
+		#zora-lf-freeze.is-live:hover,
+		#zora-dr-freeze.is-live:hover {
 			color: #047857;
 			background-color: rgba(16, 185, 129, 0.19);
 		}
 		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-live-toggle.is-live:hover,
 		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-lc-pause-btn.is-live:hover,
-		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-lf-freeze.is-live:hover {
+		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-lf-freeze.is-live:hover,
+		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) #zora-dr-freeze.is-live:hover {
 			color: #A7F3D0;
 			background-color: rgba(70, 211, 154, 0.24);
 		}
+	}
+	/* Paused live-sampling pills: calm muted neutral glass */
+	.micro-pill.is-paused {
+		color: var(--ink-secondary);
+		font-weight: var(--fw-regular);
+		background-color: var(--surface-recessed);
+		background-image: var(--pill-sheen);
+		box-shadow: var(--btn-ghost-shadow);
+		opacity: 0.86;
+	}
+	.micro-pill.is-paused svg {
+		flex-shrink: 0;
+		opacity: 0.85;
+	}
+	:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .micro-pill.is-paused {
+		color: var(--ink-secondary);
+		background-color: rgba(255, 248, 238, 0.048);
+		background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 100%);
+		box-shadow: var(--btn-ghost-shadow);
+		opacity: 0.86;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.micro-pill.is-paused:hover {
+			color: var(--ink-primary);
+			background-color: var(--pill-hover-bg);
+			box-shadow: var(--btn-ghost-shadow-hover);
+			opacity: 1;
+		}
+		:where(html[data-zora-mode="dark"], html[data-darkmode="true"]) .micro-pill.is-paused:hover {
+			color: var(--ink-primary);
+			background-color: var(--pill-hover-bg);
+			box-shadow: var(--btn-ghost-shadow-hover);
+			opacity: 1;
+		}
+	}
+	.zora-live-btn-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: var(--ok);
+		box-shadow: none;
+		flex-shrink: 0;
+	}
+	#zora-live-toggle .status-dot {
+		width: 6px;
+		height: 6px;
+		box-shadow: none;
+		flex-shrink: 0;
 	}
 	.micro-pill.is-spinning svg {
 		animation: zoraSpin 0.7s linear infinite;
@@ -4108,7 +4165,7 @@ html[data-darkmode="true"] {
 	.zora-chip-toggles .tactile-pill.is-active,
 	.zora-chip-toggles .tactile-pill[aria-pressed="true"],
 	.micro-pill.is-on,
-	.micro-pill[aria-pressed="true"],
+	.micro-pill[aria-pressed="true"]:not(.is-paused),
 	.tactile-pill.is-on,
 	.tactile-pill[aria-pressed="true"],
 	.zora-check-pill.is-on,
@@ -4156,8 +4213,8 @@ html[data-darkmode="true"] {
 	html[data-darkmode="true"] .zora-chip-toggles .tactile-pill[aria-pressed="true"],
 	html[data-zora-mode="dark"] .micro-pill.is-on,
 	html[data-darkmode="true"] .micro-pill.is-on,
-	html[data-zora-mode="dark"] .micro-pill[aria-pressed="true"],
-	html[data-darkmode="true"] .micro-pill[aria-pressed="true"],
+	html[data-zora-mode="dark"] .micro-pill[aria-pressed="true"]:not(.is-paused),
+	html[data-darkmode="true"] .micro-pill[aria-pressed="true"]:not(.is-paused),
 	html[data-zora-mode="dark"] .tactile-pill.is-on,
 	html[data-darkmode="true"] .tactile-pill.is-on,
 	html[data-zora-mode="dark"] .tactile-pill[aria-pressed="true"],
@@ -4191,7 +4248,7 @@ html[data-darkmode="true"] {
 		.zora-chip-toggles .tactile-pill.is-active:hover,
 		.zora-chip-toggles .tactile-pill[aria-pressed="true"]:hover,
 		.micro-pill.is-on:hover,
-		.micro-pill[aria-pressed="true"]:hover,
+		.micro-pill[aria-pressed="true"]:not(.is-paused):hover,
 		.tactile-pill.is-on:hover,
 		.tactile-pill[aria-pressed="true"]:hover,
 		.zora-check-pill.is-on:hover,
@@ -4235,8 +4292,8 @@ html[data-darkmode="true"] {
 		html[data-darkmode="true"] .zora-chip-toggles .tactile-pill[aria-pressed="true"]:hover,
 		html[data-zora-mode="dark"] .micro-pill.is-on:hover,
 		html[data-darkmode="true"] .micro-pill.is-on:hover,
-		html[data-zora-mode="dark"] .micro-pill[aria-pressed="true"]:hover,
-		html[data-darkmode="true"] .micro-pill[aria-pressed="true"]:hover,
+		html[data-zora-mode="dark"] .micro-pill[aria-pressed="true"]:not(.is-paused):hover,
+		html[data-darkmode="true"] .micro-pill[aria-pressed="true"]:not(.is-paused):hover,
 		html[data-zora-mode="dark"] .tactile-pill.is-on:hover,
 		html[data-darkmode="true"] .tactile-pill.is-on:hover,
 		html[data-zora-mode="dark"] .tactile-pill[aria-pressed="true"]:hover,
@@ -10288,6 +10345,107 @@ html[data-darkmode="true"] {
 		justify-content: space-between;
 		gap: 8px;
 		margin-bottom: 7px;
+	}
+	.zora-dr-controls {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		flex-wrap: wrap;
+		margin-bottom: 8px;
+	}
+	.zora-dr-controls-right {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-shrink: 0;
+	}
+	.zora-dr-meta {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		font-size: var(--fs-xs);
+		color: var(--ink-secondary);
+		margin-bottom: 5px;
+	}
+	.zora-dr-meta-left {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+	}
+	.zora-dr-meta-hint {
+		color: var(--ink-tertiary);
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+	.zora-dr-trend-wrap {
+		margin-bottom: 8px;
+		padding: 6px 6px 4px;
+		border-radius: 10px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+	}
+	.zora-dr-trend {
+		display: flex;
+		align-items: flex-end;
+		gap: 2px;
+		height: 30px;
+	}
+	.zora-dr-bar {
+		flex: 1;
+		min-width: 2px;
+		border-radius: 2px;
+		background: var(--hairline-strong);
+		opacity: 0.45;
+		transition: height 180ms var(--ease-out), opacity 140ms var(--ease-out);
+	}
+	.zora-dr-bar.is-hit {
+		background: var(--danger);
+		opacity: 0.86;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-dr-bar.is-hit:hover {
+			opacity: 1;
+		}
+	}
+	.zora-dr-axis {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 4px;
+		font-size: 9.5px;
+		color: var(--ink-tertiary);
+		line-height: 1;
+	}
+	.zora-dr-badge {
+		max-width: 132px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 10px;
+		padding: 1px 6px;
+		flex-shrink: 0;
+	}
+	.zora-dr-log-row .zora-audit-time {
+		flex-shrink: 0;
+	}
+	.zora-dr-cli {
+		max-width: 82px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-xs);
+		color: var(--ink-tertiary);
+		flex-shrink: 0;
+	}
+	@keyframes zoraPulseDot {
+		0%, 100% { opacity: 1; transform: scale(1); }
+		50% { opacity: 0.45; transform: scale(0.82); }
+	}
+	.zora-status-dot.is-pulse {
+		animation: zoraPulseDot 1.8s ease-in-out infinite;
 	}
 
 	/* 7. Groups & Curfew */
