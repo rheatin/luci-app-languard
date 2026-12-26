@@ -14,8 +14,8 @@ var toast = zrpc.toast;
 
 var SVG_ARROW_RIGHT = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
 var SVG_REFRESH = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
-var SVG_PAUSE = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
-var SVG_PLAY = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+var SVG_PLAY = '<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+var LIVE_DOT_HTML = '<span class="zora-live-btn-dot" aria-hidden="true"></span>';
 var SVG_INACTIVE = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/></svg>';
 var SVG_PLUS = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
 var SVG_SEARCH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>';
@@ -211,22 +211,30 @@ return baseclass.extend({
 		}
 
 		if (id === 'live_flows') {
+			var lfTip = self.flowsFrozen
+				? (en ? 'Paused — click to resume live updates' : '已暂停，点击恢复实时刷新')
+				: (en ? 'Click to pause live updates' : '点击暂停实时刷新');
 			var freezeBtn = E('button', {
 				'type': 'button',
-				'class': 'micro-pill is-live',
+				'class': 'micro-pill ' + (self.flowsFrozen ? 'is-paused' : 'is-live'),
 				'id': 'zora-lf-freeze',
+				'title': lfTip,
+				'aria-label': lfTip,
+				'aria-pressed': self.flowsFrozen ? 'true' : 'false',
 				'click': function() {
 					var isEn = zi18n.isEn();
 					self.flowsFrozen = !self.flowsFrozen;
 					self.updateLiveFlowsHeader();
 					if (!self.flowsFrozen) self.refreshLiveFlows(false, true);
 					toast(self.flowsFrozen
-						? (isEn ? 'Flow snapshot frozen' : '已冻结连接快照')
-						: (isEn ? 'Live flow sampling resumed' : '已恢复连接采样'));
+						? (isEn ? 'Live flows paused' : '实时流已暂停')
+						: (isEn ? 'Live flows resumed' : '实时流已恢复'));
 				}
 			});
-			freezeBtn.innerHTML = SVG_PAUSE + '<span>' + (en ? 'Freeze' : '冻结') + '</span>';
-			freezeBtn._lfFreezeSig = '0|' + zi18n.getLang();
+			freezeBtn.innerHTML = self.flowsFrozen
+				? (SVG_PLAY + '<span>' + (en ? 'Paused' : '已暂停') + '</span>')
+				: (LIVE_DOT_HTML + '<span>' + (en ? 'Live' : '实时') + '</span>');
+			freezeBtn._lfFreezeSig = (self.flowsFrozen ? '1' : '0') + '|' + zi18n.getLang();
 
 			var lfRefBtn = E('button', {
 				'type': 'button',
@@ -271,11 +279,17 @@ return baseclass.extend({
 		}
 
 		if (id === 'dns_radar') {
+			var drTip = self.dnsFrozen
+				? (en ? 'Paused — click to resume live updates' : '已暂停，点击恢复实时刷新')
+				: (en ? 'Click to pause live updates' : '点击暂停实时刷新');
 			var drFreezeBtn = E('button', {
 				'type': 'button',
-				'class': 'micro-pill is-live',
+				'class': 'micro-pill ' + (self.dnsFrozen ? 'is-paused' : 'is-live'),
 				'id': 'zora-dr-freeze',
 				'style': self.dnsTab === 'hits' ? '' : 'display:none;',
+				'title': drTip,
+				'aria-label': drTip,
+				'aria-pressed': self.dnsFrozen ? 'true' : 'false',
 				'click': function() {
 					var isEn = zi18n.isEn();
 					self.dnsFrozen = !self.dnsFrozen;
@@ -283,11 +297,14 @@ return baseclass.extend({
 					self.syncDnsLiveTimer();
 					if (!self.dnsFrozen) self.refreshDnsRadar(false);
 					toast(self.dnsFrozen
-						? (isEn ? 'DNS hit feed paused' : '已暂停 DNS 拦截实时刷新')
-						: (isEn ? 'Live DNS hit feed resumed' : '已恢复 DNS 拦截实时刷新'));
+						? (isEn ? 'Blocked hits live updates paused' : '拦截命中实时刷新已暂停')
+						: (isEn ? 'Blocked hits live updates resumed' : '拦截命中实时刷新已恢复'));
 				}
 			});
-			drFreezeBtn.innerHTML = SVG_PAUSE + '<span>' + (en ? 'Live' : '实时') + '</span>';
+			drFreezeBtn.innerHTML = self.dnsFrozen
+				? (SVG_PLAY + '<span>' + (en ? 'Paused' : '已暂停') + '</span>')
+				: (LIVE_DOT_HTML + '<span>' + (en ? 'Live' : '实时') + '</span>');
+			drFreezeBtn._drFreezeSig = (self.dnsFrozen ? '1' : '0') + '|' + zi18n.getLang();
 
 			var drRefBtn = E('button', {
 				'type': 'button',
@@ -1218,13 +1235,20 @@ return baseclass.extend({
 
 		var freezeBtn = ov.byId('zora-lf-freeze');
 		if (freezeBtn) {
+			var lfTip = this.flowsFrozen
+				? (en ? 'Paused — click to resume live updates' : '已暂停，点击恢复实时刷新')
+				: (en ? 'Click to pause live updates' : '点击暂停实时刷新');
 			freezeBtn.classList.toggle('is-live', !this.flowsFrozen);
-			freezeBtn.classList.toggle('is-active', this.flowsFrozen);
+			freezeBtn.classList.toggle('is-paused', !!this.flowsFrozen);
+			freezeBtn.classList.remove('is-active');
+			if (freezeBtn.title !== lfTip) freezeBtn.title = lfTip;
+			if (freezeBtn.getAttribute('aria-label') !== lfTip) freezeBtn.setAttribute('aria-label', lfTip);
+			freezeBtn.setAttribute('aria-pressed', this.flowsFrozen ? 'true' : 'false');
 			var freezeSig = (this.flowsFrozen ? '1' : '0') + '|' + lang;
 			if (freezeBtn._lfFreezeSig !== freezeSig || !freezeBtn.childNodes.length) {
 				freezeBtn.innerHTML = this.flowsFrozen
-					? (SVG_PLAY + '<span>' + (en ? 'Resume' : '恢复') + '</span>')
-					: (SVG_PAUSE + '<span>' + (en ? 'Freeze' : '冻结') + '</span>');
+					? (SVG_PLAY + '<span>' + (en ? 'Paused' : '已暂停') + '</span>')
+					: (LIVE_DOT_HTML + '<span>' + (en ? 'Live' : '实时') + '</span>');
 				freezeBtn._lfFreezeSig = freezeSig;
 			}
 		}
@@ -1862,14 +1886,22 @@ return baseclass.extend({
 		var showHits = (this.dnsTab === 'hits');
 		var fBtn = ov.byId('zora-dr-freeze');
 		if (fBtn) {
+			var drTip = this.dnsFrozen
+				? (en ? 'Paused — click to resume live updates' : '已暂停，点击恢复实时刷新')
+				: (en ? 'Click to pause live updates' : '点击暂停实时刷新');
 			fBtn.style.display = showHits ? '' : 'none';
 			fBtn.classList.toggle('is-live', !this.dnsFrozen);
-			fBtn.classList.toggle('is-active', !!this.dnsFrozen);
+			fBtn.classList.toggle('is-paused', !!this.dnsFrozen);
+			fBtn.classList.remove('is-active');
+			if (fBtn.title !== drTip) fBtn.title = drTip;
+			if (fBtn.getAttribute('aria-label') !== drTip) fBtn.setAttribute('aria-label', drTip);
+			fBtn.setAttribute('aria-pressed', this.dnsFrozen ? 'true' : 'false');
 			var sig = (this.dnsFrozen ? '1' : '0') + '|' + zi18n.getLang();
-			if (fBtn._drFreezeSig !== sig) {
+			if (fBtn._drFreezeSig !== sig || !fBtn.childNodes.length) {
 				fBtn._drFreezeSig = sig;
-				fBtn.innerHTML = (this.dnsFrozen ? SVG_PLAY : SVG_PAUSE) +
-					'<span>' + (this.dnsFrozen ? (en ? 'Paused' : '已暂停') : (en ? 'Live' : '实时')) + '</span>';
+				fBtn.innerHTML = this.dnsFrozen
+					? (SVG_PLAY + '<span>' + (en ? 'Paused' : '已暂停') + '</span>')
+					: (LIVE_DOT_HTML + '<span>' + (en ? 'Live' : '实时') + '</span>');
 			}
 		}
 		var rBtn = ov.byId('zora-dr-refresh');
