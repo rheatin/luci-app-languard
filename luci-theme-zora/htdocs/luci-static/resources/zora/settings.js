@@ -1143,8 +1143,11 @@ return baseclass.extend({
 						(function() {
 							var ag = g.adguard || {};
 							var topo = ag.topology || {};
+							var featOff = (ag.feature_enabled === false);
 							var topoBadge = '';
-							if (topo.hijacked) {
+							if (featOff) {
+								topoBadge = '<span class="badge-pill">' + esc(L('模块已停用', 'Module off')) + '</span>';
+							} else if (topo.hijacked) {
 								topoBadge = '<span class="badge-pill is-danger" title="' + esc(topo.note || '') + '">' + esc(L('检测到外部 DNS 劫持', 'External DNS Hijack')) + '</span>';
 							} else if (topo.mode === 'honk_behind_dnsmasq') {
 								topoBadge = '<span class="badge-pill is-ok" title="' + esc(topo.note || '') + '">' + esc(L('dnsmasq 前置 → Honk', 'dnsmasq → Honk')) + '</span>';
@@ -1153,11 +1156,13 @@ return baseclass.extend({
 								? L('泛子域拦截', 'Subdomain block')
 								: L('精确匹配', 'Exact only');
 							var isPaused = !!ag.paused;
-							var pauseDesc = isPaused
-								? L('临时暂停至 ' + fmtTime(ag.paused_until) + ' · 到期自动恢复', 'Paused until ' + fmtTime(ag.paused_until))
-								: (domRes.enabled !== false
-									? L(ruleModeLbl + ' · 已生效 ' + (domRes.count || domains.length) + ' 条（手动 ' + (ag.manual_count || 0) + ' / 订阅 ' + (ag.feed_count || 0) + '）', ruleModeLbl + ' · ' + (domRes.count || domains.length) + ' active')
-									: L('已关闭 (' + (domRes.count || domains.length) + ' 条保留)', 'Disabled (' + (domRes.count || domains.length) + ' stored)'));
+							var pauseDesc = featOff
+								? L('模块已在「系统 → 功能模块」中停用（当前规则未生效，' + (domRes.count || domains.length) + ' 条保留）', 'Module disabled in System → Modules (rules inactive)')
+								: (isPaused
+									? L('临时暂停至 ' + fmtTime(ag.paused_until) + ' · 到期自动恢复', 'Paused until ' + fmtTime(ag.paused_until))
+									: (domRes.enabled !== false
+										? L(ruleModeLbl + ' · 已生效 ' + (domRes.count || domains.length) + ' 条（手动 ' + (ag.manual_count || 0) + ' / 订阅 ' + (ag.feed_count || 0) + '）', ruleModeLbl + ' · ' + (domRes.count || domains.length) + ' active')
+										: L('已关闭 (' + (domRes.count || domains.length) + ' 条保留)', 'Disabled (' + (domRes.count || domains.length) + ' stored)')));
 							var snoozeBtns = [
 								{ s: 300, l: L('5 分钟', '5m') },
 								{ s: 900, l: L('15 分钟', '15m') },
@@ -1166,6 +1171,16 @@ return baseclass.extend({
 							].map(function(p) {
 								return '<button type="button" class="micro-pill is-xs" data-dom-pause="' + p.s + '">' + esc(p.l) + '</button>';
 							}).join('') + (isPaused ? '<button type="button" class="micro-pill is-xs is-live" data-dom-pause="0">' + esc(L('立即恢复', 'Resume')) + '</button>' : '');
+							var warnNotes = '';
+							if (topo.hijacked) {
+								warnNotes += '<div class="zora-muted-note" style="color:var(--danger);">' + esc(L('检测到 OpenClash 已接管 :53 端口，DNS 拦截规则可能被绕过。请在 OpenClash 中关闭 DNS 劫持或改为 dnsmasq 转发。', 'OpenClash is hijacking :53. Disable redirect or forward via dnsmasq for DNS blocking to take effect.')) + '</div>';
+							}
+							if (topo.serversfile_conflict) {
+								warnNotes += '<div class="zora-muted-note" style="color:var(--warn);">' + esc(L('检测到其他 servers-file 配置（' + topo.serversfile_conflict + '），未覆盖；当前仅精确 hosts 生效。', 'Existing servers-file detected (' + topo.serversfile_conflict + '); exact hosts mode only.')) + '</div>';
+							}
+							if ((Number(ag.skipped_parent) || 0) > 0) {
+								warnNotes += '<div class="zora-muted-note" style="color:var(--warn);">' + esc(L('未检测到上游 DNS，已跳过 ' + ag.skipped_parent + ' 条包含放行子域的父级泛规则以避免误封。', 'No upstream DNS detected; skipped ' + ag.skipped_parent + ' parent suffix rule(s) containing allowlisted subdomains.')) + '</div>';
+							}
 							return '<div class="card-head">' +
 								'<div style="min-width:0;flex:1;">' +
 									'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
@@ -1177,7 +1192,7 @@ return baseclass.extend({
 								'<button type="button" class="zora-switch" id="zora-g-dom-sw" role="switch" aria-checked="' + String(domRes.enabled !== false) + '"></button>' +
 							'</div>' +
 							'<div class="zora-set-stack">' +
-								(topo.hijacked ? '<div class="zora-muted-note" style="color:var(--danger);">' + esc(L('检测到 OpenClash 已接管 :53 端口，DNS 拦截规则可能被绕过。请在 OpenClash 中关闭 DNS 劫持或改为 dnsmasq 转发。', 'OpenClash is hijacking :53. Disable redirect or forward via dnsmasq for DNS blocking to take effect.')) + '</div>' : '') +
+								warnNotes +
 								'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
 									'<span class="zora-muted-note" style="margin-right:2px;">' + esc(L('临时暂停：', 'Snooze:')) + '</span>' +
 									snoozeBtns +
@@ -1959,6 +1974,7 @@ return baseclass.extend({
 										'<strong>' + esc(zrpc.stripEmoji(f.name) || ('Feed #' + f.id)) + '</strong>' +
 										'<span class="badge-pill is-accent">' + esc(kindLbl) + '</span>' +
 										'<span class="badge-pill tabular">' + (f.imported || 0) + ' ' + esc(L('条', 'items')) + '</span>' +
+										((Number(f.skipped) || 0) > 0 ? '<span class="badge-pill tabular" title="' + esc(L('已跳过不支持的修饰符或元素隐藏规则', 'Skipped unsupported modifiers/cosmetic rules')) + '">' + esc(L('跳过', 'Skipped')) + ' ' + f.skipped + '</span>' : '') +
 										(f.last_error ? '<span class="badge-pill is-danger" title="' + esc(f.last_error) + '">' + esc(L('拉取失败', 'Fetch error')) + '</span>' : '') +
 										(f.truncated ? '<span class="badge-pill is-warn">' + esc(L('已截断', 'Truncated')) + ' ' + (f.imported || 0) + '/' + (f.total || 0) + '</span>' : '') +
 									'</div>' +

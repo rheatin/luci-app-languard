@@ -203,11 +203,14 @@ function M.capabilities(force)
 		autodirect_reason = "未安装 /usr/sbin/zora-autodirect"
 	end
 
+	local feat = jsonm.load_features and jsonm.load_features(sdir()) or nil
 	local has_dnslearn = (fs.access("/usr/sbin/zora-dnslearn") ~= nil)
 	local dns_ips_ok = (fs.access(PATHS.DNS_IPS) ~= nil)
 	local dns_learn = false
 	local dns_learn_reason = ""
-	if not sc.has_tcpdump then
+	if feat and feat.dns_learn == false then
+		dns_learn_reason = "被动 DNS 学习已在功能模块中关闭"
+	elseif not sc.has_tcpdump then
 		dns_learn_reason = "tcpdump 未安装，被动 DNS 学习未启用"
 	elseif not has_dnslearn then
 		dns_learn_reason = "zora-dnslearn 未安装，被动 DNS 学习未启用"
@@ -219,7 +222,6 @@ function M.capabilities(force)
 	end
 
 	local domain_log = (trim(sys.exec("uci -q get dhcp.@dnsmasq[0].logqueries 2>/dev/null") or "") == "1")
-	local feat = jsonm.load_features and jsonm.load_features(sdir()) or nil
 	local mem_kb = 0
 	local mf = io.open("/proc/meminfo", "r")
 	if mf then
@@ -1823,7 +1825,8 @@ local function build_proxymap(caps)
 		end
 	end
 
-	local wg_raw = D.wg_status and D.wg_status() or nil
+	local wg_feat_on = (not (caps and caps.features) or caps.features.wg ~= false)
+	local wg_raw = (wg_feat_on and D.wg_status) and D.wg_status() or nil
 	local wg_ok = (type(wg_raw) == "table" and wg_raw.success == true)
 	local wg_peers = {}
 	if wg_ok and type(wg_raw.peers) == "table" then
@@ -1839,7 +1842,7 @@ local function build_proxymap(caps)
 		end
 	end
 	local wg_info = {
-		available = caps.wg_home and true or false,
+		available = (wg_feat_on and caps.wg_home) and true or false,
 		running = wg_ok and (wg_raw.service_running and true or false) or false,
 		listening = wg_ok and (wg_raw.listening and true or false) or false,
 		endpoint_host = wg_ok and tostring(wg_raw.endpoint_host or "") or "",
@@ -2146,6 +2149,21 @@ end
 -- ---------- 7. Module #6: DNS Radar & Passive Learning ----------
 
 local function build_dnsradar(caps)
+	local feat = (caps and caps.features) or (jsonm.load_features and jsonm.load_features(sdir())) or nil
+	if feat and feat.dns_radar == false then
+		return ok({
+			feature_enabled = false,
+			domain_log = false,
+			hits = {},
+			hit_count = 0,
+			top_clients = {},
+			dns_learn_active = false,
+			dns_learn_reason = "DNS 命中雷达已在功能模块中关闭",
+			learned_count = 0,
+			samples = {},
+			dnssec_proxy = false,
+		})
+	end
 	local dh = (D.domain_hits and D.domain_hits(30)) or { enabled = false, count = 0, hits = {} }
 	local hits = type(dh.hits) == "table" and dh.hits or {}
 
@@ -2326,12 +2344,16 @@ function M.featuresset(payload)
 	if type(raw) ~= "string" and type(raw) ~= "table" then
 		return err("invalid features payload")
 	end
-	local prev = jsonm.load_features(sdir())
-	local val, serr = jsonm.save_features(sdir(), raw)
+	local val, serr, prev = jsonm.save_features(sdir(), raw)
 	if not val then return err(serr or "save failed") end
+	prev = prev or val
 	-- Immediately release or restore dnsmasq rules when adblock toggles
 	if prev.adblock ~= val.adblock and D.apply_domains then
 		pcall(D.apply_domains)
+	end
+	-- Stop running passive DNS learner immediately when disabled
+	if prev.dns_learn ~= false and val.dns_learn == false and D.stop_dnslearn then
+		pcall(D.stop_dnslearn)
 	end
 	return ok({ ok = true, features = val, profile = val.profile })
 end

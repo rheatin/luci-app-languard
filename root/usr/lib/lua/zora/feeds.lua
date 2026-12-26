@@ -420,6 +420,15 @@ local function parse_adblock_line(line)
 	if c1 == "!" or c1 == "#" or c1 == "[" or s:sub(1, 2) == "//" then
 		return "comment", nil
 	end
+	-- Handle hosts-file entries with trailing inline comments (including "## ...")
+	-- before cosmetic rule detection so valid hosts lines aren't falsely skipped.
+	local h_cand = s:gsub("%s+#.*$", ""):gsub("%s+//.*$", "")
+	local h_dom_pre = h_cand:match("^[0127:%.]+%s+([%w%.%-]+)$")
+	if h_dom_pre then
+		h_dom_pre = h_dom_pre:lower():gsub("%.$", "")
+		if D.is_domain_token(h_dom_pre) then return "block", h_dom_pre end
+		return "skip", nil
+	end
 	-- Cosmetic / scriptlet / regex rules cannot run in DNS
 	if s:find("##", 1, true) or s:find("#@#", 1, true) or s:find("#?#", 1, true)
 		or s:find("#$#", 1, true) or c1 == "/" then
@@ -450,15 +459,8 @@ local function parse_adblock_line(line)
 		return "skip", nil
 	end
 	if is_allow then return "skip", nil end
-	-- Strip inline comments & Hosts prefix (0.0.0.0 / 127.0.0.1 / ::)
-	s = s:gsub("%s+#.*$", ""):gsub("%s+//.*$", "")
-	local h_dom = s:match("^[0127:%.]+%s+([%w%.%-]+)$")
-	if h_dom then
-		h_dom = h_dom:lower():gsub("%.$", "")
-		if D.is_domain_token(h_dom) then return "block", h_dom end
-		return "skip", nil
-	end
-	-- Plain domain fallback
+	-- Plain domain fallback (strip inline comments first)
+	s = h_cand
 	local dtok = s:lower():gsub("^%*?%.?", ""):gsub("%.$", "")
 	if D.is_domain_token(dtok) then return "block", dtok end
 	return "skip", nil
@@ -490,6 +492,9 @@ local function fetch_feed(fd, ips, now)
 				if dn_allow_n < 2000 then
 					dn_allow[dom] = true
 					dn_allow_n = dn_allow_n + 1
+				else
+					skipped = skipped + 1
+					dom_truncated = true
 				end
 			elseif kind == "skip" then
 				skipped = skipped + 1
@@ -571,46 +576,75 @@ local function fetch_feed(fd, ips, now)
 	}
 end
 
+local function with_dom_lock(fn)
+	if D.with_domain_lock then
+		local r1, r2 = D.with_domain_lock(fn)
+		if type(r1) == "table" and r1.success == false and r1.error == "busy, retry" then
+			return nil, r1.error
+		end
+		return r1, r2
+	end
+	if D.DOMAIN_FILE then
+		local lk = jsonm.lock(D.DOMAIN_FILE, 3)
+		if not lk then return nil, "busy, retry" end
+		local ok_r, r1, r2 = pcall(fn)
+		jsonm.unlock(lk)
+		if not ok_r then return nil, tostring(r1) end
+		return r1, r2
+	end
+	return fn()
+end
+
 -- Keep allowlisted feed entries shadowed in d.names so allow_del restores blocking immediately.
 local function merge_feed_domains(fd, wanted, now, feed_allow)
-	local d = D.load_domains()
-	d.names = type(d.names) == "table" and d.names or {}
-	d.allow = type(d.allow) == "table" and d.allow or {}
-	local id = tostring(fd.id)
-	local changed = 0
-	for name, meta in pairs(d.names) do
-		if tostring(meta.feed or "") == id and not wanted[name] then
-			d.names[name] = nil
-			changed = changed + 1
+	local res, lerr = with_dom_lock(function()
+		local d = D.load_domains()
+		d.names = type(d.names) == "table" and d.names or {}
+		d.allow = type(d.allow) == "table" and d.allow or {}
+		local id = tostring(fd.id)
+		local changed = 0
+		for name, meta in pairs(d.names) do
+			if tostring(meta.feed or "") == id and not (wanted and wanted[name]) then
+				d.names[name] = nil
+				changed = changed + 1
+			end
 		end
-	end
-	local dom_cnt = 0
-	for _ in pairs(d.names) do dom_cnt = dom_cnt + 1 end
-	local max_dom = D.MAX_DOMAINS or 20000
-	for name in pairs(wanted or {}) do
-		if d.names[name] == nil then
-			if dom_cnt >= max_dom then break end
-			d.names[name] = { since = now, source = "feed", feed = id,
-			                  note = "feed: " .. fd.name }
-			dom_cnt = dom_cnt + 1
-			changed = changed + 1
+		local dom_cnt = 0
+		for _ in pairs(d.names) do dom_cnt = dom_cnt + 1 end
+		local max_dom = D.MAX_DOMAINS or 20000
+		local wkeys = {}
+		for name in pairs(wanted or {}) do wkeys[#wkeys + 1] = name end
+		table.sort(wkeys)
+		for _, name in ipairs(wkeys) do
+			if d.names[name] == nil then
+				if dom_cnt >= max_dom then break end
+				d.names[name] = { since = now, source = "feed", feed = id,
+				                  note = "feed: " .. fd.name }
+				dom_cnt = dom_cnt + 1
+				changed = changed + 1
+			end
 		end
-	end
-	-- Sync feed-provided @@||allow^ exceptions tagged with feed id
-	for name, meta in pairs(d.allow) do
-		if type(meta) == "table" and tostring(meta.feed or "") == id and (not feed_allow or not feed_allow[name]) then
-			d.allow[name] = nil
-			changed = changed + 1
+		-- Sync feed-provided @@||allow^ exceptions tagged with feed id
+		for name, meta in pairs(d.allow) do
+			if type(meta) == "table" and tostring(meta.feed or "") == id and (not feed_allow or not feed_allow[name]) then
+				d.allow[name] = nil
+				changed = changed + 1
+			end
 		end
-	end
-	for name in pairs(feed_allow or {}) do
-		if d.allow[name] == nil then
-			d.allow[name] = { since = now, feed = id, note = "feed: " .. fd.name }
-			changed = changed + 1
+		local akeys = {}
+		for name in pairs(feed_allow or {}) do akeys[#akeys + 1] = name end
+		table.sort(akeys)
+		for _, name in ipairs(akeys) do
+			if d.allow[name] == nil then
+				d.allow[name] = { since = now, feed = id, note = "feed: " .. fd.name }
+				changed = changed + 1
+			end
 		end
-	end
-	if changed > 0 then D.save_domains(d) end
-	return changed
+		if changed > 0 then D.save_domains(d) end
+		return changed
+	end)
+	if res == nil then return 0, lerr end
+	return res
 end
 
 local function refresh_due_feeds(now)
@@ -659,20 +693,33 @@ end
 
 function M.feedlist()
 	local f = load_feeds()
-	local ips = D.load_ipstate()
+	local ips = D.load_ipstate and D.load_ipstate() or {}
 	local counts = {}
 	for _, meta in pairs(ips) do
 		local id = tostring(meta.feed or "")
 		if id ~= "" then counts[id] = (counts[id] or 0) + 1 end
 	end
+	local dom_counts = {}
+	if D.load_domains then
+		local doms = D.load_domains()
+		for _, meta in pairs((doms and doms.names) or {}) do
+			local id = type(meta) == "table" and tostring(meta.feed or "") or ""
+			if id ~= "" then dom_counts[id] = (dom_counts[id] or 0) + 1 end
+		end
+	end
 	local out = {}
 	for _, fd in ipairs(f.feeds) do
+		local fid = tostring(fd.id)
+		local kind = fd.kind or "ip"
+		local imp = (kind == "domain") and (dom_counts[fid] or fd.last_count or 0) or (counts[fid] or 0)
 		out[#out + 1] = { id = fd.id, name = fd.name, url = fd.url,
-		                  enabled = fd.enabled ~= false, imported = counts[tostring(fd.id)] or 0,
+		                  enabled = fd.enabled ~= false, imported = imp,
 		                  last = fd.last, last_count = fd.last_count,
 		                  interval = tonumber(fd.interval) or 0,
-		                  kind = fd.kind or "ip", cls = fd.cls,
+		                  kind = kind, cls = fd.cls,
 		                  last_error = fd.last_error,
+		                  skipped = tonumber(fd.last_skipped) or 0,
+		                  allow_count = tonumber(fd.last_allow) or 0,
 		                  total = fd.last_total, truncated = fd.last_truncated }
 	end
 	return { success = true, running = true, feeds = out }
@@ -730,16 +777,25 @@ function M.feeddel(id)
 	D.save_ipstate(ips)
 	D.lock_release(lk)
 
-	local doms = D.load_domains()
-	local dchanged = 0
-	for name, meta in pairs(doms.names) do
-		if tostring(meta.feed or "") == tostring(id) then
-			doms.names[name] = nil
-			dchanged = dchanged + 1
+	local dchanged = with_dom_lock(function()
+		local doms = D.load_domains()
+		local ch = 0
+		for name, meta in pairs(doms.names or {}) do
+			if type(meta) == "table" and tostring(meta.feed or "") == tostring(id) then
+				doms.names[name] = nil
+				ch = ch + 1
+			end
 		end
-	end
-	if dchanged > 0 then
-		D.save_domains(doms)
+		for name, meta in pairs(doms.allow or {}) do
+			if type(meta) == "table" and tostring(meta.feed or "") == tostring(id) then
+				doms.allow[name] = nil
+				ch = ch + 1
+			end
+		end
+		if ch > 0 then D.save_domains(doms) end
+		return ch
+	end)
+	if (tonumber(dchanged) or 0) > 0 then
 		D.apply_domains()
 	end
 

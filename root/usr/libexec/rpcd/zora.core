@@ -2976,9 +2976,15 @@ end
 
 -- 轻量的 QoS 刷新:同步 10s 应用流量统计并按需更新 QoS 规则。
 function methods.qosrefresh()
-	IDX.memo = {}
-	pcall(collect_app_stats, os.time())
-	IDX.memo = nil
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if not feat_t or feat_t.appid ~= false then
+		IDX.memo = {}
+		pcall(collect_app_stats, os.time())
+		IDX.memo = nil
+	end
+	if feat_t and feat_t.game_qos == false then
+		return ok({ skipped = true, feature_disabled = "game_qos" })
+	end
 	local cfg = load_json_map(STATE_DIR .. "/gameqos.json", function()
 		return { enabled = false }
 	end)
@@ -3596,7 +3602,9 @@ methods.adguardstatus = domm.adguard_status
 feedm = require "zora.feeds"
 feedm.setup({
 	FEEDS_FILE = FEEDS_FILE, IPSTATE_FILE = IPSTATE_FILE,
+	DOMAIN_FILE = DOMAIN_FILE,
 	MAX_FEED_IPS = MAX_FEED_IPS, MAX_DOMAINS = MAX_DOMAINS,
+	with_domain_lock = domm.with_lock,
 	pb_field = function(d, i) return pb_field(d, i) end,
 	methods = methods,
 	reload_firewall = function() return reload_firewall() end,
@@ -5639,28 +5647,31 @@ function methods.tick(now)
 	local ff = (not feat_t or feat_t.feeds ~= false) and refresh_due_feeds(now) or nil
 	local arp = check_arp_changes(now)
 	local fp = nil
-	local fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
-	-- a flow lasts long enough that one sample every five minutes is plenty
-	if now - (tonumber(fst.last) or 0) >= 300 then
-		fp = fingerprint_scan(load_apps(), now)
-		if IDX.evlog and IDX.evlog.debug_enabled() then
-			pcall(IDX.evlog.append, "debug", "daemon", "fingerprintscan", "ok", type(fp) == "table" and fp or nil)
-		end
-		fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
-		fst.last = now
-		save_json_map(FINGERPRINT_FILE, fst)
-	end
+	local apps, stat_err = true, nil
 	_qos_dirty = false
-	IDX.memo = {}
-	local apps, stat_err = pcall(collect_app_stats, now)
-	if not apps then
-		-- 一处异常不该让整轮停摆:应用统计失败时其余维护照常进行,
-		-- 但要把错误和时间记下来,健康检查才有东西可看
-		stat_err = tostring(stat_err)
-	else
-		stat_err = nil
+	if not feat_t or feat_t.appid ~= false then
+		local fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
+		-- a flow lasts long enough that one sample every five minutes is plenty
+		if now - (tonumber(fst.last) or 0) >= 300 then
+			fp = fingerprint_scan(load_apps(), now)
+			if IDX.evlog and IDX.evlog.debug_enabled() then
+				pcall(IDX.evlog.append, "debug", "daemon", "fingerprintscan", "ok", type(fp) == "table" and fp or nil)
+			end
+			fst = load_json_map(FINGERPRINT_FILE, function() return {} end)
+			fst.last = now
+			save_json_map(FINGERPRINT_FILE, fst)
+		end
+		IDX.memo = {}
+		apps, stat_err = pcall(collect_app_stats, now)
+		if not apps then
+			-- 一处异常不该让整轮停摆:应用统计失败时其余维护照常进行,
+			-- 但要把错误和时间记下来,健康检查才有东西可看
+			stat_err = tostring(stat_err)
+		else
+			stat_err = nil
+		end
+		IDX.memo = nil
 	end
-	IDX.memo = nil
 	local stt = load_json_map(STATE_DIR .. "/tickstate.json", function() return {} end)
 	stt.last = now
 	if stat_err then
@@ -5677,19 +5688,21 @@ function methods.tick(now)
 		IDX.appips, IDX.appips_dirty, IDX.appip_rev, IDX.appip_rev_gen = nil, nil, nil, nil
 	end
 	local sched_changed = false
-	if IDX.devapps and IDX.devapps.schedule_signature then
-		local sig_path = "/tmp/zora-qos-sched.sig"
-		local sig = IDX.devapps.schedule_signature(load_qos(), now)
-		local prev_sig = trim(read_all(sig_path) or "")
-		if sig ~= prev_sig and (sig ~= "" or prev_sig ~= "") then
-			local sf = io.open(sig_path, "w")
-			if sf then sf:write(sig); sf:close() end
-			sched_changed = true
+	if not feat_t or feat_t.game_qos ~= false then
+		if IDX.devapps and IDX.devapps.schedule_signature then
+			local sig_path = "/tmp/zora-qos-sched.sig"
+			local sig = IDX.devapps.schedule_signature(load_qos(), now)
+			local prev_sig = trim(read_all(sig_path) or "")
+			if sig ~= prev_sig and (sig ~= "" or prev_sig ~= "") then
+				local sf = io.open(sig_path, "w")
+				if sf then sf:write(sig); sf:close() end
+				sched_changed = true
+			end
 		end
+		if _qos_dirty or sched_changed then apply_qos() end
 	end
-	if _qos_dirty or sched_changed then apply_qos() end
 	if IDX.traffic then pcall(IDX.traffic.flush, now) end
-	if IDX.presence then pcall(IDX.presence.sample, now) end
+	if IDX.presence and (not feat_t or feat_t.presence ~= false) then pcall(IDX.presence.sample, now) end
 	-- keep the redirect chain in step with the rules: add the bypass return
 	-- when something needs it, remove it when nothing does
 	apply_bypass(now)
@@ -6105,6 +6118,10 @@ function methods.status(_)
 end
 
 function methods.wgget()
+	local feat_t = (jsonm and jsonm.load_features and jsonm.load_features(STATE_DIR)) or nil
+	if feat_t and feat_t.wg == false then
+		return ok({ disabled = true, feature_enabled = false, peers = {}, addresses = {} })
+	end
 	return wgm.get()
 end
 
@@ -6185,6 +6202,9 @@ do
 		})
 		IDX.devapps = dam
 	end
+	IDX.stop_dnslearn = function()
+		sys.call([[for _dp in /proc/[0-9]*/cmdline; do [ -r "$_dp" ] || continue; _cmd=$(tr '\0' ' ' < "$_dp" 2>/dev/null); case "$_cmd" in *"/usr/sbin/zora-dnslearn"*|*"tcpdump -i br-lan"*"udp src port 53 and ip"*) _pid=${_dp#/proc/}; kill "${_pid%/cmdline}" 2>/dev/null || true ;; esac; done]])
+	end
 	IDX.modules = require "zora.modules"
 	IDX.modules.setup({
 		STATE_DIR = STATE_DIR,
@@ -6211,6 +6231,7 @@ do
 		traffic_reset = function() return IDX.traffic and IDX.traffic.trafficreset and IDX.traffic.trafficreset() or err("traffic module missing") end,
 		traffic_apply_policy = function() return IDX.traffic and IDX.traffic.apply_storage_policy and IDX.traffic.apply_storage_policy() end,
 		apply_domains = function() return apply_domains() end,
+		stop_dnslearn = function() return IDX.stop_dnslearn() end,
 		devapps_apply_policy = function() return IDX.devapps and IDX.devapps.apply_storage_policy and IDX.devapps.apply_storage_policy() end,
 		presence_apply_policy = function() return IDX.presence and IDX.presence.apply_storage_policy and IDX.presence.apply_storage_policy() end,
 		evlog_apply_policy = function() return IDX.evlog and IDX.evlog.apply_storage_policy and IDX.evlog.apply_storage_policy() end,

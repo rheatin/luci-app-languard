@@ -1101,15 +1101,16 @@ do
 			and l_pre.items[1] and l_pre.items[1].domain == "t.co"
 			and type(l_pre.allow) == "table" and l_pre.allow_count == 0)
 
-		-- allow_add removes t.co from names, persists in allow, omits from hosts, and HUPs dnsmasq
+		-- allow_add shadows feed-sourced t.co in names (for instant allow_del restore), persists in allow, omits from hosts, and HUPs dnsmasq
 		local r_al = domm.allow_add("  T.CO. ", "Twitter")
 		local body_al = deps.read_all(dom_hosts) or ""
 		local body_al_live = deps.read_all(live_hosts) or ""
 		local st_al = domm.load()
-		check("domains.allow_add removes t.co from names, stores in allow, and omits from hosts",
+		check("domains.allow_add shadows feed t.co in names, stores in allow, and omits from hosts",
 			r_al and r_al.success == true and r_al.name == "t.co"
-			and r_al.removed_block == true and r_al.count == 2 and r_al.allow_count == 1
-			and st_al.names["t.co"] == nil and st_al.allow["t.co"] ~= nil and st_al.allow["t.co"].note == "Twitter"
+			and r_al.removed_block == true and r_al.count == 3 and r_al.allow_count == 1
+			and st_al.names["t.co"] ~= nil and st_al.names["t.co"].source == "feed"
+			and st_al.allow["t.co"] ~= nil and st_al.allow["t.co"].note == "Twitter"
 			and body_al:find("0.0.0.0 t.co\n", 1, true) == nil
 			and body_al:find("0.0.0.0 ads.doubleclick.net\n", 1, true) ~= nil
 			and body_al_live:find("0.0.0.0 t.co\n", 1, true) == nil
@@ -1126,7 +1127,7 @@ do
 		st_al.names["t.co"] = nil
 		domm.save(st_al)
 
-		-- feeds.merge_feed_domains skips t.co while still adding other feed domains
+		-- feeds.merge_feed_domains keeps shadowed t.co in names while still adding other feed domains
 		feedm_al.setup({
 			MAX_DOMAINS = 20000,
 			load_domains = function() return domm.load() end,
@@ -1138,23 +1139,23 @@ do
 			500
 		)
 		local st_after_feed = domm.load()
-		check("feeds.merge_feed_domains skips allowed t.co while adding other feed domains",
-			changed == 1
-			and st_after_feed.names["t.co"] == nil
+		check("feeds.merge_feed_domains shadows allowed t.co while adding other feed domains",
+			changed == 2
+			and st_after_feed.names["t.co"] ~= nil and st_after_feed.names["t.co"].source == "feed"
 			and st_after_feed.names["new-ad.example.net"] ~= nil
 			and st_after_feed.allow["t.co"] ~= nil)
 
-		-- domains.list("t.co") shows t.co in allow and NOT in items
+		-- domains.list("t.co") shows t.co in allow and marks shadowed entry in items
 		local l_post = domm.list("t.co")
-		local found_exact_tco_in_items = false
+		local tco_item = nil
 		for _, it in ipairs(l_post.items or {}) do
-			if it.domain == "t.co" then found_exact_tco_in_items = true end
+			if it.domain == "t.co" then tco_item = it end
 		end
-		check("domains.list returns allow & allow_count and omits allowed t.co from items",
+		check("domains.list returns allow & allow_count and marks shadowed t.co as allowed",
 			l_post and l_post.allow_count == 1
 			and type(l_post.allow) == "table" and #l_post.allow == 1
 			and l_post.allow[1].name == "t.co" and l_post.allow[1].note == "Twitter"
-			and found_exact_tco_in_items == false)
+			and tco_item ~= nil and tco_item.allowed == true and tco_item.shadowed == true)
 
 		-- allow_del removes t.co from allow
 		local r_del = domm.allow_del("t.co")
@@ -3964,21 +3965,219 @@ end)()
 		and r_early == false and r_due == true
 		and s_resumed:find("server=/ads.example.com/\n", 1, true) ~= nil)
 
-	-- AdBlock parser & presets in feeds.lua
+	-- Upgrade marker /domains.json and partial/malformed features.json must stay on Full base
+	local f_dom_upg = tmpdir .. "/feat_dom_upg"
+	os.execute("mkdir -p " .. f_dom_upg)
+	jsonm.save(f_dom_upg .. "/domains.json", { enabled = true, names = {} })
+	local lf_dom_upg = jsonm.load_features(f_dom_upg)
+	local ff_part = io.open(f_dom_upg .. "/features.json", "w")
+	if ff_part then ff_part:write('{"dns_learn":false}'); ff_part:close() end
+	local lf_dom_part = jsonm.load_features(f_dom_upg)
+	local ff_bad = io.open(f_dom_upg .. "/features.json", "w")
+	if ff_bad then ff_bad:write('{corrupt'); ff_bad:close() end
+	local lf_dom_bad = jsonm.load_features(f_dom_upg)
+	check("features recognizes domains.json upgrade marker and preserves full base for partial/corrupt files",
+		lf_dom_upg.profile == "full" and lf_dom_upg.adblock == true
+		and lf_dom_part.adblock == true and lf_dom_part.feeds == true and lf_dom_part.dns_learn == false
+		and lf_dom_bad.profile == "full" and lf_dom_bad.adblock == true)
+
+	-- Empty upstream skips parent suffix with warning; resolv.conf.auto provides fallback upstream
+	local ddir_nu = tmpdir .. "/adguard_noups"
+	os.execute("mkdir -p " .. ddir_nu)
+	jsonm.save_features(ddir_nu, "full")
+	local dom_nu = ddir_nu .. "/domains.json"
+	local srv_nu = ddir_nu .. "/domainblock.servers"
+	local hcache_nu = ddir_nu .. "/hits_cache.json"
+	local dm_nu = require "zora.domains"
+	dm_nu.setup({
+		STATE_DIR = ddir_nu,
+		domain_file = dom_nu,
+		hosts = ddir_nu .. "/domainblock.hosts",
+		servers_file = srv_nu,
+		hits_cache = hcache_nu,
+		live_hosts_dir = "",
+		upstream = "",
+		now_fn = function() return fake_t end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	jsonm.save(dom_nu, {
+		enabled = true, paused_until = 0,
+		names = { ["ads.example.com"] = { since = fake_t, source = "manual" } },
+		allow = { ["good.ads.example.com"] = { since = fake_t } },
+	})
+	dm_nu.render_hosts()
+	local ag_nu = dm_nu.adguard_status()
+	local f_snu = io.open(srv_nu, "r"); local s_nu = f_snu and f_snu:read("*a") or ""; if f_snu then f_snu:close() end
+	check("adguard_status reports skipped_parent when upstream is empty and child is allowed",
+		s_nu:find("server=/ads.example.com/", 1, true) == nil
+		and ag_nu.skipped_parent == 1 and ag_nu.upstream_available == false)
+
+	-- resolv.conf.auto fallback upstream resolution
+	local rauto = ddir_nu .. "/resolv.conf.auto"
+	local rf = io.open(rauto, "w"); if rf then rf:write("# auto\nnameserver 223.5.5.5\n"); rf:close() end
+	local lsys_d = require "luci.sys"
+	local orig_exec_d = lsys_d.exec
+	local orig_call_d = lsys_d.call
+	local orig_popen_d = io.popen
+	lsys_d.exec = function(cmd)
+		if cmd:find("serversfile", 1, true) then return "/etc/other/custom.servers\n" end
+		return ""
+	end
+	lsys_d.call = function() return 0 end
+	io.popen = function(cmd, mode)
+		if type(cmd) == "string" and cmd:find("addnhosts", 1, true) then
+			return { lines = function() return function() return nil end end, close = function() end }
+		end
+		return orig_popen_d(cmd, mode)
+	end
+	dm_nu.setup({
+		STATE_DIR = ddir_nu,
+		domain_file = dom_nu,
+		hosts = ddir_nu .. "/domainblock.hosts",
+		servers_file = srv_nu,
+		hits_cache = hcache_nu,
+		live_hosts_dir = "",
+		resolv_files = { rauto },
+		now_fn = function() return fake_t end,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+	})
+	local topo_nu = dm_nu.dns_topology()
+	local ch_e, conflict_e = dm_nu.ensure_entry()
+	lsys_d.exec = orig_exec_d
+	lsys_d.call = orig_call_d
+	io.popen = orig_popen_d
+	check("domains falls back to resolv.conf.auto upstream and reports serversfile conflict without overwriting",
+		topo_nu.upstream == "223.5.5.5"
+		and topo_nu.serversfile_conflict == "/etc/other/custom.servers"
+		and conflict_e == "/etc/other/custom.servers")
+
+	-- hits() gates on adblock feature and apply() invalidates hits cache
+	jsonm.save(hcache_nu, { ts = fake_t, count = 2, hits = { { domain = "ads.example.com", ip = "192.168.1.9" } } })
+	jsonm.save_features(ddir_nu, { adblock = false })
+	local h_off = dm_nu.hits(10)
+	local ag_off = dm_nu.adguard_status()
+	jsonm.save_features(ddir_nu, { adblock = true })
+	dm_nu.allow_del("good.ads.example.com")
+	local c_after_inv = nfs.stat(hcache_nu)
+	check("domains.hits gates on adblock feature and allow_del invalidates hits cache",
+		h_off.feature_enabled == false and h_off.count == 0 and #h_off.hits == 0
+		and ag_off.feature_enabled == false and ag_off.active == false
+		and c_after_inv == nil)
+
+	-- with_lock and check_resume fail closed when lock acquisition fails
+	local orig_lock = jsonm.lock
+	jsonm.lock = function() return false end
+	local ran_unlocked = false
+	local lk_busy = dm_nu.with_lock(function() ran_unlocked = true; return "should-not-run" end)
+	local cr_busy = dm_nu.check_resume(fake_t + 9999)
+	jsonm.lock = orig_lock
+	check("domains.with_lock and check_resume fail closed when lock is busy",
+		ran_unlocked == false and type(lk_busy) == "table" and lk_busy.success == false and cr_busy == false)
+
+	-- AdBlock parser & presets in feeds.lua (including hosts inline ## comment)
 	local fm = require "zora.feeds"
 	fm.setup({ is_domain_token = dm.is_token })
 	local k1, d1 = fm.parse_adblock_line("||tracker.example.com^")
 	local k2, d2 = fm.parse_adblock_line("@@||ok.tracker.example.com^")
-	local k3, d3 = fm.parse_adblock_line("0.0.0.0 bad.hosts.example")
+	local k3, d3 = fm.parse_adblock_line("0.0.0.0 bad.hosts.example ## inline comment")
 	local k4 = fm.parse_adblock_line("! AdBlock comment")
 	local k5 = fm.parse_adblock_line("example.com##.ad-banner")
 	local k6 = fm.parse_adblock_line("||cdn.example.com^$third-party,script")
-	check("feeds parse_adblock_line handles ||domain^, @@||allow^, hosts, comments, and skips cosmetic/$ rules",
+	local k7 = fm.parse_adblock_line("0.0.0.0 example.com##.ad")
+	check("feeds parse_adblock_line handles ||domain^, @@||allow^, hosts with ## comment, and skips cosmetic/$ rules",
 		k1 == "block" and d1 == "tracker.example.com"
 		and k2 == "allow" and d2 == "ok.tracker.example.com"
 		and k3 == "block" and d3 == "bad.hosts.example"
-		and k4 == "comment" and k5 == "skip" and k6 == "skip"
+		and k4 == "comment" and k5 == "skip" and k6 == "skip" and k7 == "skip"
 		and type(fm.ADGUARD_PRESETS) == "table" and #fm.ADGUARD_PRESETS >= 3)
+
+	-- feedlist counts domain entries + skipped, and feeddel cleans BOTH names and allow tagged with feed id
+	local fdir = tmpdir .. "/adguard_feed_del"
+	os.execute("mkdir -p " .. fdir)
+	local f_feeds = fdir .. "/feeds.json"
+	local f_doms = fdir .. "/domains.json"
+	local applied_after_del = 0
+	jsonm.save(f_feeds, {
+		seq = 7,
+		feeds = {
+			{ id = 7, name = "AG Test", url = "https://example.com/list.txt", kind = "domain", enabled = true, interval = 86400, last_count = 1, last_skipped = 4, last_allow = 1 },
+		},
+	})
+	jsonm.save(f_doms, {
+		enabled = true,
+		names = {
+			["feedad.example.com"] = { since = 1, source = "feed", feed = "7" },
+			["manual.example.com"] = { since = 1, source = "manual" },
+		},
+		allow = {
+			["feedok.example.com"] = { since = 1, feed = "7" },
+			["manualok.example.com"] = { since = 1 },
+		},
+	})
+	fm.setup({
+		FEEDS_FILE = f_feeds,
+		IPSTATE_FILE = fdir .. "/ipstate.json",
+		DOMAIN_FILE = f_doms,
+		MAX_DOMAINS = 2,
+		is_domain_token = dm.is_token,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		load_ipstate = function() return {} end,
+		save_ipstate = function() end,
+		load_domains = function() return jsonm.load(f_doms, function() return { names = {}, allow = {} } end) end,
+		save_domains = function(v) return jsonm.save(f_doms, v) end,
+		apply_domains = function() applied_after_del = applied_after_del + 1 end,
+		load_apps = function() return { seq = 0, apps = {} } end,
+		save_apps = function() end,
+		load_state = function() return {} end,
+		render_rules = function() end,
+		reload_firewall = function() end,
+		lock_acquire = function(p, t) return jsonm.lock(p, t) end,
+		lock_release = function(lk) return jsonm.unlock(lk) end,
+	})
+	local fl = fm.feedlist()
+	-- Remove only feed name first to verify feeddel triggers apply_domains even when ONLY allow is removed
+	local fd_only_allow = jsonm.load(f_doms, function() return { names = {}, allow = {} } end)
+	fd_only_allow.names["feedad.example.com"] = nil
+	jsonm.save(f_doms, fd_only_allow)
+	fm.feeddel(7)
+	local fd_after = jsonm.load(f_doms, function() return { names = {}, allow = {} } end)
+	check("feeds feedlist counts domain/skipped and feeddel removes feed allow entries and applies",
+		fl.feeds and fl.feeds[1] and fl.feeds[1].imported == 1 and fl.feeds[1].skipped == 4 and fl.feeds[1].allow_count == 1
+		and fd_after.allow["feedok.example.com"] == nil
+		and fd_after.allow["manualok.example.com"] ~= nil
+		and fd_after.names["manual.example.com"] ~= nil
+		and applied_after_del == 1)
+
+	-- modules feature gates: dns_learn capability, dnsradar, and featuresset stop_dnslearn callback
+	local mdir = tmpdir .. "/feat_mod_gate"
+	os.execute("mkdir -p " .. mdir)
+	jsonm.save_features(mdir, { dns_learn = false, dns_radar = false, adblock = true })
+	local stopped_dl = 0
+	local modg = require "zora.modules"
+	modg.setup({
+		STATE_DIR = mdir,
+		load_json_map = function(p, fn) return jsonm.load(p, fn) end,
+		save_json_map = function(p, v) return jsonm.save(p, v) end,
+		domain_hits = function() error("should not query domain_hits when dns_radar is disabled") end,
+		stop_dnslearn = function() stopped_dl = stopped_dl + 1 end,
+		read_all = deps.read_all,
+		trim = deps.trim,
+		shq = jsonm.shq,
+		proxy = { detect = function() return { engine = "none", label = "None" } end },
+		ok = function(t) t = t or {}; t.success = true; return t end,
+		err = function(m) return { success = false, error = m } end,
+	})
+	local caps_g = modg.capabilities(true)
+	local dr_g = modg.dnsradar()
+	jsonm.save_features(mdir, { dns_learn = true })
+	modg.featuresset({ dns_learn = false })
+	check("modules gates dns_learn/dns_radar and stops dnslearn on disable",
+		caps_g.dns_learn == false
+		and dr_g.feature_enabled == false and dr_g.hit_count == 0
+		and stopped_dl == 1)
 
 	-- Verify new RPCs in zora.core list
 	local p_l4 = io.popen("lua ./root/usr/libexec/rpcd/zora.core list </dev/null 2>/dev/null", "r")

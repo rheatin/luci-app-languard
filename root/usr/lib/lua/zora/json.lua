@@ -220,7 +220,10 @@ M.FEATURE_KEYS = { "adblock", "feeds", "dns_learn", "dns_radar", "appid", "game_
 local _features_cache = {}
 
 local function is_existing_install(dir)
-	local markers = { "/apps.json", "/feeds.json", "/domainblock.json", "/gameqos.json" }
+	local markers = {
+		"/domains.json", "/apps.json", "/feeds.json", "/gameqos.json",
+		"/blocked.json", "/blocked_ips.json", "/names.json", "/domainblock.json",
+	}
 	for _, m in ipairs(markers) do
 		if fs.stat(dir .. m) then return true end
 	end
@@ -262,14 +265,14 @@ function M.load_features(state_dir)
 		return c.val
 	end
 	local val
+	local default_base = is_existing_install(dir) and M.FEATURES_FULL or M.FEATURES_LIGHT
 	if st then
 		local raw = M.load(path, function() return {} end)
-		val = M.normalize_features(raw, M.FEATURES_LIGHT)
+		val = M.normalize_features(raw, default_base)
 	else
-		local base = is_existing_install(dir) and M.FEATURES_FULL or M.FEATURES_LIGHT
-		val = M.normalize_features(base, base)
+		val = M.normalize_features(default_base, default_base)
 		val.implicit = true
-		val.recommended_full = (base == M.FEATURES_LIGHT)
+		val.recommended_full = (default_base == M.FEATURES_LIGHT)
 	end
 	_features_cache[path] = { mtime = mtime, size = size, val = val }
 	return val
@@ -278,18 +281,19 @@ end
 function M.save_features(state_dir, raw)
 	local dir = (type(state_dir) == "string" and state_dir ~= "") and state_dir or "/etc/zora"
 	local path = dir .. "/features.json"
-	local base = M.load_features(dir)
 	local src = raw
 	if type(raw) == "string" then
 		if raw == "light" then src = M.FEATURES_LIGHT
 		elseif raw == "full" then src = M.FEATURES_FULL
 		else return nil, "invalid features" end
 	end
+	local lk = M.lock(path, 3)
+	if not lk then return nil, "busy, retry" end
+	local base = M.load_features(dir)
 	local val = M.normalize_features(src, base)
 	val.updated_at = os.time()
-	local lk = M.lock(path, 3)
 	local ok_save, err_msg = M.save(path, val)
-	if lk then M.unlock(lk) end
+	M.unlock(lk)
 	if not ok_save then return nil, err_msg end
 	local st = fs.stat(path)
 	_features_cache[path] = {
@@ -297,7 +301,7 @@ function M.save_features(state_dir, raw)
 		size = st and (tonumber(st.size) or 0) or -1,
 		val = val,
 	}
-	return val
+	return val, nil, base
 end
 
 return M
