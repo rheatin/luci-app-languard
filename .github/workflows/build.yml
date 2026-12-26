@@ -361,6 +361,14 @@ jobs:
           luac5.1 -p "$SHIM/luci/jsonc.lua" "$SHIM/luci/sys.lua" "$SHIM/nixio.lua" "$SHIM/nixio/fs.lua"
           LUA_PATH="$SHIM/?.lua;$SHIM/?/init.lua;;" lua5.1 test/run_tests.lua
 
+      - name: Run Lua Property-Based & Invariant tests
+        run: |
+          LUA_PATH="/tmp/ci-lua/?.lua;./root/usr/lib/lua/?.lua;;" PBT_RUNS=100 lua5.1 test/pbt_lua.lua
+
+      - name: Run JS/CSS Property-Based & Invariant tests
+        run: |
+          PBT_RUNS=100 node test/pbt_js.mjs
+
   bundle:
     name: Build shell installer
     needs: test
