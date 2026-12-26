@@ -10274,6 +10274,107 @@ html[data-darkmode="true"] {
 		gap: 8px;
 		margin-bottom: 7px;
 	}
+	.zora-dr-controls {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		flex-wrap: wrap;
+		margin-bottom: 8px;
+	}
+	.zora-dr-controls-right {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-shrink: 0;
+	}
+	.zora-dr-meta {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		font-size: var(--fs-xs);
+		color: var(--ink-secondary);
+		margin-bottom: 5px;
+	}
+	.zora-dr-meta-left {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+	}
+	.zora-dr-meta-hint {
+		color: var(--ink-tertiary);
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+	.zora-dr-trend-wrap {
+		margin-bottom: 8px;
+		padding: 6px 6px 4px;
+		border-radius: 10px;
+		background: var(--surface-recessed);
+		border: 1px solid var(--hairline);
+	}
+	.zora-dr-trend {
+		display: flex;
+		align-items: flex-end;
+		gap: 2px;
+		height: 30px;
+	}
+	.zora-dr-bar {
+		flex: 1;
+		min-width: 2px;
+		border-radius: 2px;
+		background: var(--hairline-strong);
+		opacity: 0.45;
+		transition: height 180ms var(--ease-out), opacity 140ms var(--ease-out);
+	}
+	.zora-dr-bar.is-hit {
+		background: var(--danger);
+		opacity: 0.86;
+	}
+	@media (hover: hover) and (pointer: fine) {
+		.zora-dr-bar.is-hit:hover {
+			opacity: 1;
+		}
+	}
+	.zora-dr-axis {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 4px;
+		font-size: 9.5px;
+		color: var(--ink-tertiary);
+		line-height: 1;
+	}
+	.zora-dr-badge {
+		max-width: 132px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 10px;
+		padding: 1px 6px;
+		flex-shrink: 0;
+	}
+	.zora-dr-log-row .zora-audit-time {
+		flex-shrink: 0;
+	}
+	.zora-dr-cli {
+		max-width: 82px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-xs);
+		color: var(--ink-tertiary);
+		flex-shrink: 0;
+	}
+	@keyframes zoraPulseDot {
+		0%, 100% { opacity: 1; transform: scale(1); }
+		50% { opacity: 0.45; transform: scale(0.82); }
+	}
+	.zora-status-dot.is-pulse {
+		animation: zoraPulseDot 1.8s ease-in-out infinite;
+	}
 
 	/* 7. Groups & Curfew */
 	.zora-gc-empty {
